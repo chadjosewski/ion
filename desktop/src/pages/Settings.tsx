@@ -18,6 +18,7 @@ import { lastLauncherRefusal } from "../lib/launchPolicy";
 import { conflictKind } from "../lib/conflictKind";
 import { formatError, ionErrorDetail } from "../lib/errorText";
 import { changedExtensions } from "../lib/extensionChanges";
+import { conflictKey, keepTheirs, rebase, settingsConflict, type FieldConflict, type SettingsConflict } from "../lib/settingsEdits";
 import { useInvalidFields } from "../components/IntField";
 import { useAppStore } from "../store/appStore";
 import { About } from "./settings/About";
@@ -46,6 +47,12 @@ export function Settings() {
   // reloads keep the draft and so do not set it.
   const savedExtensions = useRef<ExtensionValues | null>(null);
   if (settings && savedExtensions.current === null) savedExtensions.current = settings.extensions ?? {};
+  // The copy of Settings the backend last served this page: a save sends its revision, so the
+  // backend writes only the fields the draft changed from it, and the draft moves onto each newer
+  // copy, taking the fields another writer changed and keeping its own edits.
+  const base = useRef<AppSettings | null>(null);
+  // The fields a save changed that another writer changed meanwhile, still to choose for.
+  const [conflict, setConflict] = useState<{ details: SettingsConflict; open: FieldConflict[] } | null>(null);
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
   // Logging lasts for the session, including across path changes. Undefined
   // means the first environment read is pending, and null means it failed,
@@ -141,7 +148,12 @@ export function Settings() {
     let current = true;
     const revision = useAppStore.getState().pathsRevision;
     const valid = () => current && revision === useAppStore.getState().pathsRevision;
-    api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
+    api.getSettings().then((s) => {
+      if (valid() && base.current === null) {
+        base.current = s;
+        setSettings((draft) => draft ?? s);
+      }
+    })
       .catch((e) => { if (valid()) setError(formatError(e, "ion could not complete this Settings action. Try again.")); });
     api.getEnvironmentInfo().then((environment) => {
       if (valid()) {
@@ -187,29 +199,69 @@ export function Settings() {
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, settingsRevision, presets, agent, acknowledging, policyStopReload]);
 
-  const handleSaveServerDefaults = async () => {
-    if (!settings || savingDefaults || useAppStore.getState().pathsBusy) return;
+  /** Saves `draft` from the copy the page last read. A conflict leaves nothing written: the
+   *  draft moves onto the file as it stands and each conflicting field asks which value to keep. */
+  const saveDefaults = async (draft: AppSettings) => {
+    const since = base.current;
+    if (!since) return;
     // The full extension map as of this click; the request carries only its changed ids.
-    const extensions = settings.extensions ?? {};
+    const extensions = draft.extensions ?? {};
     setSavingDefaults(true);
     try {
-      const saved = await api.updateSettings({ ...settings, extensions: changedExtensions(extensions, savedExtensions.current ?? {}) });
+      const saved = await api.updateSettings({ ...draft, revision: since.revision, extensions: changedExtensions(extensions, savedExtensions.current ?? {}) });
       // The baseline is this click's map, not a newer edit, restricted to the ids the
       // file still holds (the reply). An id a recovered file dropped, or one removed
       // from the file, is sent next time; an untouched id whose stored value differs
       // from the page's is still not sent.
       const held = saved.extensions ?? {};
       savedExtensions.current = Object.fromEntries(Object.entries(extensions).filter(([id]) => Object.hasOwn(held, id)));
-      // Preserve edits made while the request was in flight; only synchronize
-      // the path field, whose editor lives in the separate Paths form.
-      setSettings((draft) => draft && { ...draft, llama_server_path: saved.llama_server_path });
+      // Take what another writer changed meanwhile, and keep edits made while the request was in flight.
+      base.current = saved;
+      setSettings((latest) => latest && rebase(latest, draft, saved));
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(formatError(e, "ion could not complete this Settings action. Try again."));
+      const details = settingsConflict(e);
+      if (details) {
+        base.current = details.current;
+        setSettings((latest) => latest && rebase(latest, since, details.current));
+        setConflict({ details, open: details.conflicts });
+        setError(null);
+      } else {
+        setError(formatError(e, "ion could not complete this Settings action. Try again."));
+      }
     } finally {
       setSavingDefaults(false);
     }
+  };
+
+  const handleSaveServerDefaults = () => {
+    if (!settings || savingDefaults || conflict || useAppStore.getState().pathsBusy) return;
+    void saveDefaults(settings);
+  };
+
+  /** Keep theirs or Use mine for one conflicting field. Once every field has a choice, the save
+   *  runs again from the copy the conflict returned, with the values chosen. */
+  const chooseConflict = (field: FieldConflict, choice: "theirs" | "mine") => {
+    if (!conflict || !settings || savingDefaults) return;
+    let next = settings;
+    if (choice === "theirs") {
+      next = keepTheirs(settings, field, conflict.details.current);
+      if (field.field === "extension" && field.extension_id !== undefined) {
+        // The value kept is the stored one, so it is not sent.
+        const { [field.extension_id]: _, ...rest } = savedExtensions.current ?? {};
+        const kept = next.extensions ?? {};
+        savedExtensions.current = Object.hasOwn(kept, field.extension_id) ? { ...rest, [field.extension_id]: kept[field.extension_id] } : rest;
+      }
+      setSettings(next);
+    }
+    const open = conflict.open.filter((other) => conflictKey(other) !== conflictKey(field));
+    if (open.length > 0) {
+      setConflict({ ...conflict, open });
+      return;
+    }
+    setConflict(null);
+    void saveDefaults(next);
   };
 
   const pathProblem = (name: keyof PathSettings, value: string | null): string | null => {
@@ -252,9 +304,10 @@ export function Settings() {
       problems.push(`environment: ${formatError(environment.reason, "Could not refresh the environment. Try again.")}`);
     }
     if (persisted.status === "fulfilled") {
-      setSettings((draft) => draft
-        ? { ...draft, llama_server_path: persisted.value.llama_server_path }
-        : persisted.value);
+      // The draft moves onto the copy just read, so the next save compares with it.
+      const since = base.current;
+      base.current = persisted.value;
+      setSettings((draft) => draft ? rebase(draft, since ?? draft, persisted.value) : persisted.value);
     } else problems.push(`settings: ${formatError(persisted.reason, "Could not refresh Settings. Try again.")}`);
     const store = useAppStore.getState();
     if (models.status === "fulfilled") {
@@ -651,7 +704,8 @@ export function Settings() {
           <div data-settings-section="defaults" hidden={section !== "defaults"}>
             <ServerDefaults settings={settings} setSettings={setSettings} isLlama={isLlama} isMlx={isMlx}
               savingDefaults={savingDefaults} pathsBusy={pathsBusy} ionDefaultBusy={ionDefaultBusy} hasInvalid={hasInvalid}
-              reportValidity={reportValidity} invalidFields={invalidFields} onSave={() => void handleSaveServerDefaults()} />
+              reportValidity={reportValidity} invalidFields={invalidFields} onSave={handleSaveServerDefaults}
+              conflict={conflict && { open: conflict.open, baseKnown: conflict.details.base_known }} onChooseConflict={chooseConflict} />
           </div>
           <div data-settings-section="autostart" hidden={section !== "autostart"}>
             <Autostart agent={agent} unread={agentUnread} busy={busy} pathsBusy={pathsBusy} presetsLoaded={presetsLoaded} presetError={presetError}

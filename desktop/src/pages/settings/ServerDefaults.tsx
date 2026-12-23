@@ -7,12 +7,14 @@ import { CTX_SIZE, GPU_LAYERS, IntField, PORT, THREADS } from "../../components/
 import { IonDefaultControl, IonDefaultsNotice } from "../../components/IonDefaults";
 import { MlxAccessNotice } from "../../components/MlxChatConnection";
 import { MlxOptionsFields } from "../../components/MlxOptionsFields";
+import { SettingsConflictNotice } from "../../components/SettingsConflictNotice";
 import { HelpTip } from "../../components/ui/HelpTip";
+import type { FieldConflict } from "../../lib/settingsEdits";
 import { SectionCard } from "./SectionCard";
 
 /** The host, port and engine options every launch starts from, and Save defaults. */
 export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDefaults, pathsBusy, ionDefaultBusy, hasInvalid,
-  reportValidity, invalidFields, onSave }: {
+  reportValidity, invalidFields, onSave, conflict, onChooseConflict }: {
   settings: AppSettings | null;
   setSettings: Dispatch<SetStateAction<AppSettings | null>>;
   isLlama: boolean;
@@ -25,12 +27,15 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
   /** The invalid fields' names: the launch policy controls' picker marks the row holding one. */
   invalidFields: ReadonlySet<string>;
   onSave: () => void;
+  /** The fields the last save left to choose for; Save defaults waits for every choice. */
+  conflict: { open: FieldConflict[]; baseKnown: boolean } | null;
+  onChooseConflict: (field: FieldConflict, choice: "theirs" | "mine") => void;
 }): JSX.Element {
   return (
     <SectionCard title="Server defaults" action={settings && (
       <button
         onClick={onSave}
-        disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy}
+        disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy || conflict !== null}
         className="px-4 py-2 short:py-1 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
       >
         {savingDefaults ? "Saving…" : "Save defaults"}
@@ -39,6 +44,8 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
       {isLlama && <IonDefaultsNotice />}
       {settings ? (
         <div className="space-y-3 short:space-y-1.5">
+          {conflict && <SettingsConflictNotice open={conflict.open} baseKnown={conflict.baseKnown}
+            disabled={savingDefaults || pathsBusy} onChoose={onChooseConflict} />}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>

@@ -51,13 +51,47 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-// What the fixture's file holds. As the backend does, a save replaces each id it
-// sends, keeps the others, and answers with what the file then holds.
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+// What the fixture's file holds, and each copy it served, by revision. As the
+// backend does, a save from a served copy writes the fields that copy changed and
+// replaces each extension id it sends; a field changed on disk since the copy was
+// read, and changed by the save to another value, conflicts, and nothing is
+// written. Every reply is what the file then holds, with its revision.
 let stored: AppSettings;
+let revision = 0;
+const served = new Map<string, AppSettings>();
+const SAVED = ["default_host", "default_port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "recommended_flags"] as const;
+function serve(): AppSettings {
+  const copy = { ...clone(stored), revision: `r${revision}` };
+  served.set(copy.revision, clone(stored));
+  return copy;
+}
+/** Another window or program writes `patch` to the file. */
+function writeElsewhere(patch: Partial<AppSettings>) {
+  stored = { ...stored, ...patch };
+  revision += 1;
+}
 function storeSave(args: Record<string, unknown> | undefined): AppSettings {
-  const sent = JSON.parse(JSON.stringify(args!.settings)) as AppSettings;
-  stored = { ...sent, extensions: { ...stored.extensions, ...sent.extensions } };
-  return JSON.parse(JSON.stringify(stored));
+  const sent = clone(args!.settings) as AppSettings;
+  const base = sent.revision === undefined ? undefined : served.get(sent.revision);
+  const next = clone(stored) as unknown as Record<string, unknown>;
+  const conflicts: unknown[] = [];
+  for (const field of SAVED) {
+    const mine = sent[field], theirs = stored[field], was = base?.[field];
+    if ((base && mine === was) || mine === theirs) continue;
+    if (base && theirs === was) next[field] = mine;
+    else conflicts.push({ field, base: base ? was : null, theirs, yours: mine });
+  }
+  if (conflicts.length > 0) {
+    throw { error: { code: "conflict", retryable: true, message: "Settings changed in another window or program since this page read them, so nothing was saved.",
+      details: { kind: "settings_conflict", revision: `r${revision}`, current: serve(), base_known: base !== undefined, conflicts } } };
+  }
+  stored = { ...(next as unknown as AppSettings), extensions: { ...stored.extensions, ...sent.extensions } };
+  revision += 1;
+  return serve();
 }
 
 /** The `settings` argument of each update_settings call, as sent. */
@@ -73,6 +107,9 @@ function type(input: HTMLInputElement, value: string) {
 const modeInput = () => document.getElementById("ext-edit.b-mode") as HTMLInputElement;
 const portInput = () => [...container.querySelectorAll<HTMLInputElement>("input[type=number]")]
   .find((input) => input.value === "8080" || input.value === "8081" || input.value === "8082")!;
+const portField = () => container.querySelector<HTMLInputElement>("input[type=number]")!;
+const conflictNotice = () => container.querySelector<HTMLElement>('[aria-label="Settings changed elsewhere"]');
+const noticeButton = (label: string) => [...conflictNotice()!.querySelectorAll("button")].find((b) => b.textContent === label)!;
 const saveDefaults = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Save defaults" || b.textContent === "Saving…")!;
 
 async function renderSettings() {
@@ -84,11 +121,13 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   ipc.calls.length = 0;
   ipc.handlers = {
-    get_settings: () => JSON.parse(storedText),
+    get_settings: serve,
     list_controls: () => controls,
     update_settings: storeSave,
   };
   stored = JSON.parse(storedText);
+  revision = 0;
+  served.clear();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -177,8 +216,10 @@ describe("Settings defaults save", () => {
     await renderSettings();
     // The save found the file corrupt and recovered it: the file holds only what was sent.
     ipc.handlers.update_settings = (args) => {
-      stored = JSON.parse(JSON.stringify(args!.settings));
-      return JSON.parse(JSON.stringify(stored));
+      stored = clone(args!.settings) as AppSettings;
+      delete stored.revision;
+      revision += 1;
+      return serve();
     };
     await act(async () => { type(portInput(), "8081"); });
     await act(async () => { saveDefaults().click(); });
@@ -207,8 +248,7 @@ describe("Settings defaults save", () => {
     // The file now holds another A, which the reload after the path save reads; the page
     // keeps its draft, so the baseline it compares against stays the one that draft was
     // loaded with, also once a save's reply carries the file's A.
-    stored.extensions!["opaque.a"] = { big: 1 };
-    ipc.handlers.get_settings = () => JSON.parse(JSON.stringify(stored));
+    writeElsewhere({ extensions: { ...stored.extensions, "opaque.a": { big: 1 } } });
     const models = container.querySelector<HTMLInputElement>("#path-models_dir")!;
     await act(async () => { type(models, "/fixture/new-models"); });
     await act(async () => { [...container.querySelectorAll("button")].find((b) => b.textContent === "Save paths")!.click(); });
@@ -233,5 +273,71 @@ describe("Settings defaults save", () => {
     await act(async () => { saveDefaults().click(); });
 
     expect(savedPayloads()[0].extensions).toEqual({});
+  });
+});
+
+describe("Settings saves beside another writer", () => {
+  it("adopts a field another writer changed when a save returns, so a later save keeps it", async () => {
+    await renderSettings();
+    writeElsewhere({ default_port: 9123 });
+    await act(async () => { type(modeInput(), "b1"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(portField().value).toBe("9123");
+
+    await act(async () => { type(modeInput(), "b2"); });
+    await act(async () => { saveDefaults().click(); });
+    const [first, second] = savedPayloads();
+    expect(first.revision).toBe("r0");
+    expect(second).toMatchObject({ default_port: 9123, revision: "r2" });
+    expect(stored.default_port).toBe(9123);
+    expect(stored.extensions!["edit.b"]).toEqual({ mode: "b2", level: 1 });
+  });
+
+  it("asks per field when another writer changed the same one, and Use mine saves again from the copy it returned", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    await renderSettings();
+    writeElsewhere({ default_port: 9123 });
+    await act(async () => { type(portField(), "9200"); });
+    await act(async () => { saveDefaults().click(); });
+
+    expect(conflictNotice()?.textContent).toContain("9123");
+    expect(conflictNotice()?.textContent).toContain("9200");
+    expect(saveDefaults().disabled).toBe(true);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(stored.default_port).toBe(9123);
+
+    await act(async () => { noticeButton("Use mine").click(); });
+    const payloads = savedPayloads();
+    expect(payloads).toHaveLength(2);
+    expect(payloads[1]).toMatchObject({ default_port: 9200, revision: "r1" });
+    expect(stored.default_port).toBe(9200);
+    expect(conflictNotice()).toBeNull();
+    expect(portField().value).toBe("9200");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("Keep theirs takes the other value, and the save that follows keeps the page's other edits", async () => {
+    await renderSettings();
+    writeElsewhere({ default_port: 9123 });
+    await act(async () => { type(portField(), "9200"); });
+    await act(async () => { type(modeInput(), "b1"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(stored.extensions!["edit.b"]).toEqual({ mode: "fast", level: 1 });
+
+    await act(async () => { noticeButton("Keep theirs").click(); });
+    expect(portField().value).toBe("9123");
+    expect(savedPayloads()[1]).toMatchObject({ default_port: 9123, revision: "r1" });
+    expect(stored.default_port).toBe(9123);
+    expect(stored.extensions!["edit.b"]).toEqual({ mode: "b1", level: 1 });
+    expect(conflictNotice()).toBeNull();
+  });
+
+  it("shows a conflict that is no Settings conflict as an error, not as a choice", async () => {
+    ipc.handlers.update_settings = () => Promise.reject({ error: { code: "conflict", retryable: true, message: "The engine path changed. Reload Settings and use Save paths to change it." } });
+    await renderSettings();
+    await act(async () => { type(portField(), "8081"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(conflictNotice()).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("The engine path changed.");
   });
 });

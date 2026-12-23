@@ -546,6 +546,9 @@ export interface Settings {
   /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
   autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;
+  /** The revision of the file text this copy was read from (get_settings, a save's reply).
+   *  A save sends it back and then writes only the fields this copy changed. Never stored. */
+  revision?: string;
 }
 
 /** Which launch defaults in Settings still hold the value ion ships (get_ion_defaults). */
@@ -832,9 +835,12 @@ export const api = {
     invoke<{ rebound: boolean; note: string | null }>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
-  /** A Save drops the ion-default record of each field whose value it changes; `dropMarkers`
-   *  names fields whose record it drops even at an unchanged value, as a decision action's
-   *  Settings patch does. Resolves to the Settings the file holds after the save. */
+  /** A Save writes the fields `settings` changed from the copy its `revision` names, and drops
+   *  the ion-default record of each field whose value it changes; `dropMarkers` names fields
+   *  whose record it drops even at an unchanged value, as a decision action's Settings patch
+   *  does. Resolves to the Settings the file holds after the save. A field that changed on disk
+   *  since that copy was read, and that the save changes to another value, rejects with a
+   *  `settings_conflict` (see `settingsConflict`) and writes nothing. */
   updateSettings: (settings: Settings, dropMarkers?: string[]) =>
     invoke<Settings>("update_settings", dropMarkers ? { settings, dropMarkers } : { settings }),
   getIonDefaults: () => invoke<IonDefaults>("get_ion_defaults"),
