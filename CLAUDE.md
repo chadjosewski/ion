@@ -96,14 +96,15 @@ Default locations, relocation and the Hugging Face token are in [Settings, paths
 
 ion desktop changes are checked with `cargo test --locked --workspace` and
 `npm run build` in `desktop/`, the Cargo workspace root. `npm test` in `desktop/` runs every
-`scripts/test-*.mjs` frontend check. On Linux and macOS,
+`scripts/test-*.mjs` frontend check.
 `desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
 with conformance launch policy providers, in debug and release builds; run it
 after changing the launcher or launch policy code (it takes several minutes).
+On Windows it runs under Git Bash in temporary folders, without the cases that
+end with a requested stop, which would also stop a running sign-in launcher.
 Hosted CI (`.github/workflows/ci.yml`) runs these checks, plus
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, on every pull request and
-push to `main`, on Windows, Linux and macOS runners; the launch policy script
-runs on Linux and macOS only. Hardware, process-lifecycle and model-serving
+push to `main`, on Windows, Linux and macOS runners. Hardware, process-lifecycle and model-serving
 acceptance also require native evidence; see [Windows serving](docs/windows-serving.md)
 and [Windows process lifecycle](docs/windows-process-lifecycle.md).
 Legacy shell checks are in [Legacy shell TUIs](docs/legacy-shell-tuis.md#testing).

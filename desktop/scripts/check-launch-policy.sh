@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exercise saved-preset launch policy in debug and release builds with real fixture processes,
 # with conformance providers declaring surface versions 2, 3 and 4.
-# Linux and macOS; no model downloads. Set ION_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
+# Linux, macOS and Windows (Git Bash); no model downloads. Needs Python 3.11 or later.
+# Set ION_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
 set -euo pipefail
 cd "$(dirname "$0")/../src-tauri"
 for policy_path in /etc/ion-llm/required-extensions.json "/Library/Application Support/Ion/required-extensions.json"; do
@@ -11,6 +12,18 @@ for policy_path in /etc/ion-llm/required-extensions.json "/Library/Application S
   fi
 done
 ulimit -c 0
+# The first of python3 and python that is 3.11 or later: Windows often names it python only.
+python=python3
+for candidate in python3 python; do
+  if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    python=$candidate
+    break
+  fi
+done
+"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
+  echo "FAIL: the conformance check needs Python 3.11 or later" >&2
+  exit 1
+}
 if [[ ${ION_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
   examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example launch_policy_conformance_v4 --example fake_engine)
   cargo build --locked -p ion-llm "${examples[@]}"
@@ -18,9 +31,9 @@ if [[ ${ION_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
 fi
 # The workspace at desktop/ owns the target directory unless CARGO_TARGET_DIR moves it.
 if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
-  target_dir=$(python3 -c 'import os; print(os.path.abspath(os.environ["CARGO_TARGET_DIR"]))')
+  target_dir=$("$python" -c 'import os; print(os.path.abspath(os.environ["CARGO_TARGET_DIR"]))')
 else
-  target_dir=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  target_dir=$(cargo metadata --locked --format-version 1 --no-deps | "$python" -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 fi
 runner_pid=
 cleanup_runner() {
@@ -32,14 +45,14 @@ cleanup_runner() {
 trap cleanup_runner EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-python3 - "$target_dir" <<'PY' &
+"$python" - "$target_dir" <<'PY' &
 import ctypes
 import datetime
 import json
 import os
 from pathlib import Path
-import resource
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -48,8 +61,45 @@ import time
 
 TARGET = Path(sys.argv[1])
 MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""
 ENGINE_LINE = "[ion] raw fixture engine HF_TOKEN=output-canary"
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+# How the release launcher ends when a provider panics under panic = "abort":
+# SIGABRT, or on Windows the fail-fast status Rust's abort raises.
+ABORT = 0xC0000409 if WINDOWS else -signal.SIGABRT
+# Windows stops a launcher only through its user's session-wide stop event, which
+# would also stop a real sign-in launcher, so cases ended by a requested stop
+# run on Linux and macOS only. (Popen.terminate on Windows ends a launcher at once.)
+GRACEFUL_STOP = not WINDOWS
+if WINDOWS:
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # Children inherit this: a loader or crash dialog must never wait on the desktop.
+    kernel32.SetErrorMode(0x0001 | 0x0002)  # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+    # The known folders ion resolves, as a child with `env` sees them.
+    KNOWN_FOLDERS = r'''
+import ctypes, uuid
+from ctypes import wintypes
+shell32 = ctypes.WinDLL("shell32")
+shell32.SHGetKnownFolderPath.argtypes = (ctypes.c_char_p, wintypes.DWORD, wintypes.HANDLE,
+                                         ctypes.POINTER(ctypes.c_wchar_p))
+for folder in ("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D", "F1B32785-6FBA-4FCF-9D55-7B8E7F157091",
+               "905E63B6-C1BF-494E-B29C-65B732D3D21A"):  # RoamingAppData, LocalAppData, ProgramFiles
+    path = ctypes.c_wchar_p()
+    if shell32.SHGetKnownFolderPath(uuid.UUID(folder).bytes_le, 0, None, ctypes.byref(path)):
+        raise SystemExit(f"no known folder {folder}")
+    print(path.value)
+'''
+else:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 # Reap the real engine after an aborted launcher instead of leaving it to an
 # arbitrary container/service PID 1. No process outside this harness is adopted.
 if sys.platform.startswith("linux"):
@@ -83,6 +133,29 @@ def until(predicate, seconds, message, process=None):
         time.sleep(0.05)
 
 
+def known_folders(env):
+    result = subprocess.run([sys.executable, "-I", "-c", KNOWN_FOLDERS], env=env,
+                            capture_output=True, text=True, timeout=10)
+    require(result.returncode == 0, f"known folder lookup failed: {result.stderr.strip()}")
+    return [Path(line) for line in result.stdout.splitlines()]
+
+
+def open_engine(pid, image):
+    """A handle on the fixture engine, so a recycled PID is never waited on or
+    ended; None when that PID is gone or now another program."""
+    access = 0x0001 | 0x1000 | 0x00100000  # TERMINATE, QUERY_LIMITED_INFORMATION, SYNCHRONIZE
+    handle = kernel32.OpenProcess(access, False, pid)
+    if not handle:
+        return None
+    size = wintypes.DWORD(32768)
+    name = ctypes.create_unicode_buffer(size.value)
+    if (not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+            or os.path.normcase(name.value) != os.path.normcase(str(image))):
+        kernel32.CloseHandle(handle)
+        return None
+    return handle
+
+
 def identity(pid):
     """A birth identity so cleanup cannot signal a recycled fixture PID."""
     if sys.platform.startswith("linux"):
@@ -111,6 +184,9 @@ class Case:
         if MAC:
             self.cfg = self.task_home / "Library/Application Support/com.ion-llm.app"
             self.data = self.cfg
+        elif WINDOWS:
+            self.cfg = self.task_home / "AppData/Roaming/com.ion-llm.app"
+            self.data = self.task_home / "AppData/Local/com.ion-llm.app"
         else:
             self.cfg = self.task_home / "config/com.ion-llm.app"
             self.data = self.task_home / "data/com.ion-llm.app"
@@ -120,6 +196,7 @@ class Case:
         self.pidfile = self.task_home / "engine.pid"
         self.log = self.data / "logs/autostart.log"
         self.json_dir = (self.task_home / "Library/Logs/com.ion-llm.app" if MAC else
+                         self.data / "logs" if WINDOWS else
                          self.task_home / "state/com.ion-llm.app/logs")
         self.env = dict(os.environ, HOME=str(self.task_home),
                         XDG_CONFIG_HOME=str(self.task_home / "config"),
@@ -128,6 +205,18 @@ class Case:
                         ION_FAKE_ENGINE_LINE=ENGINE_LINE,
                         PYTHONPATH=str(self.task_home / "py"),
                         ION_FAKE_ENGINE_PID=str(self.pidfile))
+        if WINDOWS:
+            # ion's config and local data are the Roaming and Local AppData known
+            # folders, which follow USERPROFILE; the log folder reads LOCALAPPDATA.
+            # The profile folder itself does not follow it, so the Hugging Face
+            # folder is moved too. Refuse the case unless every lookup is isolated.
+            self.env.update(USERPROFILE=str(self.task_home),
+                            APPDATA=str(self.task_home / "AppData/Roaming"),
+                            LOCALAPPDATA=str(self.task_home / "AppData/Local"),
+                            HF_HOME=str(self.task_home / "hf"))
+            roaming, local, _ = known_folders(self.env)
+            require(roaming == self.cfg.parent and local == self.data.parent,
+                    f"ion's folders would not be isolated: {roaming}, {local}")
         for key in ("ION_FAKE_ENGINE_EXIT", "ION_FAKE_HELP_READY", "ION_FAKE_HELP_CALLS",
                     "ION_CONFORMANCE_BLOCK_STOP_PATH", "ION_FAKE_ENGINE_ARGS",
                     "ION_CONFORMANCE_PROPOSAL", "ION_CONFORMANCE_ION_DEFAULT", "LLAMA_ARG_CTX_SIZE"):
@@ -156,6 +245,13 @@ class Case:
             model.mkdir()
             for name in ("config.json", "model.safetensors"):  # ion starts no folder without them
                 (model / name).write_text("{}")
+        elif WINDOWS:
+            model = self.task_home / "model.gguf"
+            model.touch()
+            # The fixture prints the engine line itself on Windows.
+            self.engine_image = self.task_home / "llama-server.exe"
+            shutil.copyfile(TARGET / profile / "examples/fake_engine.exe", self.engine_image)
+            settings["llama_server_path"] = str(self.engine_image)
         else:
             model = self.task_home / "model.gguf"
             model.touch()
@@ -186,11 +282,17 @@ class Case:
                 try:
                     child.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=5)
         if self.pidfile.exists() and self.engine is None:
             self.observe_engine()
-        if self.engine is not None:
+        if WINDOWS and self.engine is not None and self.engine[1] is not None:
+            kernel32.TerminateProcess(self.engine[1], 1)
+            try:
+                until(self.engine_ended, 5, "fixture cleanup could not end the engine")
+            except AssertionError as cleanup_error:
+                print(cleanup_error, file=sys.stderr)
+        elif self.engine is not None:
             pid, born = self.engine
             if born is not None and identity(pid) == born:
                 try:
@@ -223,7 +325,7 @@ class Case:
 
     def launch(self, mode, *args, version=2):
         # The same providers, declaring surface version 2, 3 or 4.
-        command = [str(TARGET / self.profile / f"examples/launch_policy_conformance_v{version}")]
+        command = [str(TARGET / self.profile / f"examples/launch_policy_conformance_v{version}{EXE}")]
         self.event_offsets = {path: len(entries) for path, entries in self.all_events().items()}
         self.last_stderr = self.task_home / f"launcher-{len(self.children)}.stderr"
         with self.last_stderr.open("wb") as stderr:
@@ -237,14 +339,14 @@ class Case:
     def run(self, mode, *args, seconds=20, version=2):
         status = self.launch(mode, *args, version=version).wait(timeout=seconds)
         self.events()
-        return 128 - status if status < 0 else status
+        return status
 
     def observe_engine(self):
         require(self.pidfile.exists(), "expected engine never wrote its PID")
         pid = int(self.pidfile.read_text())
         require(pid > 1, "invalid fixture PID")
         if self.engine is None:
-            self.engine = (pid, identity(pid))
+            self.engine = (pid, open_engine(pid, self.engine_image) if WINDOWS else identity(pid))
         return pid
 
     def wait_engine(self, child, seconds=10):
@@ -254,6 +356,9 @@ class Case:
 
     def engine_ended(self):
         pid = self.observe_engine()
+        if WINDOWS:
+            handle = self.engine[1]
+            return handle is None or kernel32.WaitForSingleObject(handle, 0) == 0
         try:
             if os.waitpid(pid, os.WNOHANG)[0] == pid:
                 return True
@@ -327,8 +432,12 @@ class Case:
 
 
 try:
+    if WINDOWS:
+        policy = known_folders(os.environ)[2] / "ion/required-extensions.json"
+        require(not os.path.lexists(policy),
+                f"an existing machine policy prevents an isolated conformance run: {policy}")
     with Case("debug") as case:
-        command = TARGET / "debug/examples/launch_policy_conformance_v2"
+        command = TARGET / f"debug/examples/launch_policy_conformance_v2{EXE}"
         # The fixture's provider dispatch panics on an unknown mode before
         # run_with, so name the no-provider mode explicitly.
         diagnostic = subprocess.run([str(command), "--ion-llm-draft-vocab-check-v1"],
@@ -346,12 +455,13 @@ try:
                 require(case.run(mode, version=version) == 6, f"v{version} {mode} did not refuse with exit 6")
                 require(not case.pidfile.exists(), f"v{version} {mode} started an engine")
                 require(case.logged("Launch refused.", stage="admission"), f"v{version} {mode} produced no refusal event")
-    with Case("debug") as case:
-        child = case.launch("slow")
-        until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 45,
-              "slow provider did not log its refusal within 45 seconds", child)
-        require(not case.pidfile.exists(), "slow provider allowed an engine to start")
-        case.stop(child)
+    if GRACEFUL_STOP:
+        with Case("debug") as case:
+            child = case.launch("slow")
+            until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 45,
+                  "slow provider did not log its refusal within 45 seconds", child)
+            require(not case.pidfile.exists(), "slow provider allowed an engine to start")
+            case.stop(child)
     for profile in ("debug", "release"):
         with Case(profile) as case:
             settings_path, presets_path = case.cfg / "settings.json", case.cfg / "presets.json"
@@ -384,7 +494,7 @@ try:
                 child = case.launch(mode)
                 case.wait_engine(child)
                 status = child.wait(timeout=20)
-                expected = -signal.SIGABRT if profile == "release" and mode == "watch-panic" else 7
+                expected = ABORT if profile == "release" and mode == "watch-panic" else 7
                 require(status == expected, f"{profile} {mode}: exit {status}, expected {expected}")
                 case.engine_gone()
                 if profile == "release" and mode == "watch-panic":
@@ -393,36 +503,39 @@ try:
                 else:
                     require(case.logged("Engine stopped by launch policy."), "policy stop event missing")
                 case.retry_and_acknowledge(mode)
-        with Case(profile) as case:
-            child = case.launch("none")
-            case.wait_engine(child)
-            # Runs on every platform. Both fakes print the line before writing
-            # the pid file that wait_engine waits for.
-            require(case.log.read_text().splitlines() == [ENGINE_LINE],
-                    "engine output did not reach autostart.log")
-            case.stop(child)
-            case.engine_gone()
-            require(not case.record.exists(), "no providers wrote a policy-stop record")
-        if not MAC:
+        if GRACEFUL_STOP:
             with Case(profile) as case:
-                case.env["ION_FAKE_HELP_READY"] = str(case.task_home / "help-ready")
-                calls = case.task_home / "help-calls"
-                case.env["ION_FAKE_HELP_CALLS"] = str(calls)
-                child = case.launch("help-recovery")
-                until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 15,
-                      "failed help probe did not produce a transient refusal", child)
-                require(calls.exists() and len(calls.read_text().splitlines()) == 1,
-                        "expected exactly one initially failed help probe")
-                require(not case.pidfile.exists(), "engine started before help recovery")
-                Path(case.env["ION_FAKE_HELP_READY"]).touch()
-                case.wait_engine(child, seconds=90)  # Includes the production 30-second failed-probe TTL.
-                require(len(calls.read_text().splitlines()) >= 2, "help was not probed again")
+                child = case.launch("none")
+                case.wait_engine(child)
+                # Both Unix fakes print the line before writing the pid file that
+                # wait_engine waits for; on Windows the engine exit case checks it.
+                require(case.log.read_text().splitlines() == [ENGINE_LINE],
+                        "engine output did not reach autostart.log")
                 case.stop(child)
                 case.engine_gone()
-                require(not case.record.exists(), "recovered help probe wrote a stop record")
+                require(not case.record.exists(), "no providers wrote a policy-stop record")
+        if not MAC:
+            if GRACEFUL_STOP:
+                with Case(profile) as case:
+                    case.env["ION_FAKE_HELP_READY"] = str(case.task_home / "help-ready")
+                    calls = case.task_home / "help-calls"
+                    case.env["ION_FAKE_HELP_CALLS"] = str(calls)
+                    child = case.launch("help-recovery")
+                    until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 15,
+                          "failed help probe did not produce a transient refusal", child)
+                    require(calls.exists() and len(calls.read_text().splitlines()) == 1,
+                            "expected exactly one initially failed help probe")
+                    require(not case.pidfile.exists(), "engine started before help recovery")
+                    Path(case.env["ION_FAKE_HELP_READY"]).touch()
+                    case.wait_engine(child, seconds=90)  # Includes the production 30-second failed-probe TTL.
+                    require(len(calls.read_text().splitlines()) >= 2, "help was not probed again")
+                    case.stop(child)
+                    case.engine_gone()
+                    require(not case.record.exists(), "recovered help probe wrote a stop record")
             # The proposal rule. The case's settings leave the context at ion's
             # shipped default: only an advisor of version 3 or later may replace it.
-            for version in (2, 3, 4):
+            # An admitted proposal ends with a requested stop.
+            for version in (2, 3, 4) if GRACEFUL_STOP else (2,):
                 with Case(profile) as case:
                     case.env["ION_CONFORMANCE_PROPOSAL"] = "--ctx-size 4096"
                     engine_args = case.task_home / "engine-args"
@@ -457,20 +570,21 @@ try:
             # A proposal for an unset option is applied at every version. Only a
             # provider of version 3 or later is given the context as an ion default; an
             # earlier one is given it as Settings, as before ion defaults.
-            for version, seen in ((2, "unseen"), (3, "seen"), (4, "seen")):
-                with Case(profile) as case:
-                    case.env.update(ION_CONFORMANCE_PROPOSAL="--threads 1", ION_CONFORMANCE_ION_DEFAULT=seen)
-                    engine_args = case.task_home / "engine-args"
-                    case.env["ION_FAKE_ENGINE_ARGS"] = str(engine_args)
-                    child = case.launch("propose", version=version)
-                    case.wait_engine(child)
-                    words = engine_args.read_text().splitlines()
-                    require("--threads" in words and "--ctx-size" in words,
-                            f"the version-{version} proposal for an unset option was not applied: {words}")
-                    require(case.logged("Engine launch arguments."), "projected launch arguments missing")
-                    case.stop(child)
-                    case.engine_gone()
-                    require(not case.record.exists(), "an admitted proposal wrote a stop record")
+            if GRACEFUL_STOP:
+                for version, seen in ((2, "unseen"), (3, "seen"), (4, "seen")):
+                    with Case(profile) as case:
+                        case.env.update(ION_CONFORMANCE_PROPOSAL="--threads 1", ION_CONFORMANCE_ION_DEFAULT=seen)
+                        engine_args = case.task_home / "engine-args"
+                        case.env["ION_FAKE_ENGINE_ARGS"] = str(engine_args)
+                        child = case.launch("propose", version=version)
+                        case.wait_engine(child)
+                        words = engine_args.read_text().splitlines()
+                        require("--threads" in words and "--ctx-size" in words,
+                                f"the version-{version} proposal for an unset option was not applied: {words}")
+                        require(case.logged("Engine launch arguments."), "projected launch arguments missing")
+                        case.stop(child)
+                        case.engine_gone()
+                        require(not case.record.exists(), "an admitted proposal wrote a stop record")
             # Every other source of a set option is refused at every version.
             sources = [
                 ("this launch", "--ctx-size 4096", {}, {"ctx_size": 8192}, {}),
@@ -503,19 +617,19 @@ try:
             require(case.log.read_text().splitlines() == [ENGINE_LINE], "raw engine line was changed")
             case.engine_gone()
     with Case("release") as case:
-        require(case.run("panic-admission") == 134, "release admission panic did not abort")
+        require(case.run("panic-admission") == ABORT, "release admission panic did not abort")
         require(not case.pidfile.exists(), "panicking admission started an engine")
         case.retry_and_acknowledge("panic-admission")
     with Case("release") as case:
         child = case.launch("slow-panic")
         until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 40,
               "delayed panic did not first time out during admission", child)
-        require(child.wait(timeout=20) == -signal.SIGABRT, "timed-out provider did not abort")
+        require(child.wait(timeout=20) == ABORT, "timed-out provider did not abort")
         require(not case.pidfile.exists(), "timed-out provider started an engine")
         case.retry_and_acknowledge("slow-panic")
     with Case("release") as case:
         case.env["ION_CONFORMANCE_BLOCK_STOP_PATH"] = str(case.record)
-        require(case.run("panic-record-failure") == 134, "unwritable stop destination did not abort")
+        require(case.run("panic-record-failure") == ABORT, "unwritable stop destination did not abort")
         require(case.record.is_dir(), "fixture did not block the stop-record destination")
         require(not case.pidfile.exists(), "record-write failure allowed an engine to start")
         stderr = case.last_stderr.read_text()
@@ -525,7 +639,8 @@ try:
         require("conformance: stop destination" not in stderr, "provider panic payload leaked")
         require(case.run("panic-record-failure") == 6, "unreadable stop destination did not refuse")
         require(not case.pidfile.exists(), "unreadable stop destination allowed an engine to start")
-    print("launch policy conformance passed (debug and release, surface versions 2, 3 and 4)")
+    skipped = "" if GRACEFUL_STOP else "; cases a requested stop ends are not run on Windows"
+    print(f"launch policy conformance passed (debug and release, surface versions 2, 3 and 4{skipped})")
 except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
     print(f"FAIL: {error}", file=sys.stderr)
     sys.exit(1)
