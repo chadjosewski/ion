@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::test_dirs::TempDir;
 use super::verify::blob_id;
-use super::{do_download, DownloadOutcome, Env};
+use super::{do_download, DownloadOutcome, Env, WholeRepoPlan};
 use crate::events::EventSink;
 use crate::state::AppState;
 use crate::{Extensions, IonResult};
@@ -137,6 +137,8 @@ struct HubState {
     broken_page: Option<usize>,
     /// "<path> <range>" of each request for a file, in order.
     fetched: Vec<String>,
+    /// The commit each request for a file named, in order.
+    fetched_at: Vec<String>,
 }
 
 /// One repo, `owner/repo`, served as Hugging Face serves it.
@@ -201,6 +203,11 @@ impl Hub {
     pub fn take_fetched(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().unwrap().fetched)
     }
+
+    /// The commits the file requests since the last call named.
+    pub fn take_fetched_at(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().fetched_at)
+    }
 }
 
 fn answer(hub: &mut HubState, head: &str) -> Answer {
@@ -220,6 +227,7 @@ fn answer(hub: &mut HubState, head: &str) -> Answer {
     };
     let range = header_value(head, "range").unwrap_or_default();
     hub.fetched.push(format!("{name} {range}").trim().into());
+    hub.fetched_at.push(commit.into());
     let files = match commit == hub.commit {
         true => Some(&hub.files),
         false => hub.earlier.get(commit),
@@ -367,7 +375,19 @@ impl Home {
     pub async fn download(&self, hub: &Hub, sink: &dyn EventSink) -> IonResult<DownloadOutcome> {
         let cancel = Arc::new(AtomicBool::new(false));
         let env = self.env(hub);
-        do_download(&env, sink, REPO, Some("Q4_K_M"), false, None, &cancel).await
+        do_download(&env, sink, REPO, Some("Q4_K_M"), None, None, &cancel).await
+    }
+
+    /// Download every file of `REPO` on llama.cpp, confirming `confirm`.
+    pub async fn download_all(
+        &self,
+        hub: &Hub,
+        sink: &dyn EventSink,
+        confirm: Option<&WholeRepoPlan>,
+    ) -> IonResult<DownloadOutcome> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let env = self.env(hub);
+        do_download(&env, sink, REPO, None, confirm, None, &cancel).await
     }
 
     /// Download `REPO` as an MLX model.
@@ -381,6 +401,6 @@ impl Home {
             whole_folder: true,
             ..self.env(hub)
         };
-        do_download(&env, sink, REPO, None, false, None, &cancel).await
+        do_download(&env, sink, REPO, None, None, None, &cancel).await
     }
 }

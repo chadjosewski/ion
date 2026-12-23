@@ -242,7 +242,14 @@ export const downloadOutcomeFinished: DownloadOutcome = {
   local_path: "/models/example__repo",
   already_present: true,
 };
-export const downloadOutcomeConfirmAll: DownloadOutcome = { status: "confirm_all", total_files: 3, total_bytes: 8192 };
+export const downloadOutcomeConfirmAll: DownloadOutcome = {
+  status: "confirm_all",
+  total_files: 3,
+  total_bytes: 8192,
+  revision: "0123456789abcdef0123456789abcdef01234567",
+  plan_id: "89abcdef0123456789abcdef0123456789abcdef",
+};
+export const downloadOutcomeConfirmAllChanged: DownloadOutcome = { ...downloadOutcomeConfirmAll, changed: true };
 export const downloadOutcomeCancelled: DownloadOutcome = { status: "cancelled" };
 
 /** stop_server with a server id that is no longer current */

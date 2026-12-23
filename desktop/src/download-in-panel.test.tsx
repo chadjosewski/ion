@@ -108,7 +108,7 @@ it("shows a row chosen in the list in place of the form", async () => {
 });
 
 it("shows a partial download's delete confirmation over the form, and the same form again once it is cancelled", async () => {
-  vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 9 * GIB });
+  vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 9 * GIB, revision: "a".repeat(40), plan_id: "p".repeat(40) });
   await render();
   await openDownload();
   // A typed repo, a cleared quant filter and the whole-repo confirmation its Start asked for.
@@ -338,7 +338,7 @@ it("opens the form again to ask a whole-repo confirmation that comes after a row
   expect(formShown()).toBe(false);
   expect(cardShown()).toBe(true);
   // The size check asks for a confirmation: the form shows again, with the question.
-  await act(async () => answer({ status: "confirm_all", total_files: 214, total_bytes: 9 * GIB }));
+  await act(async () => answer({ status: "confirm_all", total_files: 214, total_bytes: 9 * GIB, revision: "a".repeat(40), plan_id: "p".repeat(40) }));
   await flush();
   expect(formShown()).toBe(true);
   expect(form()!.querySelector("[data-whole-repo]")?.textContent).toMatch(/every file in owner\/big-repo, 214 files/);

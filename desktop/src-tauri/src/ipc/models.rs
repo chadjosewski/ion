@@ -2,7 +2,9 @@
 
 use tauri::{AppHandle, State};
 
-use crate::commands::models::{self, CatalogEntry, DeletePlan, DownloadOutcome, ModelEntry};
+use crate::commands::models::{
+    self, CatalogEntry, DeletePlan, DownloadOutcome, ModelEntry, WholeRepoPlan,
+};
 use crate::tauri_sink::sink;
 use crate::{AppState, IonResult};
 
@@ -49,6 +51,7 @@ pub async fn download_model(
     quant: Option<String>,
     confirm_all: Option<bool>,
     request_id: Option<String>,
+    plan: Option<WholeRepoPlan>,
 ) -> IonResult<DownloadOutcome> {
     models::download_model(
         state.inner().clone(),
@@ -57,6 +60,7 @@ pub async fn download_model(
         quant,
         confirm_all,
         request_id,
+        plan,
     )
     .await
 }

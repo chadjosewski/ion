@@ -1,0 +1,8 @@
+{
+  "status": "confirm_all",
+  "total_files": 3,
+  "total_bytes": 8192,
+  "revision": "0123456789abcdef0123456789abcdef01234567",
+  "plan_id": "89abcdef0123456789abcdef0123456789abcdef",
+  "changed": true
+}

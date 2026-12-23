@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type CatalogEntry } from "../api/tauri";
+import { api, type CatalogEntry, type WholeRepoPlan } from "../api/tauri";
 import { useAppStore, type DownloadState } from "../store/appStore";
 import { DownloadPanel, DownloadStatus } from "./DownloadPanel";
 
@@ -81,7 +81,7 @@ it("pages a repo's quants and holds the token notice to one line", async () => {
 
 it("holds the whole-repo confirmation and the form's error to their lines", async () => {
   llama([]);
-  const download = vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 512 * 1024 ** 3 });
+  const download = vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 512 * 1024 ** 3, revision: "a".repeat(40), plan_id: "p".repeat(40) });
   await act(async () => root.render(<DownloadPanel onClose={() => {}} />));
   await act(async () => button("Start download")!.click());
   const error = container.querySelector("[role=alert]")!;
@@ -102,6 +102,55 @@ it("holds the whole-repo confirmation and the form's error to their lines", asyn
   expect(confirmation.textContent).toMatch(/every file in owner\/a-very-long-repository-name-with-many-files-GGUF, 214 files totalling 512\.0 GB/);
   expect(button("Confirm: download all 512.0 GB")).toBeDefined();
   expect(button("Cancel")).toBeDefined();
+});
+
+const GIB = 1024 ** 3;
+/** A custom repo with a blank quant filter, which downloads every file. */
+const wholeRepo = (repo: string) => act(async () => {
+  const [repoInput, quantInput] = all<HTMLInputElement>("input[type=text]");
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  set.call(repoInput, repo);
+  repoInput.dispatchEvent(new Event("input", { bubbles: true }));
+  set.call(quantInput, "");
+  quantInput.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it("the confirm click sends the reviewed plan", async () => {
+  llama([]);
+  const plan: WholeRepoPlan = { total_files: 214, total_bytes: 9 * GIB, revision: "a".repeat(40), plan_id: "1".repeat(40) };
+  const download = vi.spyOn(api, "downloadModel")
+    .mockResolvedValueOnce({ status: "confirm_all", ...plan })
+    .mockReturnValueOnce(new Promise(() => {}));
+  await act(async () => root.render(<DownloadPanel onClose={() => {}} />));
+  await wholeRepo("owner/big-repo");
+  await act(async () => button("Start download")!.click());
+  expect(download).toHaveBeenNthCalledWith(1, "owner/big-repo", null, false, expect.any(String));
+  await act(async () => button("Confirm: download all 9.0 GB")!.click());
+  expect(download).toHaveBeenNthCalledWith(2, "owner/big-repo", null, true, expect.any(String), plan);
+  expect(download).toHaveBeenCalledTimes(2);
+});
+
+it("a changed repository asks again with the new size", async () => {
+  llama([]);
+  const reviewed: WholeRepoPlan = { total_files: 214, total_bytes: 9 * GIB, revision: "a".repeat(40), plan_id: "1".repeat(40) };
+  const now: WholeRepoPlan = { total_files: 300, total_bytes: 12 * GIB, revision: "b".repeat(40), plan_id: "2".repeat(40) };
+  const download = vi.spyOn(api, "downloadModel")
+    .mockResolvedValueOnce({ status: "confirm_all", ...reviewed })
+    .mockResolvedValueOnce({ status: "confirm_all", ...now, changed: true })
+    .mockReturnValueOnce(new Promise(() => {}));
+  await act(async () => root.render(<DownloadPanel onClose={() => {}} />));
+  await wholeRepo("owner/big-repo");
+  await act(async () => button("Start download")!.click());
+  expect(container.querySelector("[data-whole-repo-changed]")).toBeNull();
+  await act(async () => button("Confirm: download all 9.0 GB")!.click());
+  // Nothing downloads: the new plan is shown and waits for another click.
+  expect(download).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("[data-whole-repo-changed]")?.textContent).toMatch(/^The download changed since you reviewed it/);
+  expect(container.querySelector("[data-whole-repo-changed] [data-full-text]")?.className).toMatch(/\bline-clamp-2\b/);
+  expect(container.querySelector("[data-whole-repo]")?.textContent).toMatch(/300 files totalling 12\.0 GB/);
+  expect(button("Confirm: download all 9.0 GB")).toBeUndefined();
+  await act(async () => button("Confirm: download all 12.0 GB")!.click());
+  expect(download).toHaveBeenNthCalledWith(3, "owner/big-repo", null, true, expect.any(String), now);
 });
 
 it("shows the download's status in held lines, without scrolling the window to it", async () => {

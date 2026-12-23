@@ -950,7 +950,11 @@ fn unhurried() -> std::time::Instant {
 /// Delete the row of the model `name` is part of, as the user does.
 #[cfg(not(target_os = "macos"))]
 fn delete_listed(root: &DataRoot, name: &str) {
-    use crate::commands::models::{delete_model_sync, list_models_sync, ManagedModels};
+    use crate::commands::models::{
+        delete_model_sync, hold_download_registry, list_models_sync, ManagedModels,
+    };
+    // A delete is refused while a test's download is registered.
+    let _registry = hold_download_registry();
     let listed = list_models_sync(root).unwrap();
     let row = listed.iter().find(|m| m.model.path.contains(name));
     let path = &row.unwrap().model.path;
