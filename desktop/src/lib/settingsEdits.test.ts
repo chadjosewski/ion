@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Settings } from "../api/tauri";
-import { conflictValue, keepTheirs, patchConflictKey, rebase, settingsConflict } from "./settingsEdits";
+import { SAVED_FIELDS, conflictValue, keepTheirs, patchConflictKey, rebase, settingsConflict } from "./settingsEdits";
 
 const settings = (patch: Partial<Settings> = {}): Settings => ({
   default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: 16384, n_gpu_layers: null,
@@ -43,4 +43,13 @@ it("names a decision patch's field as its conflict does, and shows values plainl
   expect(patchConflictKey("extensions/acme.limits/max")).toBe("extension:acme.limits");
   expect([null, true, false, "", "--flag", 9123, { b: 1, a: 2 }].map(conflictValue))
     .toEqual(["not set", "on", "off", "empty", "--flag", "9123", '{"a":2,"b":1}']);
+});
+
+it("lists every Settings field but those with their own writer as a saved field", () => {
+  // Typed over every Settings key: a new field fails to compile here until it is listed.
+  const every: Record<keyof Settings, "saved" | "own"> = {
+    default_host: "saved", default_port: "saved", llama_server_path: "own", ctx_size: "saved", n_gpu_layers: "saved",
+    threads: "saved", extra_args: "saved", recommended_flags: "saved", autostart_recovery: "own", extensions: "own", revision: "own",
+  };
+  expect(Object.entries(every).filter(([, kind]) => kind === "saved").map(([key]) => key).sort()).toEqual([...SAVED_FIELDS].sort());
 });

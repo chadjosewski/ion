@@ -18,7 +18,7 @@ import { lastLauncherRefusal } from "../lib/launchPolicy";
 import { conflictKind } from "../lib/conflictKind";
 import { formatError, ionErrorDetail } from "../lib/errorText";
 import { changedExtensions } from "../lib/extensionChanges";
-import { adoptExtensions, conflictKey, keepTheirs, rebase, settingsConflict, type FieldConflict, type SettingsConflict } from "../lib/settingsEdits";
+import { adoptExtensions, conflictKey, editedSince, keepTheirs, rebase, settingsConflict, type FieldConflict, type SettingsConflict } from "../lib/settingsEdits";
 import { useInvalidFields } from "../components/IntField";
 import { useAppStore } from "../store/appStore";
 import { About } from "./settings/About";
@@ -228,7 +228,10 @@ export function Settings() {
         base.current = details.current;
         savedExtensions.current = adoptExtensions(savedExtensions.current ?? {}, since.extensions ?? {}, details.current.extensions ?? {});
         setSettings((latest) => latest && rebase(latest, since, details.current));
-        setConflict({ details, open: details.conflicts });
+        // With no known base, the backend names every field that differs from the file. Only the
+        // page's own edits are a choice: the draft already takes the file's value for the others.
+        const open = details.base_known ? details.conflicts : details.conflicts.filter((field) => editedSince(draft, since, field));
+        setConflict(open.length > 0 ? { details, open } : null);
         setError(null);
       } else {
         setError(formatError(e, "ion could not complete this Settings action. Try again."));
@@ -246,10 +249,15 @@ export function Settings() {
   /** Keep theirs or Use mine for one conflicting field. Once every field has a choice, the save
    *  runs again from the copy the conflict returned, with the values chosen. */
   const chooseConflict = (field: FieldConflict, choice: "theirs" | "mine") => {
-    if (!conflict || !settings || savingDefaults) return;
+    // The same gates as Save defaults, as the last choice saves.
+    if (!conflict || !settings || savingDefaults || hasInvalid) return;
+    const store = useAppStore.getState();
+    if (store.pathsBusy || store.ionDefaultBusy) return;
     let next = settings;
     if (choice === "theirs") {
-      next = keepTheirs(settings, field, conflict.details.current);
+      // Theirs as the newest copy the page read holds it: a reload since the conflict may have
+      // moved past the conflict's copy.
+      next = keepTheirs(settings, field, base.current ?? conflict.details.current);
       if (field.field === "extension" && field.extension_id !== undefined) {
         // The value kept is the stored one, so it is not sent.
         const { [field.extension_id]: _, ...rest } = savedExtensions.current ?? {};

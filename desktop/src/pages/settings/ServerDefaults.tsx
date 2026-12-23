@@ -47,7 +47,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
       {settings ? (
         <div className="space-y-3 short:space-y-1.5">
           {conflict && <SettingsConflictNotice open={conflict.open} baseKnown={conflict.baseKnown}
-            disabled={savingDefaults || pathsBusy} onChoose={onChooseConflict} />}
+            disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy} onChoose={onChooseConflict} />}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>

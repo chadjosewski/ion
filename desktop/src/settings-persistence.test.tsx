@@ -108,6 +108,8 @@ const modeInput = () => document.getElementById("ext-edit.b-mode") as HTMLInputE
 const portInput = () => [...container.querySelectorAll<HTMLInputElement>("input[type=number]")]
   .find((input) => input.value === "8080" || input.value === "8081" || input.value === "8082")!;
 const portField = () => container.querySelector<HTMLInputElement>("input[type=number]")!;
+const threadsField = () => [...container.querySelectorAll("label")].find((label) => label.textContent === "Threads")!
+  .parentElement!.querySelector<HTMLInputElement>("input")!;
 const conflictNotice = () => container.querySelector<HTMLElement>('[aria-label="Settings changed elsewhere"]');
 const noticeButton = (label: string) => [...conflictNotice()!.querySelectorAll("button")].find((b) => b.textContent === label)!;
 const saveDefaults = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Save defaults" || b.textContent === "Saving…")!;
@@ -347,6 +349,41 @@ describe("Settings saves beside another writer", () => {
     expect(savedPayloads()[1]).toMatchObject({ default_port: 9123, revision: "r1" });
     expect(stored.default_port).toBe(9123);
     expect(stored.extensions!["edit.b"]).toEqual({ mode: "b1", level: 1 });
+    expect(conflictNotice()).toBeNull();
+  });
+
+  it("waits for every field to be valid before a choice saves again", async () => {
+    useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" } });
+    await renderSettings();
+    writeElsewhere({ default_port: 9123 });
+    await act(async () => { type(portField(), "9200"); });
+    await act(async () => { saveDefaults().click(); });
+    await act(async () => { type(threadsField(), "0"); });
+
+    expect(noticeButton("Keep theirs").disabled).toBe(true);
+    expect(noticeButton("Use mine").disabled).toBe(true);
+    await act(async () => { noticeButton("Use mine").click(); });
+    expect(savedPayloads()).toHaveLength(1);
+    expect(conflictNotice()).not.toBeNull();
+  });
+
+  it("asks only about the page's own edits when ion cannot tell which copy is newer", async () => {
+    useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" } });
+    await renderSettings();
+    // The copy this page read is no longer known to the backend.
+    served.clear();
+    writeElsewhere({ threads: 3 });
+    await act(async () => { type(portField(), "9200"); });
+    await act(async () => { saveDefaults().click(); });
+
+    expect(conflictNotice()?.textContent).toContain("cannot tell which copy is newer");
+    expect(conflictNotice()?.textContent).toContain("Port");
+    expect(conflictNotice()?.textContent).not.toContain("Threads");
+    expect(threadsField().value).toBe("3");
+
+    await act(async () => { noticeButton("Use mine").click(); });
+    expect(savedPayloads()[1]).toMatchObject({ default_port: 9200, threads: 3 });
+    expect([stored.default_port, stored.threads]).toEqual([9200, 3]);
     expect(conflictNotice()).toBeNull();
   });
 

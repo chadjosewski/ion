@@ -59,6 +59,13 @@ export function rebase(draft: Settings, since: Settings, now: Settings): Setting
   return out as unknown as Settings;
 }
 
+/** Whether `draft` changed the conflicting field from `since`. */
+export function editedSince(draft: Settings, since: Settings, conflict: FieldConflict): boolean {
+  if (conflict.field !== "extension") return draft[conflict.field] !== since[conflict.field];
+  const id = conflict.extension_id ?? "";
+  return stableKey(draft.extensions?.[id]) !== stableKey(since.extensions?.[id]);
+}
+
 /** One key per conflicting field: the field, or the extension id. */
 export function conflictKey(conflict: FieldConflict): string {
   return conflict.field === "extension" ? `extension:${conflict.extension_id ?? ""}` : conflict.field;
