@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exercise saved-preset launch policy in debug and release builds with real fixture processes,
 # with conformance providers declaring surface versions 2, 3 and 4.
-# Linux, macOS and Windows (Git Bash); no model downloads. Needs Python 3.11 or later.
+# Linux, macOS and Windows (Git Bash); no model downloads. Needs Python 3.11 or later,
+# under Git Bash a 64-bit Windows Python.
 # Set ION_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
 set -euo pipefail
 cd "$(dirname "$0")/../src-tauri"
@@ -18,8 +19,10 @@ ulimit -c 0
 # Program Files folder; neither would keep the launcher off the user's real folders.
 python_ok='import sys; sys.exit(sys.version_info < (3, 11))'
 need="Python 3.11 or later"
+windows_shell=0
 case "${OSTYPE:-}:$(uname -s)" in
   msys*|cygwin*|*:MINGW*|*:MSYS*|*:CYGWIN*)
+    windows_shell=1
     python_ok='import struct, sys; sys.exit(sys.version_info < (3, 11) or sys.platform != "win32" or struct.calcsize("P") != 8)'
     need="a 64-bit Windows Python 3.11 or later (sys.platform win32) as python3 or python"
     ;;
@@ -52,10 +55,12 @@ cleanup_runner() {
     # On Windows kill hard-ends the native runner, so first give it a few seconds
     # to finish the cleanup a console interrupt starts. Launchers it leaves behind
     # die with its job object; their temporary folders may stay.
-    for _ in {1..50}; do
-      kill -0 "$runner_pid" 2>/dev/null || break
-      sleep 0.1
-    done
+    if [[ $windows_shell == 1 ]]; then
+      for _ in {1..50}; do
+        kill -0 "$runner_pid" 2>/dev/null || break
+        sleep 0.1
+      done
+    fi
     kill -TERM "$runner_pid" 2>/dev/null || true
     wait "$runner_pid" 2>/dev/null || true
   fi
@@ -130,7 +135,9 @@ if WINDOWS:
     limits = JobLimits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if not LAUNCHERS or not kernel32.SetInformationJobObject(
             LAUNCHERS, 9, ctypes.byref(limits), ctypes.sizeof(limits)):  # ExtendedLimitInformation
-        raise OSError(ctypes.get_last_error(), "could not create the launchers' job object")
+        print(f"FAIL: could not create the launchers' job object (Windows error "
+              f"{ctypes.get_last_error()}); nothing was started", file=sys.stderr)
+        sys.exit(1)
 
     # The known folders ion resolves, as a child with `env` sees them.
     KNOWN_FOLDERS = r'''
@@ -337,11 +344,16 @@ class Case:
                 except subprocess.TimeoutExpired:
                     child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=5)
+        lookup_error = None
         if self.pidfile.exists() and self.engine is None:
             try:
                 self.observe_engine()
             except (AssertionError, OSError, ValueError) as cleanup_error:
-                print(cleanup_error, file=sys.stderr)
+                # Raised after cleanup when the case has no error of its own, so a
+                # broken pidfile cannot let a case pass.
+                lookup_error = cleanup_error
+                if error is not None:
+                    print(cleanup_error, file=sys.stderr)
         if WINDOWS and self.engine is not None and self.engine[1] is not None:
             kernel32.TerminateProcess(self.engine[1], 1)
             try:
@@ -369,6 +381,8 @@ class Case:
                             "autostart.log contained bytes other than fixture engine output")
         finally:
             self.folder.cleanup()
+        if error is None and lookup_error is not None:
+            raise lookup_error
 
     def update(self, settings=None, preset=None):
         """Change the saved settings or the saved preset before a launch."""
@@ -390,6 +404,7 @@ class Case:
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=stderr, start_new_session=True)
         self.children.append(child)
+        # A launcher that has already exited has no process left for the job to end.
         if (WINDOWS and not kernel32.AssignProcessToJobObject(LAUNCHERS, int(child._handle))
                 and child.poll() is None):
             raise OSError(ctypes.get_last_error(), "could not add the launcher to the job object")
