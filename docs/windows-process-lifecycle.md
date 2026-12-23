@@ -37,6 +37,38 @@ It can retry an unacknowledged notification after another successful response,
 for up to 30 minutes after attachment. A missing or unverifiable endpoint
 leaves readiness unknown.
 
+## Readiness unknown and Retry
+
+A started server stays Starting until its readiness checks get an answer:
+`GET /health` for llama.cpp, a one-token completion for MLX. The checks stop
+after 30 minutes, or at once when ion cannot build their HTTP client. The server
+then stays Starting, and ion keeps its process, its port and its model files.
+Its state carries `readiness` with the cause (`deadline` or
+`client_unavailable`), and `server://readiness` sends that state. Home, the
+status bar and the chat panel show Readiness unknown with Retry and Stop,
+instead of Loading model. The server is not ready: Open chat and Copy API key
+stay hidden.
+
+Retry calls `recheck_server_readiness` for that server. It checks the same
+process again for another 30 minutes. It starts no engine, takes no new
+generation and does not check the port. It is refused unless that server's
+readiness is unknown, so a second Retry while checks run is refused. Each Retry
+counts an attempt, and a late end of an earlier attempt changes nothing.
+
+By the time of a Retry, another process could hold the port. On Windows, a
+Retry's answer counts only when it comes from the process ion started. That
+process must be alive with its original creation time, be the server side of a
+loopback connection to the port, and answer `GET /health` on that connection.
+Otherwise readiness stays unknown, with the cause `not_confirmed`. A server
+bound to an address that is not loopback cannot be checked this way, so on
+Windows its Retry always ends as `not_confirmed`. On Linux and macOS ion runs
+no such check for a Retry: it trusts the answer on the port, as the first
+checks of a start do.
+
+Retry does not restart the extension readiness notification described above.
+That notification keeps its own 30 minutes from attachment. After a successful
+Retry, an attached extension that has not yet been notified may never be.
+
 `desktop/crates/ion-llm-core/src/process.rs` creates one unnamed, non-inheritable Windows
 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The process keeps its handle
 for its lifetime. Only inference engines join it; ion itself, diagnostic tools
