@@ -303,6 +303,7 @@ Rejected without a row: plain HTTP on the LAN (keys and cookies in clear), and a
 | `audit.genesis` | First line of a new log (SDD-00 §5.12) | system | – |
 | `herd.daemon.start`, `herd.daemon.stop` | Process start (after recovery) and stop | system | version, port, `node_id`, `settings_sha256`, `presets_sha256`, `recovered_bytes`, `reconciled` (intents closed, per outcome); stop reason, `suppressed` counts |
 | `herd.server.start`, `herd.server.stop` (intents) | `start_server`, `stop_server` and the boot start | caller; `system` for the boot start | host, port, model file name, `extra_args_sha256`, matching preset id, `settings_sha256`, `presets_sha256`; `server_id`; `authorized_as: "unit"` on the boot start |
+| `herd.server.recheck` (intent) | `recheck_server_readiness`: checks a started server's readiness again; it starts no engine | caller | `server_id`; the readiness attempt the check starts |
 | `herd.server.ready`, `herd.server.exited` | Engine lifecycle | system | `server_id`, pid; exit code, signal, `requested`; `stop_reason` when a launch policy extension requested the stop (SDD-02 FR-34) |
 | `herd.ext.invoke` (intent) | A mutating `ext.*` command (SDD-02 FR-34) | caller | command name; never its arguments |
 | `herd.model.download`, `herd.model.delete` (intents) | `download_model` (its `.result` is written by the download task when the download ends, fails or is cancelled, also if the client left), `delete_model` | caller | `repo_id`, `quant`, `confirm_all`; path relative to the models folder |
