@@ -221,3 +221,38 @@ it("starts every model's confirmation with the box unticked", async () => {
   await click(slotButton("Delete")!);
   expect(remove.mock.calls).toEqual([["/m/o__r/c.gguf", "plan:/m/o__r/c.gguf", false]]);
 });
+
+const busy = {
+  error: {
+    code: "conflict",
+    message: "ion is still finishing an earlier model or path change, so nothing was changed. Try again in a moment.",
+    retryable: true,
+    details: { kind: "paths_busy" },
+  },
+};
+
+it("keeps the confirmation armed as it was when the delete reports busy, and the same click deletes later", async () => {
+  remove.mockRejectedValueOnce(busy);
+  await askToDelete();
+  await click(optionalBox()!);
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", true]]);
+  expect(notice()).not.toBeNull();
+  expect(optionalBox()!.checked).toBe(true);
+  expect(container.textContent).toContain("ion is still finishing an earlier model or path change");
+  expect(container.textContent).not.toContain("Could not delete the model.");
+
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", true]);
+  expect(notice()).toBeNull();
+  expect(container.textContent).not.toContain("ion is still finishing");
+});
+
+it("says a busy plan as busy and deletes nothing", async () => {
+  planned.mockRejectedValueOnce(busy);
+  await askToDelete();
+  expect(notice()).toBeNull();
+  expect(container.textContent).toContain("ion is still finishing an earlier model or path change");
+  expect(container.textContent).not.toContain("Could not prepare the delete.");
+  expect(remove).not.toHaveBeenCalled();
+});
