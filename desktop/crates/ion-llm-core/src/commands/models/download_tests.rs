@@ -1244,8 +1244,19 @@ async fn download_model_at(
         .unwrap()
 }
 
-#[tokio::test]
-async fn a_matching_plan_without_confirm_all_downloads_nothing() {
+/// It registers in the process-wide `DOWNLOADS`, so it holds the registry for
+/// its whole run; its own runtime keeps that guard out of async code.
+#[test]
+fn a_matching_plan_without_confirm_all_downloads_nothing() {
+    let _registry = hold_download_registry();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(a_matching_plan_without_confirm_all_downloads_nothing_run());
+}
+
+async fn a_matching_plan_without_confirm_all_downloads_nothing_run() {
     let (hub, home) = (Hub::start().await, Home::new("dl-plan-unclicked"));
     put_whole_repo(&hub);
     let sink = Arc::new(RecordingSink::default());

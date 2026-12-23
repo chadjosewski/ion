@@ -440,6 +440,15 @@ pub(crate) fn any_download_active() -> bool {
         .unwrap_or(true)
 }
 
+/// Lib tests share the one process-wide `DOWNLOADS`. A test that registers a
+/// download there, or needs none registered, holds this for its whole run, so
+/// such tests never overlap.
+#[cfg(test)]
+pub(crate) fn hold_download_registry() -> MutexGuard<'static, ()> {
+    static TESTS: Mutex<()> = Mutex::new(());
+    TESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn writing() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
