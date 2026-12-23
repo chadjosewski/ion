@@ -203,7 +203,8 @@
         "repo_id",
         "quant",
         "confirm_all",
-        "request_id"
+        "request_id",
+        "plan"
       ],
       "returns": "IonResult<DownloadOutcome>"
     },

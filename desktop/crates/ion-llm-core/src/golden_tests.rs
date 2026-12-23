@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::commands::models::{
     download_cancelled_payload, download_started_payload, DownloadErrorEvent, DownloadFinished,
-    DownloadOutcome, DownloadProgress,
+    DownloadOutcome, DownloadProgress, WholeRepoPlan,
 };
 use crate::commands::server::{
     stop_server, ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus,
@@ -490,16 +490,38 @@ fn download_outcome_finished() {
     );
 }
 
+fn whole_repo_plan() -> WholeRepoPlan {
+    WholeRepoPlan {
+        total_files: 3,
+        total_bytes: 8192,
+        revision: "0123456789abcdef0123456789abcdef01234567".into(),
+        plan_id: "89abcdef0123456789abcdef0123456789abcdef".into(),
+    }
+}
+
 #[test]
 fn download_outcome_confirm_all() {
     let outcome = DownloadOutcome::ConfirmAll {
-        total_files: 3,
-        total_bytes: 8192,
+        plan: whole_repo_plan(),
+        changed: false,
     };
     check(
         &outcome,
         golden!("download-outcome.confirm-all.json"),
         golden!("download-outcome.confirm-all.min.json"),
+    );
+}
+
+#[test]
+fn download_outcome_confirm_all_changed() {
+    let outcome = DownloadOutcome::ConfirmAll {
+        plan: whole_repo_plan(),
+        changed: true,
+    };
+    check(
+        &outcome,
+        golden!("download-outcome.confirm-all.changed.json"),
+        golden!("download-outcome.confirm-all.changed.min.json"),
     );
 }
 

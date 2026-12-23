@@ -81,7 +81,7 @@ it("pages a repo's quants and holds the token notice to one line", async () => {
 
 it("holds the whole-repo confirmation and the form's error to their lines", async () => {
   llama([]);
-  const download = vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 512 * 1024 ** 3 });
+  const download = vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 512 * 1024 ** 3, revision: "a".repeat(40), plan_id: "p".repeat(40) });
   await act(async () => root.render(<DownloadPanel onClose={() => {}} />));
   await act(async () => button("Start download")!.click());
   const error = container.querySelector("[role=alert]")!;

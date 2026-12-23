@@ -663,7 +663,7 @@ async fn an_mlx_download_needs_known_sizes_and_room_before_it_writes() {
         ..home.env(&hub)
     };
     let (sink, cancel) = (RecordingSink::default(), Arc::new(AtomicBool::new(false)));
-    let result = do_download(&env, &sink, stub_hub::REPO, None, false, None, &cancel).await;
+    let result = do_download(&env, &sink, stub_hub::REPO, None, None, None, &cancel).await;
     let error = result.unwrap_err().detail();
     assert!(error.contains("Not enough disk space"), "{error}");
     hub.put_listed(

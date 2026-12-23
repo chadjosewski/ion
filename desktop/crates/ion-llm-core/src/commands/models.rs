@@ -173,14 +173,80 @@ pub enum DownloadOutcome {
         note: Option<String>,
     },
     /// llama.cpp with no quant filter, which fetches every file in the repo:
-    /// nothing was downloaded. Show the size, then call again with `confirm_all`.
+    /// nothing was downloaded. Show the size, then call again with
+    /// `confirm_all` and this plan. `changed` is set when the call confirmed a
+    /// plan that no longer matches; this is the new one to review.
     ConfirmAll {
-        total_files: usize,
-        total_bytes: u64,
+        #[serde(flatten)]
+        plan: WholeRepoPlan,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        changed: bool,
     },
     /// `cancel_download` stopped it. A `.part` it was writing stays, so
     /// running it again resumes.
     Cancelled,
+}
+
+/// A whole-repo download as the user reviewed it: the commit `main` pointed
+/// at, the files and bytes it fetches, and `plan_id`, a hash that binds the
+/// destination and every file's identity. The confirming call sends it back
+/// unchanged, and the download goes ahead only while it still matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WholeRepoPlan {
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub revision: String,
+    pub plan_id: String,
+}
+
+/// The plan a call confirms: the reviewed `plan`, only with `confirm_all`
+/// set. `confirm_all` alone confirms nothing.
+fn confirmed_plan(
+    confirm_all: Option<bool>,
+    plan: Option<&WholeRepoPlan>,
+) -> Option<&WholeRepoPlan> {
+    plan.filter(|_| confirm_all == Some(true))
+}
+
+/// A SHA-1, in hex, over the repo, the folder it lands in, the commit and,
+/// in path order, every file it fetches with its local path, size, oid and
+/// listed hash.
+fn whole_repo_plan_id(repo_id: &str, target: &Path, commit: &str, files: &[PlannedFile]) -> String {
+    use sha1::{Digest as _, Sha1};
+    let mut hash = Sha1::new();
+    let text = |hash: &mut Sha1, text: &str| {
+        hash.update(text.as_bytes());
+        hash.update([0]);
+    };
+    text(&mut hash, repo_id);
+    text(&mut hash, &target.to_string_lossy());
+    text(&mut hash, commit);
+    let mut sorted: Vec<&PlannedFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.repo_path.cmp(b.repo_path));
+    for file in sorted {
+        text(&mut hash, file.repo_path);
+        text(&mut hash, &file.local.to_string_lossy());
+        match file.size {
+            Some(size) => {
+                hash.update([1]);
+                hash.update(size.to_le_bytes());
+            }
+            None => hash.update([0]),
+        }
+        text(&mut hash, file.oid.unwrap_or_default());
+        match &file.digest {
+            Some(verify::Digest::Sha256(sha)) => {
+                hash.update([1]);
+                text(&mut hash, sha);
+            }
+            Some(verify::Digest::GitBlob(blob)) => {
+                hash.update([2]);
+                text(&mut hash, blob);
+            }
+            None => hash.update([0]),
+        }
+    }
+    verify::hex(&hash.finalize())
 }
 
 // ========================================================================
@@ -1096,7 +1162,9 @@ pub async fn check_hf_auth() -> IonResult<bool> {
 // ========================================================================
 
 /// Download a repo (see `do_download`). With no quant on llama.cpp the first
-/// call only reports the size; pass `confirm_all` to go ahead.
+/// call only reports the plan; pass `confirm_all` with that `plan` to go
+/// ahead. `confirm_all` without a plan that still matches downloads nothing
+/// and reports the plan again.
 pub async fn download_model(
     state: AppState,
     sink: Arc<dyn EventSink>,
@@ -1104,6 +1172,7 @@ pub async fn download_model(
     quant: Option<String>,
     confirm_all: Option<bool>,
     request_id: Option<String>,
+    plan: Option<WholeRepoPlan>,
 ) -> IonResult<DownloadOutcome> {
     let registration_id = request_id.clone();
     let download = tokio::task::spawn_blocking(move || {
@@ -1134,7 +1203,7 @@ pub async fn download_model(
             &*sink,
             &repo_id,
             quant.as_deref(),
-            confirm_all.unwrap_or(false),
+            confirmed_plan(confirm_all, plan.as_ref()),
             request_id.as_deref(),
             &download.cancel,
         )
@@ -1342,6 +1411,11 @@ fn hf_client() -> reqwest::ClientBuilder {
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
 /// files tagged with that quant (plus small metadata files) are fetched.
 ///
+/// With no quant on llama.cpp, which fetches every file, nothing is written
+/// unless `confirm` is the plan this call computes again: the same commit,
+/// files and destination. Otherwise the call returns the plan to review,
+/// marked `changed` when it confirmed another.
+///
 /// Every file comes from the commit `main` points at and is written to
 /// `<name>.part`, which replaces the file in place only once its content is
 /// what the repo lists (`CheckedDownload`). Files already there count only by
@@ -1353,7 +1427,7 @@ async fn do_download(
     sink: &dyn EventSink,
     repo_id: &str,
     quant: Option<&str>,
-    confirm_all: bool,
+    confirm: Option<&WholeRepoPlan>,
     request_id: Option<&str>,
     cancel: &Arc<AtomicBool>,
 ) -> IonResult<DownloadOutcome> {
@@ -1473,13 +1547,21 @@ async fn do_download(
             IonError::upstream("The repository's total download size is too large to verify. Choose a smaller download.".into(), false)
         })
     })?;
-    if !env.whole_folder && quant.is_none() && !confirm_all {
-        ensure_disk_space(lands_on, needed, env.available).await?;
-        check_cancel(cancel)?;
-        return Ok(DownloadOutcome::ConfirmAll {
+    if !env.whole_folder && quant.is_none() {
+        let now = WholeRepoPlan {
             total_files,
             total_bytes: overall_total,
-        });
+            plan_id: whole_repo_plan_id(repo_id, &target, &download.commit, &files),
+            revision: download.commit.clone(),
+        };
+        if confirm != Some(&now) {
+            ensure_disk_space(lands_on, needed, env.available).await?;
+            check_cancel(cancel)?;
+            return Ok(DownloadOutcome::ConfirmAll {
+                plan: now,
+                changed: confirm.is_some(),
+            });
+        }
     }
     download.drop_unusable_parts(&tree, &files, &steps)?;
     ensure_disk_space(lands_on, needed, env.available).await?;
@@ -3697,15 +3779,30 @@ mod tests {
             serde_json::to_value(DownloadOutcome::Cancelled).unwrap(),
             serde_json::json!({"status": "cancelled"})
         );
-        let json = serde_json::to_value(DownloadOutcome::ConfirmAll {
+        let plan = WholeRepoPlan {
             total_files: 3,
             total_bytes: 42,
-        })
-        .unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"status": "confirm_all", "total_files": 3, "total_bytes": 42})
-        );
+            revision: "c".repeat(40),
+            plan_id: "p".into(),
+        };
+        let reviewed = serde_json::json!({"total_files": 3, "total_bytes": 42, "revision": "c".repeat(40), "plan_id": "p"});
+        let mut first = serde_json::json!({"status": "confirm_all"});
+        first
+            .as_object_mut()
+            .unwrap()
+            .extend(reviewed.as_object().unwrap().clone());
+        let mut changed = first.clone();
+        changed["changed"] = true.into();
+        for (flag, expected) in [(false, &first), (true, &changed)] {
+            let outcome = DownloadOutcome::ConfirmAll {
+                plan: plan.clone(),
+                changed: flag,
+            };
+            assert_eq!(&serde_json::to_value(outcome).unwrap(), expected);
+        }
+        // The confirming call sends back the plan's fields from the answer.
+        let echoed: WholeRepoPlan = serde_json::from_value(changed).unwrap();
+        assert_eq!(echoed, plan);
         let entry = ModelEntry {
             model: LocalModel {
                 name: "m".into(),

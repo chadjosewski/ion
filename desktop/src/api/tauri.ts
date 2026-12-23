@@ -410,10 +410,21 @@ export interface LocalModel {
   downloading?: boolean;
 }
 
-/** What download_model did: finished, (llama.cpp, no quant filter) waiting for confirmation, or cancelled. */
+/** A whole-repo download as reviewed: the commit, the files and bytes it fetches, and a hash binding
+ *  the destination and every file's identity. The confirming download_model call sends it back. */
+export interface WholeRepoPlan {
+  total_files: number;
+  total_bytes: number;
+  revision: string;
+  plan_id: string;
+}
+
+/** What download_model did: finished, (llama.cpp, no quant filter) waiting for confirmation of its
+ *  plan, or cancelled. `changed` marks a confirmation whose plan no longer matched: nothing was
+ *  downloaded, and this is the new plan to review. */
 export type DownloadOutcome =
   | { status: "finished"; local_path: string; already_present: boolean; note?: string }
-  | { status: "confirm_all"; total_files: number; total_bytes: number }
+  | ({ status: "confirm_all"; changed?: boolean } & WholeRepoPlan)
   | { status: "cancelled" };
 
 export interface CatalogEntry {
@@ -763,8 +774,10 @@ export const api = {
 
   checkHfAuth: () => invoke<boolean>("check_hf_auth"),
 
-  downloadModel: (repoId: string, quant: string | null, confirmAll = false, requestId?: string) =>
-    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll, requestId }),
+  /** With `confirmAll`, `plan` is the whole-repo plan the user reviewed; it downloads only while
+   *  the plan still matches. */
+  downloadModel: (repoId: string, quant: string | null, confirmAll = false, requestId?: string, plan?: WholeRepoPlan) =>
+    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll, requestId, plan }),
 
   /** Stop the running download; what it has written stays to resume from. */
   cancelDownload: (requestId?: string) => invoke<boolean>("cancel_download", { requestId }),

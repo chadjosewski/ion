@@ -6,6 +6,7 @@ import downloadError from "../../golden/events/download-error.json";
 import downloadFinished from "../../golden/events/download-finished.json";
 import downloadOutcomeCancelled from "../../golden/events/download-outcome.cancelled.json";
 import downloadOutcomeConfirmAll from "../../golden/events/download-outcome.confirm-all.json";
+import downloadOutcomeConfirmAllChanged from "../../golden/events/download-outcome.confirm-all.changed.json";
 import downloadOutcomeFinished from "../../golden/events/download-outcome.finished.json";
 import downloadProgress from "../../golden/events/download-progress.json";
 import downloadStarted from "../../golden/events/download-started.json";
@@ -50,6 +51,7 @@ const goldens: Record<keyof typeof literals, unknown> = {
   checkLaunchAdmitWatched,
   downloadOutcomeFinished,
   downloadOutcomeConfirmAll,
+  downloadOutcomeConfirmAllChanged,
   downloadOutcomeCancelled,
   staleStopError,
 };

@@ -378,7 +378,7 @@ pub(super) async fn cancel_at(
         look();
         cancel.store(true, Ordering::Release);
     };
-    let run = do_download(env, &sink, REPO, quant, false, None, &cancel);
+    let run = do_download(env, &sink, REPO, quant, None, None, &cancel);
     let both = async { tokio::join!(run, stop) };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(20), both)
         .await
@@ -444,7 +444,7 @@ async fn a_cancel_after_the_last_file_is_in_place_changes_nothing() {
     put_stored(&hub, "A-Q4_K_M.gguf", b"a new version");
     let cancel = Arc::new(AtomicBool::new(false));
     let (sink, env) = (Cancel(cancel.clone()), home.env(&hub));
-    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel);
+    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), None, None, &cancel);
     assert!(!already_present(&run.await.unwrap()));
     assert_eq!(read(&home, "A-Q4_K_M.gguf"), b"a new version");
 }
@@ -600,7 +600,7 @@ async fn the_next_page_is_followed_on_the_same_server_only() {
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let sink = RecordingSink::default();
-    let result = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel).await;
+    let result = do_download(&env, &sink, REPO, Some("Q4_K_M"), None, None, &cancel).await;
     let error = result.unwrap_err();
     assert!(
         error.detail().contains("listing could not be read"),
@@ -684,7 +684,7 @@ async fn a_set_the_repo_lists_incompletely_is_refused_before_anything_changes() 
         put_stored(&hub, "Big-Q8_0.gguf", b"a complete model");
         for quant in [Some("Q4_K_M"), None] {
             let env = empty.env(&hub);
-            let result = do_download(&env, &sink, REPO, quant, false, None, &cancel).await;
+            let result = do_download(&env, &sink, REPO, quant, None, None, &cancel).await;
             let more = match quant {
                 Some(_) => "",
                 None => ", or enter a quant to download a complete set",
@@ -917,7 +917,7 @@ async fn a_failed_check_needs_room_before_anything_is_fetched() {
         ..home.env(&hub)
     };
     let (sink, cancel) = (RecordingSink::default(), Arc::new(AtomicBool::new(false)));
-    let result = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel).await;
+    let result = do_download(&env, &sink, REPO, Some("Q4_K_M"), None, None, &cancel).await;
     assert!(result.unwrap_err().detail().contains("disk"));
     assert_eq!(hashed(&sink), 1);
     assert!(hub.take_fetched().is_empty());
@@ -1001,4 +1001,192 @@ async fn a_start_reports_an_update_that_cannot_be_put_right() {
         }
     }
     panic!("no port stayed free");
+}
+
+/// The plan a whole-repo answer asks to confirm, and whether it says the
+/// confirmed one changed.
+fn asked(outcome: DownloadOutcome) -> (WholeRepoPlan, bool) {
+    match outcome {
+        DownloadOutcome::ConfirmAll { plan, changed } => (plan, changed),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The `download://started` payloads since the last call.
+fn started(sink: &RecordingSink) -> Vec<DownloadStarted> {
+    let started = |event| match event {
+        IonEvent::DownloadStarted(payload) => Some(payload),
+        _ => None,
+    };
+    sink.take().into_iter().filter_map(started).collect()
+}
+
+/// Two quants and a readme, 80,005 bytes in all.
+fn put_whole_repo(hub: &Hub) {
+    hub.put(MODEL, &body(30_000, 1));
+    hub.put("Model-Q8_0.gguf", &body(50_000, 2));
+    hub.put("README.md", b"about");
+}
+
+#[tokio::test]
+async fn a_whole_repo_download_needs_the_reviewed_plan() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-plan-needed"));
+    put_whole_repo(&hub);
+    let sink = RecordingSink::default();
+    let (plan, changed) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+    assert!(!changed);
+    assert_eq!(plan.revision, "a".repeat(40));
+    assert_eq!((plan.total_files, plan.total_bytes), (3, 80_005));
+    assert_eq!(plan.plan_id.len(), 40);
+
+    // `confirm_all` alone, or the plan without it, confirms nothing.
+    for (confirm_all, sent) in [
+        (Some(true), None),
+        (None, Some(&plan)),
+        (Some(false), Some(&plan)),
+    ] {
+        let confirm = confirmed_plan(confirm_all, sent);
+        let again = home.download_all(&hub, &sink, confirm).await.unwrap();
+        assert_eq!(asked(again), (plan.clone(), false));
+    }
+    assert!(started(&sink).is_empty());
+    assert!(hub.take_fetched().is_empty());
+    assert!(!home.target().exists());
+}
+
+#[tokio::test]
+async fn a_moved_main_asks_again_with_the_new_revision() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-plan-moved"));
+    put_whole_repo(&hub);
+    let sink = RecordingSink::default();
+    let (reviewed, _) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+
+    // The same files at another commit.
+    hub.move_main(&"b".repeat(40));
+    let (moved, changed) = asked(
+        home.download_all(&hub, &sink, Some(&reviewed))
+            .await
+            .unwrap(),
+    );
+    assert!(changed);
+    assert_eq!(moved.revision, "b".repeat(40));
+    assert_eq!(
+        (moved.total_files, moved.total_bytes),
+        (reviewed.total_files, reviewed.total_bytes)
+    );
+    assert_ne!(moved.plan_id, reviewed.plan_id);
+
+    // Another commit with another file.
+    hub.put("Extra-Q2_K.gguf", &body(7_000, 3));
+    hub.move_main(&"c".repeat(40));
+    let (now, changed) = asked(home.download_all(&hub, &sink, Some(&moved)).await.unwrap());
+    assert!(changed);
+    assert_eq!(now.revision, "c".repeat(40));
+    assert_eq!((now.total_files, now.total_bytes), (4, 87_005));
+    assert!(started(&sink).is_empty());
+    assert!(hub.take_fetched().is_empty());
+    assert!(!home.target().exists());
+
+    let outcome = home.download_all(&hub, &sink, Some(&now)).await.unwrap();
+    assert!(!already_present(&outcome));
+    assert_eq!(manifest(&home).commit, Some("c".repeat(40)));
+    assert_eq!(read(&home, "Extra-Q2_K.gguf"), body(7_000, 3));
+}
+
+#[tokio::test]
+async fn a_changed_listing_at_the_same_commit_asks_again() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-plan-listing"));
+    put_whole_repo(&hub);
+    let sink = RecordingSink::default();
+    let (reviewed, _) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+
+    hub.put("Extra-Q2_K.gguf", &body(7_000, 3));
+    let (more, changed) = asked(
+        home.download_all(&hub, &sink, Some(&reviewed))
+            .await
+            .unwrap(),
+    );
+    assert!(changed);
+    assert_eq!(more.revision, reviewed.revision);
+    assert_eq!((more.total_files, more.total_bytes), (4, 87_005));
+    assert_ne!(more.plan_id, reviewed.plan_id);
+
+    // The same names and sizes with other content: only the plan id differs.
+    hub.remove("Extra-Q2_K.gguf");
+    hub.put("Model-Q8_0.gguf", &body(50_000, 9));
+    let (other, changed) = asked(
+        home.download_all(&hub, &sink, Some(&reviewed))
+            .await
+            .unwrap(),
+    );
+    assert!(changed);
+    assert_eq!(
+        (&other.revision, other.total_files, other.total_bytes),
+        (
+            &reviewed.revision,
+            reviewed.total_files,
+            reviewed.total_bytes
+        )
+    );
+    assert_ne!(other.plan_id, reviewed.plan_id);
+    assert!(started(&sink).is_empty());
+    assert!(hub.take_fetched().is_empty());
+    assert!(!home.target().exists());
+}
+
+#[tokio::test]
+async fn another_models_folder_asks_again() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-plan-folder"));
+    put_whole_repo(&hub);
+    let sink = RecordingSink::default();
+    let (reviewed, _) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+
+    let elsewhere = home.dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let config = home.state.data_root.config_dir().unwrap();
+    let paths = config.join("paths.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&paths).unwrap()).unwrap();
+    json["models_dir"] = serde_json::json!(elsewhere);
+    fs::write(&paths, json.to_string()).unwrap();
+
+    let (now, changed) = asked(
+        home.download_all(&hub, &sink, Some(&reviewed))
+            .await
+            .unwrap(),
+    );
+    assert!(changed);
+    assert_eq!(
+        (&now.revision, now.total_files, now.total_bytes),
+        (
+            &reviewed.revision,
+            reviewed.total_files,
+            reviewed.total_bytes
+        )
+    );
+    assert_ne!(now.plan_id, reviewed.plan_id);
+    assert!(started(&sink).is_empty());
+    assert!(!elsewhere.join("owner__repo").exists());
+    assert!(!home.target().exists());
+}
+
+#[tokio::test]
+async fn the_reviewed_plan_downloads_from_its_commit() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-plan-commit"));
+    put_whole_repo(&hub);
+    let sink = RecordingSink::default();
+    let (plan, _) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+
+    let outcome = home.download_all(&hub, &sink, Some(&plan)).await.unwrap();
+    assert!(!already_present(&outcome));
+    let started = started(&sink);
+    assert_eq!(started.len(), 1);
+    assert_eq!(
+        (started[0].total_files, started[0].overall_bytes_total),
+        (plan.total_files, plan.total_bytes)
+    );
+    assert_eq!(manifest(&home).commit, Some(plan.revision.clone()));
+    let commits = hub.take_fetched_at();
+    assert_eq!(commits.len(), 3);
+    assert!(commits.iter().all(|commit| *commit == plan.revision));
+    assert_eq!(read(&home, "Model-Q8_0.gguf"), body(50_000, 2));
 }
