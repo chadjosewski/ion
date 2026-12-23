@@ -418,6 +418,8 @@ pub struct AppStateInner {
     pub(crate) log_window_size: std::sync::Mutex<Option<(f64, f64)>>,
     /// Where configuration and local data live.
     pub(crate) data_root: DataRoot,
+    /// The Settings copies this state served, which a save is compared with.
+    pub(crate) settings_bases: std::sync::Mutex<crate::commands::settings::SettingsBases>,
 }
 
 impl std::ops::Deref for AppState {
@@ -449,6 +451,7 @@ impl AppState {
             log: Arc::default(),
             log_window_size: std::sync::Mutex::new(None),
             data_root,
+            settings_bases: Default::default(),
         }))
     }
 

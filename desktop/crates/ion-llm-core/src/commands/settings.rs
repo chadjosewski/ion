@@ -44,6 +44,11 @@ pub struct Settings {
     /// Never stored and never sent to the desktop.
     #[serde(skip)]
     pub(crate) held_defaults: std::collections::BTreeSet<String>,
+    /// The revision of the file text this copy was read from: set by
+    /// `get_settings` and a save's reply, and sent back with a save, which
+    /// then writes only what this copy changed. Never stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 impl Default for Settings {
@@ -60,6 +65,7 @@ impl Default for Settings {
             autostart_recovery: None,
             extensions: Default::default(),
             held_defaults: Default::default(),
+            revision: None,
         }
     }
 }
@@ -768,8 +774,17 @@ pub(crate) fn load_settings_at(
     path: &Path,
     configured: Option<&PathSettings>,
 ) -> IonResult<Settings> {
+    load_with_text_at(path, configured).map(|(settings, _)| settings)
+}
+
+/// `load_settings_at`, with the text the Settings were read from.
+fn load_with_text_at(
+    path: &Path,
+    configured: Option<&PathSettings>,
+) -> IonResult<(Settings, Option<String>)> {
     let text = read_settings_text(path, configured.is_some())?;
-    settings_from_text(text.as_deref(), configured)
+    let settings = settings_from_text(text.as_deref(), configured)?;
+    Ok((settings, text))
 }
 
 fn settings_from_text(
@@ -780,6 +795,8 @@ fn settings_from_text(
     let held_defaults = previous.marks().into_keys().collect();
     let mut settings = previous.typed;
     settings.held_defaults = held_defaults;
+    // A revision names the text, so a "revision" key in the file is no revision.
+    settings.revision = None;
     if let Some(configured) = configured {
         settings.llama_server_path = configured.llama_server_path.clone();
     }
@@ -803,21 +820,268 @@ pub(crate) fn load_settings_internal(root: &DataRoot) -> IonResult<Settings> {
     load_settings_at(&path, configured.as_ref())
 }
 
-/// Saves and returns what the file then holds; the caller holds the storage guard.
-fn save_settings_internal(
-    root: &DataRoot,
-    diagnostics: &mut SettingsDiagnostics,
-    s: &Settings,
-    drop_markers: &[String],
-) -> IonResult<Settings> {
-    let (path, configured) = settings_location(root)?;
-    if configured.is_none() {
-        let dir = root.config_dir()?;
-        fs::create_dir_all(&dir).map_err(|e| IonError::io(&dir, e))?;
+/// The revision of a settings text: its SHA-256, or a fixed word for no file.
+fn revision_of(text: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    match text {
+        Some(text) => Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        None => "absent".into(),
     }
-    save_and_reload_at(diagnostics, &path, configured.as_ref(), s, drop_markers)
 }
 
+/// How many served Settings texts a state keeps for later saves to compare with.
+const KEPT_BASES: usize = 8;
+
+/// The Settings texts a state served or wrote, by revision, newest last. A
+/// save sent with one of these revisions writes only what its copy changed
+/// from that text.
+#[derive(Default)]
+pub(crate) struct SettingsBases {
+    served: std::collections::VecDeque<(String, Option<String>)>,
+    /// The revision served or written last.
+    latest: Option<String>,
+}
+
+impl SettingsBases {
+    fn insert(&mut self, revision: String, text: Option<String>) {
+        if !self.served.iter().any(|(known, _)| *known == revision) {
+            if self.served.len() == KEPT_BASES {
+                self.served.pop_front();
+            }
+            self.served.push_back((revision.clone(), text));
+        }
+        self.latest = Some(revision);
+    }
+
+    fn text(&self, revision: &str) -> Option<Option<String>> {
+        self.served
+            .iter()
+            .find(|(known, _)| known == revision)
+            .map(|(_, text)| text.clone())
+    }
+}
+
+/// `settings`, read from `text`, as served: with its revision, and recorded
+/// in `bases` for a save from this copy to compare with.
+fn served(
+    bases: &std::sync::Mutex<SettingsBases>,
+    mut settings: Settings,
+    text: Option<String>,
+) -> Settings {
+    let revision = revision_of(text.as_deref());
+    bases
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(revision.clone(), text);
+    settings.revision = Some(revision);
+    settings
+}
+
+/// The fields a Save writes, as `settings.json` keys. The engine path and the
+/// recovery choice have their own commands, and extensions go by id.
+const SAVED_FIELDS: [&str; 7] = [
+    "default_host",
+    "default_port",
+    "ctx_size",
+    "n_gpu_layers",
+    "threads",
+    "extra_args",
+    "recommended_flags",
+];
+
+/// One field a save changed that also changed on disk since its copy was read.
+#[derive(Debug, Serialize, PartialEq)]
+struct FieldConflict {
+    /// A `SAVED_FIELDS` key, or "extension" for one extension id.
+    field: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extension_id: Option<String>,
+    /// The value the copy was read with; null when that is unknown or absent.
+    base: Option<serde_json::Value>,
+    /// The value on disk now; null when absent.
+    theirs: Option<serde_json::Value>,
+    /// The value this save sent.
+    yours: serde_json::Value,
+}
+
+fn settings_object(settings: &Settings) -> IonResult<serde_json::Map<String, serde_json::Value>> {
+    match serde_json::to_value(settings).map_err(settings_serialization_error)? {
+        serde_json::Value::Object(object) => Ok(object),
+        _ => Err(settings_serialization_error("expected a settings object")),
+    }
+}
+
+/// What a save writes when its copy was read from `base` (None: unknown) and
+/// the file now holds `current`: the current Settings with each field the copy
+/// changed from its base, and each extension id it sent, set to its value. A
+/// field the copy left as it was keeps the current value. A changed field that
+/// also changed on disk to another value conflicts; with no base, every sent
+/// value that differs from the current one does.
+fn edited_settings(
+    current: Option<&str>,
+    base: Option<Option<&str>>,
+    incoming: &Settings,
+    configured: Option<&PathSettings>,
+) -> IonResult<Result<Settings, Vec<FieldConflict>>> {
+    let now = Previous::read(current)?;
+    let was = base.map(Previous::read).transpose()?;
+    let mut target = settings_object(&now.typed)?;
+    let yours = settings_object(incoming)?;
+    let was_object = was
+        .as_ref()
+        .map(|was| settings_object(&was.typed))
+        .transpose()?;
+    let mut conflicts = Vec::new();
+    for field in SAVED_FIELDS {
+        let mine = yours.get(field).cloned().unwrap_or_default();
+        let theirs = target.get(field).cloned().unwrap_or_default();
+        let base = was_object
+            .as_ref()
+            .map(|was| was.get(field).cloned().unwrap_or_default());
+        if base.as_ref() == Some(&mine) || theirs == mine {
+            continue;
+        }
+        if base.as_ref() == Some(&theirs) {
+            target.insert(field.into(), mine);
+        } else {
+            conflicts.push(FieldConflict {
+                field,
+                extension_id: None,
+                base,
+                theirs: Some(theirs),
+                yours: mine,
+            });
+        }
+    }
+    let extensions_of = |previous: &Previous| previous.document.nested_object("extensions");
+    let now_extensions = extensions_of(&now);
+    let was_extensions = was.as_ref().map(extensions_of);
+    let mut sent = crate::launch_policy::ExtensionValues::new();
+    for (id, mine) in &incoming.extensions {
+        let theirs = now_extensions.as_ref().and_then(|e| e.value(id));
+        let base = was_extensions
+            .as_ref()
+            .map(|was| was.as_ref().and_then(|e| e.value(id)));
+        if base.as_ref() == Some(&Some(mine.clone())) || theirs.as_ref() == Some(mine) {
+            continue;
+        }
+        if base.as_ref() == Some(&theirs) {
+            sent.insert(id.clone(), mine.clone());
+        } else {
+            conflicts.push(FieldConflict {
+                field: "extension",
+                extension_id: Some(id.clone()),
+                base: base.flatten(),
+                theirs,
+                yours: mine.clone(),
+            });
+        }
+    }
+    if !conflicts.is_empty() {
+        return Ok(Err(conflicts));
+    }
+    let mut target: Settings =
+        serde_json::from_value(serde_json::Value::Object(target)).map_err(settings_parse_error)?;
+    target.extensions = sent;
+    target.revision = None;
+    // Not an edit: Save paths owns it. As loaded, so the save is not refused.
+    target.llama_server_path = settings_from_text(current, configured)?.llama_server_path;
+    Ok(Ok(target))
+}
+
+/// Nothing was written: the fields in `conflicts` changed on disk since the
+/// copy was read. `current` is the file as it stands, as served.
+fn settings_conflict(
+    current: Settings,
+    base_known: bool,
+    conflicts: Vec<FieldConflict>,
+) -> IonError {
+    let mut facts = serde_json::Map::new();
+    facts.insert("revision".into(), serde_json::json!(current.revision));
+    facts.insert("base_known".into(), serde_json::json!(base_known));
+    facts.insert(
+        "current".into(),
+        serde_json::to_value(&current).unwrap_or_default(),
+    );
+    facts.insert(
+        "conflicts".into(),
+        serde_json::to_value(&conflicts).unwrap_or_default(),
+    );
+    IonError::typed_conflict(
+        crate::error::ConflictKind::SettingsConflict,
+        "Settings changed in another window or program since this page read them, so nothing was saved. Choose which value to keep for each field, then save again.".into(),
+        facts,
+    )
+}
+
+/// A Save from a served copy. A copy read from the file as it stands, or a
+/// save that recovered a corrupt file, saves whole, as before revisions. A
+/// copy read from an older text this state served writes only the fields it
+/// changed. A copy with no revision is taken to be the latest this state
+/// served. Any other copy has an unknown base: it saves only when it changes
+/// nothing on disk. A conflict writes nothing. Returns what the file then
+/// holds, as served.
+fn save_served(
+    state: &AppState,
+    incoming: &Settings,
+    drop_markers: &[String],
+) -> IonResult<Settings> {
+    let root = &state.data_root;
+    with_settings_storage(root, |diagnostics| {
+        let (path, configured) = settings_location(root)?;
+        if configured.is_none() {
+            let dir = root.config_dir()?;
+            fs::create_dir_all(&dir).map_err(|e| IonError::io(&dir, e))?;
+        }
+        let configured = configured.as_ref();
+        let current = read_settings_text_recovering(diagnostics, &path, configured.is_some())?;
+        let revision = revision_of(current.as_deref());
+        let (base, since) = {
+            let bases = state
+                .settings_bases
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let since = incoming.revision.clone().or_else(|| bases.latest.clone());
+            (
+                incoming.revision.as_deref().and_then(|r| bases.text(r)),
+                since,
+            )
+        };
+        if diagnostics.recovered || since.as_deref() == Some(revision.as_str()) {
+            write_saved(
+                &path,
+                configured,
+                current.as_deref(),
+                incoming,
+                drop_markers,
+            )?;
+        } else {
+            let base_known = base.is_some();
+            match edited_settings(
+                current.as_deref(),
+                base.as_ref().map(Option::as_deref),
+                incoming,
+                configured,
+            )? {
+                Ok(target) => {
+                    write_saved(&path, configured, current.as_deref(), &target, drop_markers)?
+                }
+                Err(conflicts) => {
+                    let now = settings_from_text(current.as_deref(), configured)?;
+                    let now = served(&state.settings_bases, now, current);
+                    return Err(settings_conflict(now, base_known, conflicts));
+                }
+            }
+        }
+        let (settings, text) = load_with_text_at(&path, configured)?;
+        Ok(served(&state.settings_bases, settings, text))
+    })
+}
+
+#[cfg(test)]
 fn save_and_reload_at(
     diagnostics: &mut SettingsDiagnostics,
     path: &Path,
@@ -829,6 +1093,8 @@ fn save_and_reload_at(
     load_settings_at(path, configured)
 }
 
+/// A whole save over the file as it stands.
+#[cfg(test)]
 fn save_settings_at(
     diagnostics: &mut SettingsDiagnostics,
     path: &Path,
@@ -837,13 +1103,23 @@ fn save_settings_at(
     drop_markers: &[String],
 ) -> IonResult<()> {
     let previous = read_settings_text_recovering(diagnostics, path, configured.is_some())?;
-    if s.llama_server_path != settings_from_text(previous.as_deref(), configured)?.llama_server_path
-    {
+    write_saved(path, configured, previous.as_deref(), s, drop_markers)
+}
+
+/// Writes `s` over `previous`, the file as it stands.
+fn write_saved(
+    path: &Path,
+    configured: Option<&PathSettings>,
+    previous: Option<&str>,
+    s: &Settings,
+    drop_markers: &[String],
+) -> IonResult<()> {
+    if s.llama_server_path != settings_from_text(previous, configured)?.llama_server_path {
         return Err(IonError::conflict(
             "The engine path changed. Reload Settings and use Save paths to change it.".into(),
         ));
     }
-    paths::atomic_write_store(path, &saved_document(previous.as_deref(), s, drop_markers)?)
+    paths::atomic_write_store(path, &saved_document(previous, s, drop_markers)?)
 }
 
 /// The desktop's one-time record of ion defaults in an existing file. A
@@ -977,6 +1253,8 @@ fn merge_settings(document: &mut RawDocument, settings: &Settings) -> IonResult<
     // The auto-start commands own the recovery choice; a Save sends the value
     // the page loaded, which may be stale.
     updates.remove("autostart_recovery");
+    // A revision names a file text and is never stored.
+    updates.remove("revision");
     if let Some(serde_json::Value::Object(sent)) = updates.remove("extensions") {
         let mut extensions = document.nested_object("extensions").unwrap_or_default();
         for (id, value) in sent {
@@ -1049,12 +1327,9 @@ mod data_root_tests {
         let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
         let settings = super::Settings {
             default_port: 8123,
-            ..super::Settings::default()
+            ..super::served_settings(&state).unwrap()
         };
-        super::with_settings_storage(&state.data_root, |diagnostics| {
-            super::save_settings_internal(&state.data_root, diagnostics, &settings, &[])
-        })
-        .unwrap();
+        super::save_served(&state, &settings, &[]).unwrap();
         assert_eq!(
             super::get_settings_sync(&state.data_root)
                 .unwrap()
@@ -1071,20 +1346,14 @@ mod data_root_tests {
     fn a_settings_write_waits_for_another_writer_of_the_same_root() {
         use crate::paths::store_lock::{lock_store, Store};
         let (dir, root) = temp_root("root-settings-wait");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root.clone());
+        let settings = super::Settings {
+            default_port: 8124,
+            ..super::served_settings(&state).unwrap()
+        };
         let held = lock_store(&root, Store::Settings).unwrap();
-        let writer = std::thread::spawn({
-            let root = root.clone();
-            move || {
-                let settings = super::Settings {
-                    default_port: 8124,
-                    ..super::Settings::default()
-                };
-                super::with_settings_storage(&root, |diagnostics| {
-                    super::save_settings_internal(&root, diagnostics, &settings, &[])
-                })
-                .map(|_| ())
-            }
-        });
+        let writer =
+            std::thread::spawn(move || super::save_served(&state, &settings, &[]).map(|_| ()));
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(
             !dir.path().join("config").join("settings.json").exists(),
@@ -1144,11 +1413,12 @@ mod autostart_recovery_tests {
     #[tokio::test]
     async fn a_settings_save_keeps_the_recovery_choice() {
         let (_dir, state) = test_state();
+        let loaded = super::get_settings(state.clone()).await.unwrap();
         save_recovery(&state, Some(false)).await;
         let stale = super::Settings {
             default_port: 8125,
             autostart_recovery: None,
-            ..super::Settings::default()
+            ..loaded
         };
         let saved = super::update_settings(stale, None, state.clone())
             .await
@@ -1173,6 +1443,444 @@ mod autostart_recovery_tests {
     }
 }
 
+/// Two readers of one Settings file, each saving the fields it changed.
+#[cfg(test)]
+mod concurrent_save_tests {
+    use super::Settings;
+    use crate::commands::models::test_dirs::TempDir;
+    use crate::paths::root_tests::temp_root;
+    use crate::AppState;
+
+    fn test_state() -> (TempDir, AppState) {
+        let (dir, root) = temp_root("settings-field-edits");
+        (
+            dir,
+            AppState::with_data_root(crate::Extensions::none(), root),
+        )
+    }
+
+    fn settings_file(dir: &TempDir) -> std::path::PathBuf {
+        dir.path().join("config").join("settings.json")
+    }
+
+    async fn read(state: &AppState) -> Settings {
+        super::get_settings(state.clone()).await.unwrap()
+    }
+
+    async fn save(state: &AppState, settings: Settings) -> crate::IonResult<Settings> {
+        super::update_settings(settings, None, state.clone()).await
+    }
+
+    fn stored(state: &AppState) -> Settings {
+        super::get_settings_sync(&state.data_root).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_second_readers_save_keeps_the_first_readers_port() {
+        let (_dir, state) = test_state();
+        let first = read(&state).await;
+        let second = read(&state).await;
+        save(
+            &state,
+            Settings {
+                default_port: 9123,
+                ..first
+            },
+        )
+        .await
+        .unwrap();
+        save(
+            &state,
+            Settings {
+                threads: Some(7),
+                ..second
+            },
+        )
+        .await
+        .unwrap();
+        let after = stored(&state);
+        assert_eq!((after.default_port, after.threads), (9123, Some(7)));
+    }
+
+    #[tokio::test]
+    async fn disjoint_edits_from_one_base_survive_in_both_orders() {
+        for port_first in [true, false] {
+            let (_dir, state) = test_state();
+            let base = read(&state).await;
+            let port = Settings {
+                default_port: 9123,
+                ..base.clone()
+            };
+            let threads = Settings {
+                threads: Some(7),
+                ..base
+            };
+            let (one, two) = if port_first {
+                (port, threads)
+            } else {
+                (threads, port)
+            };
+            save(&state, one).await.unwrap();
+            save(&state, two).await.unwrap();
+            let after = stored(&state);
+            assert_eq!(
+                (after.default_port, after.threads),
+                (9123, Some(7)),
+                "port first: {port_first}"
+            );
+        }
+    }
+
+    /// Two ion processes on one profile: each has its own state, and so its
+    /// own record of what it served.
+    #[tokio::test]
+    async fn two_app_states_on_one_root_merge_disjoint_edits() {
+        for port_first in [true, false] {
+            let (_dir, root) = temp_root("settings-two-states");
+            let a = AppState::with_data_root(crate::Extensions::none(), root.clone());
+            let b = AppState::with_data_root(crate::Extensions::none(), root);
+            let from_a = read(&a).await;
+            let from_b = read(&b).await;
+            let port = Settings {
+                default_port: 9123,
+                ..from_a
+            };
+            let threads = Settings {
+                threads: Some(7),
+                ..from_b
+            };
+            if port_first {
+                save(&a, port).await.unwrap();
+                save(&b, threads).await.unwrap();
+            } else {
+                save(&b, threads).await.unwrap();
+                save(&a, port).await.unwrap();
+            }
+            for state in [&a, &b] {
+                let after = stored(state);
+                assert_eq!(
+                    (after.default_port, after.threads),
+                    (9123, Some(7)),
+                    "port first: {port_first}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_edit_writes_nothing_and_reports_base_theirs_and_yours() {
+        let (dir, state) = test_state();
+        let base = read(&state).await;
+        save(
+            &state,
+            Settings {
+                default_port: 9123,
+                ..base.clone()
+            },
+        )
+        .await
+        .unwrap();
+        let after_first = std::fs::read(settings_file(&dir)).unwrap();
+        let refused = save(
+            &state,
+            Settings {
+                default_port: 9200,
+                threads: Some(3),
+                ..base
+            },
+        )
+        .await
+        .expect_err("a second edit of the port from the same base conflicts");
+        let error = serde_json::to_value(&refused).unwrap()["error"].clone();
+        assert_eq!(error["code"], "conflict");
+        let details = &error["details"];
+        assert_eq!(details["kind"], "settings_conflict");
+        assert_eq!(details["base_known"], true);
+        assert_eq!(
+            details["conflicts"],
+            serde_json::json!([
+                {"field": "default_port", "base": 8080, "theirs": 9123, "yours": 9200}
+            ])
+        );
+        assert_eq!(details["current"]["default_port"], 9123);
+        assert_eq!(
+            std::fs::read(settings_file(&dir)).unwrap(),
+            after_first,
+            "nothing is written, the threads edit included"
+        );
+        assert_eq!(stored(&state).threads, None);
+    }
+
+    /// Use mine: the same edit sent again from the conflict's current copy.
+    #[tokio::test]
+    async fn use_mine_saves_again_from_the_conflicts_current_copy() {
+        let (_dir, state) = test_state();
+        let base = read(&state).await;
+        save(
+            &state,
+            Settings {
+                default_port: 9123,
+                ..base.clone()
+            },
+        )
+        .await
+        .unwrap();
+        let refused = save(
+            &state,
+            Settings {
+                default_port: 9200,
+                ..base
+            },
+        )
+        .await
+        .unwrap_err();
+        let details = serde_json::to_value(&refused).unwrap()["error"]["details"].clone();
+        let current: Settings = serde_json::from_value(details["current"].clone()).unwrap();
+        assert_eq!(current.revision.as_deref(), details["revision"].as_str());
+        let saved = save(
+            &state,
+            Settings {
+                default_port: 9200,
+                ..current
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.default_port, 9200);
+        assert_eq!(stored(&state).default_port, 9200);
+    }
+
+    #[tokio::test]
+    async fn the_same_edit_from_two_copies_is_no_conflict() {
+        let (_dir, state) = test_state();
+        let base = read(&state).await;
+        for _ in 0..2 {
+            save(
+                &state,
+                Settings {
+                    default_port: 9123,
+                    ..base.clone()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(stored(&state).default_port, 9123);
+    }
+
+    /// A revision this state never served, or one it no longer keeps: only a
+    /// value equal to the stored one saves.
+    #[tokio::test]
+    async fn an_unknown_revision_conflicts_on_every_differing_field_and_writes_nothing() {
+        let (dir, state) = test_state();
+        let base = read(&state).await;
+        save(
+            &state,
+            Settings {
+                threads: Some(2),
+                ..base.clone()
+            },
+        )
+        .await
+        .unwrap();
+        let before = std::fs::read(settings_file(&dir)).unwrap();
+        let unknown = Settings {
+            revision: Some("not-served".into()),
+            threads: Some(2),
+            default_port: 9200,
+            ..base
+        };
+        let refused = save(&state, unknown.clone()).await.unwrap_err();
+        let details = serde_json::to_value(&refused).unwrap()["error"]["details"].clone();
+        assert_eq!(details["base_known"], false);
+        assert_eq!(
+            details["conflicts"],
+            serde_json::json!([
+                {"field": "default_port", "base": null, "theirs": 8080, "yours": 9200}
+            ])
+        );
+        assert_eq!(std::fs::read(settings_file(&dir)).unwrap(), before);
+        let saved = save(
+            &state,
+            Settings {
+                default_port: 8080,
+                ..unknown
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((saved.default_port, saved.threads), (8080, Some(2)));
+    }
+
+    #[tokio::test]
+    async fn an_extension_edit_conflicts_only_on_its_own_id_and_leaves_others_as_written() {
+        let (dir, state) = test_state();
+        let opaque = r#"{"big":12345678901234567890,"ratio":0.1000000000000000055511151231257827}"#;
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(
+            settings_file(&dir),
+            format!(r#"{{"extensions":{{"opaque.a":{opaque},"edit.b":{{"mode":"fast"}},"edit.c":{{"v":1}}}}}}"#),
+        )
+        .unwrap();
+        let base = read(&state).await;
+        let sending = |id: &str, value: serde_json::Value| Settings {
+            extensions: [(id.to_string(), value)].into_iter().collect(),
+            ..base.clone()
+        };
+        // Different ids from one copy both stay; the port another copy set stays.
+        save(
+            &state,
+            Settings {
+                default_port: 9123,
+                extensions: Default::default(),
+                ..base.clone()
+            },
+        )
+        .await
+        .unwrap();
+        save(
+            &state,
+            sending("edit.b", serde_json::json!({"mode": "slow"})),
+        )
+        .await
+        .unwrap();
+        save(&state, sending("edit.c", serde_json::json!({"v": 2})))
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(settings_file(&dir)).unwrap();
+        let extensions = super::RawDocument::parse(&text)
+            .unwrap()
+            .nested_object("extensions")
+            .unwrap();
+        assert_eq!(
+            extensions.raw("opaque.a"),
+            Some(opaque),
+            "an unsent id keeps its text"
+        );
+        assert_eq!(
+            extensions.value("edit.b"),
+            Some(serde_json::json!({"mode": "slow"}))
+        );
+        assert_eq!(
+            extensions.value("edit.c"),
+            Some(serde_json::json!({"v": 2}))
+        );
+        assert_eq!(stored(&state).default_port, 9123);
+        // The same id changed again from the old copy conflicts, on that id alone.
+        let refused = save(
+            &state,
+            sending("edit.b", serde_json::json!({"mode": "eco"})),
+        )
+        .await
+        .unwrap_err();
+        let details = serde_json::to_value(&refused).unwrap()["error"]["details"].clone();
+        assert_eq!(
+            details["conflicts"],
+            serde_json::json!([{
+                "field": "extension", "extension_id": "edit.b",
+                "base": {"mode": "fast"}, "theirs": {"mode": "slow"}, "yours": {"mode": "eco"}
+            }])
+        );
+    }
+
+    /// The engine path, the recovery choice and the ion-default record have
+    /// their own writers. A save from a copy read before they wrote keeps
+    /// what they wrote, and none of them makes the save conflict.
+    #[tokio::test]
+    async fn owned_writers_between_read_and_save_are_kept() {
+        let (dir, state) = test_state();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(settings_file(&dir), r#"{"llama_server_path":"old-engine"}"#).unwrap();
+        let base = read(&state).await;
+        assert!(base.holds_ion_default("ctx_size"));
+        let root = state.data_root.clone();
+        super::blocking(move || {
+            super::update_autostart_recovery(&root, |_| Some(Some(false)))?;
+            super::rewrite_markers(&root, |text| super::kept_document(text, "ctx_size"))?;
+            let path = super::settings_location(&root)?.0;
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut document = super::RawDocument::parse(&text)?;
+            document.set("llama_server_path", &serde_json::json!("new-engine"))?;
+            std::fs::write(&path, document.to_bytes()?).unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let saved = save(
+            &state,
+            Settings {
+                threads: Some(7),
+                ..base
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.threads, Some(7));
+        assert_eq!(saved.autostart_recovery, Some(false));
+        assert_eq!(saved.llama_server_path.as_deref(), Some("new-engine"));
+        assert!(!saved.holds_ion_default("ctx_size"));
+    }
+
+    #[tokio::test]
+    async fn the_revision_names_the_text_and_is_never_stored() {
+        let (dir, state) = test_state();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(settings_file(&dir), r#"{"revision":"hand-written"}"#).unwrap();
+        let loaded = read(&state).await;
+        let text = std::fs::read_to_string(settings_file(&dir)).unwrap();
+        assert_eq!(loaded.revision, Some(super::revision_of(Some(&text))));
+        assert!(super::load_settings_at(&settings_file(&dir), None)
+            .unwrap()
+            .revision
+            .is_none());
+        let saved = save(
+            &state,
+            Settings {
+                default_port: 9123,
+                ..loaded
+            },
+        )
+        .await
+        .unwrap();
+        let text = std::fs::read_to_string(settings_file(&dir)).unwrap();
+        assert_eq!(saved.revision, Some(super::revision_of(Some(&text))));
+        assert!(!text.contains(saved.revision.as_deref().unwrap()));
+        let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            stored["revision"], "hand-written",
+            "a save leaves other keys as written"
+        );
+    }
+
+    /// A conflict's values (extra arguments can hold a key) reach the page
+    /// that saved, never the file log.
+    #[test]
+    fn a_conflicts_values_never_reach_the_file_log() {
+        use crate::logging::tests::{test_events, test_logs};
+        let (dir, state) = test_state();
+        let logs = dir.path().join("logs");
+        let _logs = test_logs(&logs);
+        // A corrupt file: its recovery is logged on this thread, so the log is live.
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(settings_file(&dir), "{").unwrap();
+        let base = super::served_settings(&state).unwrap();
+        let with_key = |key: &str| Settings {
+            extra_args: Some(format!("--api-key {key}")),
+            ..base.clone()
+        };
+        super::save_served(&state, &with_key("first-canary"), &[]).unwrap();
+        let refused = super::save_served(&state, &with_key("second-canary"), &[]).unwrap_err();
+        assert!(serde_json::to_string(&refused)
+            .unwrap()
+            .contains("second-canary"));
+        let events = test_events(&logs);
+        assert!(events
+            .iter()
+            .any(|event| event["message"] == "Recovered corrupt settings."));
+        assert!(!format!("{events:?}").contains("canary"));
+    }
+}
+
 // ========================================================================
 // Settings commands
 // ========================================================================
@@ -1183,39 +1891,44 @@ pub fn get_settings_sync(root: &DataRoot) -> IonResult<Settings> {
 }
 
 /// The desktop's settings load recovers corrupt data and records ion defaults.
+/// The reply carries the revision of the text it was read from.
 pub async fn get_settings(state: AppState) -> IonResult<Settings> {
-    let root = state.data_root.clone();
-    blocking(move || {
-        with_settings_storage(&root, |diagnostics| {
-            let (path, configured) = settings_location(&root)?;
-            prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
-            load_settings_at(&path, configured.as_ref())
-        })
-    })
-    .await
+    blocking(move || served_settings(&state)).await
 }
 
-/// A Save drops the ion-default record of each field whose value it changes.
-/// `drop_markers` names fields whose record it drops even at an unchanged
-/// value, as for a decision action's Settings patch. The reply is what the
-/// file holds afterwards, read under the same storage guard: a save sends only
-/// changed extension ids, and one that recovered a corrupt file keeps none of
-/// the ids it did not send.
+fn served_settings(state: &AppState) -> IonResult<Settings> {
+    let root = &state.data_root;
+    with_settings_storage(root, |diagnostics| {
+        let (path, configured) = settings_location(root)?;
+        prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
+        let (settings, text) = load_with_text_at(&path, configured.as_ref())?;
+        Ok(served(&state.settings_bases, settings, text))
+    })
+}
+
+/// A Save writes the fields its copy changed since `get_settings` served it
+/// (see `save_served`), and drops the ion-default record of each field whose
+/// value it changes. `drop_markers` names fields whose record it drops even
+/// at an unchanged value, as for a decision action's Settings patch. The reply
+/// is what the file holds afterwards, read under the same storage guard: a
+/// save sends only changed extension ids, and one that recovered a corrupt
+/// file keeps none of the ids it did not send. A field that changed on disk
+/// since the copy was read, and that the copy changed to another value, is a
+/// `settings_conflict`, and nothing is written.
 pub async fn update_settings(
     settings: Settings,
     drop_markers: Option<Vec<String>>,
     state: AppState,
 ) -> IonResult<Settings> {
-    let root = state.data_root.clone();
-    let saved = blocking(move || {
-        with_settings_storage(&root, |diagnostics| {
-            save_settings_internal(
-                &root,
-                diagnostics,
+    let saved = blocking({
+        let state = state.clone();
+        move || {
+            save_served(
+                &state,
                 &settings,
                 drop_markers.as_deref().unwrap_or_default(),
             )
-        })
+        }
     })
     .await;
     forget_sign_in_after(saved, |_| true, &state.sign_in)

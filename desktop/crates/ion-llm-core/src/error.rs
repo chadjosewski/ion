@@ -38,6 +38,9 @@ pub enum ErrorCode {
 pub enum ConflictKind {
     /// Earlier model or path work still holds the path locks.
     PathsBusy,
+    /// A Settings save changed a field that changed on disk since its copy
+    /// was read; nothing was written.
+    SettingsConflict,
 }
 
 #[derive(Clone, Debug, Serialize)]
