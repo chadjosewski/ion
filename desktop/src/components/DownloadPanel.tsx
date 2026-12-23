@@ -326,10 +326,14 @@ export function DownloadStatus(): JSX.Element | null {
     try {
       // Admission registers in a blocking worker. A click during preparation
       // may arrive first, so retry only this request until it is acknowledged.
+      // An adopted download was registered when it was read: once the backend
+      // no longer reports it, it has ended, and its end event or the next read
+      // ends it here too.
       for (let attempt = 0; attempt < 20; attempt += 1) {
         const active = useAppStore.getState().download;
         if (active?.request_id !== requestId || active.status !== "downloading") return;
         if (await api.cancelDownload(requestId)) return;
+        if (active.adopted && (await api.getDownloadState())?.request_id !== requestId) return;
         if (attempt < 19) await new Promise((resolve) => setTimeout(resolve, 250));
       }
       throw new Error("The download is still preparing. Try Cancel download again.");
@@ -364,9 +368,9 @@ export function DownloadStatus(): JSX.Element | null {
             ? "Preparing download — checking repository files and available space…"
             : "Downloading and checking model files…"} />
         {download.status === "downloading" ? (
-          <button onClick={handleCancelDownload} disabled={cancelling}
+          <button onClick={handleCancelDownload} disabled={cancelling || download.cancel_requested === true}
             className="shrink-0 whitespace-nowrap px-2 py-0.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
-            {cancelling ? "Cancelling..." : "Cancel download"}
+            {cancelling || download.cancel_requested === true ? "Cancelling..." : "Cancel download"}
           </button>
         ) : (
           <button onClick={() => setDownload(null)} aria-label="Dismiss download result"

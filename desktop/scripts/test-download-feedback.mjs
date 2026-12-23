@@ -37,7 +37,9 @@ const bytesFunction = find(format, (node) => ts.isFunctionDeclaration(node) && n
 const { FullText } = loadModule(read("../src/components/ui/FullText.tsx"));
 assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /Server page/);
 
-function fixture({ llama = false } = {}) {
+// Resolves once the App effect's first get_download_state read, and the events held for it, are done.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function fixture({ llama = false } = {}) {
   const { useAppStore } = loadModule(read("../src/store/appStore.ts"), {}, {
     "../lib/servingDiagnostics": loadModule(read("../src/lib/servingDiagnostics.ts")),
   });
@@ -50,13 +52,20 @@ function fixture({ llama = false } = {}) {
     downloadRequest: { current: null }, confirmationRevision: { current: 0 },
     setDownload: useAppStore.getState().setDownload,
     // One Error class for the fixtures, the handlers and errorText, so `instanceof Error` holds.
-    Error, errorText: loadModule(read("../src/lib/errorText.ts"), { Error }).errorText,
+    Error, ...(({ errorText, formatError }) => ({ errorText, formatError }))(loadModule(read("../src/lib/errorText.ts"), { Error })),
+    adoptDownload: useAppStore.getState().adoptDownload,
+    setDownloadError: (value) => { context.downloadError = value; },
+    downloadError: null,
+    clearTimeout: () => {},
+    Date,
     setError: (value) => { context.error = value; },
     setPendingAll: (value) => { context.pendingAll = value; },
     setCancelling: (value) => { context.cancelling = value; },
     setTimeout: (fn) => { queueMicrotask(fn); return 0; },
     api: {
       downloadModel: (...args) => new Promise((resolve, reject) => requests.push({ args, resolve, reject })),
+      // No download runs in the backend unless a case says so.
+      getDownloadState: async () => null,
       cancelDownload: async (id) => {
         cancels.push(id);
         const result = cancelResults.length ? cancelResults.shift() : true;
@@ -71,6 +80,7 @@ function fixture({ llama = false } = {}) {
   const start = handler("handleStartDownload", context);
   const cancel = handler("handleCancelDownload", context);
   const invalidateConfirmation = vm.runInContext(compile(`(${confirmEffect.arguments[0].getText(panel)})`), context);
+  await settle();
   const state = () => useAppStore.getState().download;
   function render() {
     const download = state();
@@ -85,7 +95,7 @@ function fixture({ llama = false } = {}) {
 const finished = (already_present = false) => ({ status: "finished", local_path: "/models/owner__model", already_present });
 
 for (const [present, llama] of [[false, true], [true, true], [true, false]]) {
-  const f = fixture({ llama });
+  const f = await fixture({ llama });
   const work = f.start();
   assert.equal(f.state().status, "downloading");
   assert.equal(f.state().stage, "preparing");
@@ -106,7 +116,7 @@ for (const [present, llama] of [[false, true], [true, true], [true, false]]) {
 }
 
 {
-  const f = fixture();
+  const f = await fixture();
   const work = f.start();
   f.requests[0].resolve({ ...finished(), note: "ion kept files it could not confirm as its own download: a.before-update (1 KB)." });
   await work;
@@ -114,7 +124,7 @@ for (const [present, llama] of [[false, true], [true, true], [true, false]]) {
   f.cleanup();
 }
 
-const failure = fixture();
+const failure = await fixture();
 let work = failure.start();
 failure.requests[0].reject(new Error("repository access denied"));
 await work;
@@ -131,7 +141,7 @@ await work;
 assert.equal(failure.state().status, "finished");
 
 for (const llama of [false, true]) {
-  const f = fixture({ llama });
+  const f = await fixture({ llama });
   const pending = f.start();
   f.cancelResults.push(false, true); // first click arrives before registration
   await f.cancel();
@@ -143,7 +153,7 @@ for (const llama of [false, true]) {
   assert.match(f.render(), /What was downloaded is kept\./);
   assert.match(f.render(), /Open \+ Download and start the download again/);
 }
-const unregistered = fixture();
+const unregistered = await fixture();
 work = unregistered.start();
 unregistered.cancelResults.push(...Array(20).fill(false));
 await unregistered.cancel();
@@ -156,7 +166,7 @@ await work;
 assert.doesNotMatch(unregistered.render(), /Try Cancel download again/);
 
 for (const outcome of [{ status: "cancelled" }, finished()]) {
-  const f = fixture();
+  const f = await fixture();
   const pending = f.start();
   f.cancelResults.push(new Error("temporary IPC failure"));
   await f.cancel();
@@ -171,7 +181,7 @@ for (const outcome of [{ status: "cancelled" }, finished()]) {
 }
 
 for (const resolve of [true, false]) {
-  const f = fixture();
+  const f = await fixture();
   const old = f.start();
   const oldId = f.state().request_id;
   f.useAppStore.getState().setDownload({ ...f.state(), request_id: "new-request" });
@@ -187,14 +197,14 @@ for (const resolve of [true, false]) {
   assert.equal(f.context.error, null);
 }
 for (const llama of [false, true]) {
-  const f = fixture({ llama });
+  const f = await fixture({ llama });
   const pending = f.start();
   f.listeners.onDownloadStarted({ request_id: f.state().request_id, repo_id: "owner/model", total_files: 1, overall_bytes_total: 10 });
   assert.match(f.render(), /Downloading and checking model files…/);
   f.requests[0].resolve(finished());
   await pending;
 }
-const order = fixture();
+const order = await fixture();
 work = order.start();
 const request_id = order.state().request_id;
 order.listeners.onDownloadProgress({ request_id, current_file: "weights", file_index: 1, total_files: 1, bytes_done: 5, bytes_total: 10, overall_bytes_done: 5, overall_bytes_total: 10 });
@@ -206,7 +216,7 @@ assert.equal(order.state().status, "finished");
 order.requests[0].resolve(finished());
 await work;
 
-const all = fixture({ llama: true });
+const all = await fixture({ llama: true });
 work = all.start();
 assert.equal(all.requests[0].args[2], false);
 const plan = { total_files: 3, total_bytes: 42, revision: "a".repeat(40), plan_id: "b".repeat(40) };
@@ -220,7 +230,7 @@ assert.deepEqual({ ...all.requests[1].args[4] }, plan);
 all.requests[1].resolve(finished());
 await work;
 for (const change of ["selection", "path"]) {
-  const f = fixture({ llama: true });
+  const f = await fixture({ llama: true });
   const pending = f.start();
   if (change === "path") f.useAppStore.setState({ pathsRevision: 2 });
   f.invalidateConfirmation();
