@@ -1190,3 +1190,75 @@ async fn the_reviewed_plan_downloads_from_its_commit() {
     assert!(commits.iter().all(|commit| *commit == plan.revision));
     assert_eq!(read(&home, "Model-Q8_0.gguf"), body(50_000, 2));
 }
+
+#[test]
+fn listing_order_does_not_change_the_plan_id() {
+    let target = Path::new("models").join("owner__repo");
+    let file = |path: &'static str, oid: &'static str, size: u64| PlannedFile {
+        repo_path: path,
+        local: target.join(path),
+        size: Some(size),
+        oid: Some(oid),
+        digest: Some(verify::Digest::GitBlob(oid.into())),
+    };
+    let listed = || {
+        vec![
+            file("Model-Q4_K_M.gguf", "1111", 30),
+            file("sub/Model-Q8_0.gguf", "2222", 50),
+            file("README.md", "3333", 5),
+        ]
+    };
+    let mut other_order = listed();
+    other_order.reverse();
+    let commit = "a".repeat(40);
+    assert_eq!(
+        whole_repo_plan_id(REPO, &target, &commit, &listed()),
+        whole_repo_plan_id(REPO, &target, &commit, &other_order)
+    );
+}
+
+/// `download_model` from the stub Hub, with no token and room on every disk.
+async fn download_model_at(
+    hub: &Hub,
+    home: &Home,
+    sink: &Arc<RecordingSink>,
+    confirm_all: Option<bool>,
+    plan: Option<WholeRepoPlan>,
+) -> DownloadOutcome {
+    let source = Source {
+        hub: &hub.origin,
+        token: || Ok(None),
+        whole_folder: false,
+        available: |_| Ok(u64::MAX / 2),
+    };
+    let request = DownloadRequest {
+        repo_id: REPO.into(),
+        quant: None,
+        confirm_all,
+        request_id: None,
+        plan,
+    };
+    let sink: Arc<dyn EventSink> = sink.clone();
+    download_from(&source, home.state.clone(), sink, request)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_matching_plan_without_confirm_all_downloads_nothing() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-plan-unclicked"));
+    put_whole_repo(&hub);
+    let sink = Arc::new(RecordingSink::default());
+    let (plan, _) = asked(download_model_at(&hub, &home, &sink, None, None).await);
+    for confirm_all in [None, Some(false)] {
+        let again = download_model_at(&hub, &home, &sink, confirm_all, Some(plan.clone())).await;
+        assert_eq!(asked(again), (plan.clone(), false));
+    }
+    assert!(started(&sink).is_empty());
+    assert!(hub.take_fetched().is_empty());
+    assert!(!home.target().exists());
+
+    let confirmed = download_model_at(&hub, &home, &sink, Some(true), Some(plan.clone())).await;
+    assert!(!already_present(&confirmed));
+    assert_eq!(manifest(&home).commit, Some(plan.revision));
+}

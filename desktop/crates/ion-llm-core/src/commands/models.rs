@@ -1174,6 +1174,54 @@ pub async fn download_model(
     request_id: Option<String>,
     plan: Option<WholeRepoPlan>,
 ) -> IonResult<DownloadOutcome> {
+    let source = Source {
+        hub: HUGGING_FACE,
+        token: crate::hf_auth::resolve_token,
+        whole_folder: ActiveEngine::KIND == "mlx",
+        available: available_space,
+    };
+    let request = DownloadRequest {
+        repo_id,
+        quant,
+        confirm_all,
+        request_id,
+        plan,
+    };
+    download_from(&source, state, sink, request).await
+}
+
+/// Where `download_model` downloads from, as `Env` takes it, and how it reads
+/// the token. Tests point it at the stub Hub.
+struct Source<'a> {
+    hub: &'a str,
+    token: fn() -> IonResult<Option<String>>,
+    whole_folder: bool,
+    available: fn(&Path) -> IonResult<u64>,
+}
+
+/// The arguments of a `download_model` call.
+struct DownloadRequest {
+    repo_id: String,
+    quant: Option<String>,
+    confirm_all: Option<bool>,
+    request_id: Option<String>,
+    plan: Option<WholeRepoPlan>,
+}
+
+/// `download_model` from `source`.
+async fn download_from(
+    source: &Source<'_>,
+    state: AppState,
+    sink: Arc<dyn EventSink>,
+    request: DownloadRequest,
+) -> IonResult<DownloadOutcome> {
+    let DownloadRequest {
+        repo_id,
+        quant,
+        confirm_all,
+        request_id,
+        plan,
+    } = request;
     let registration_id = request_id.clone();
     let download = tokio::task::spawn_blocking(move || {
         DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref())
@@ -1188,15 +1236,15 @@ pub async fn download_model(
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
     let result = async {
-        let token = tokio::task::spawn_blocking(crate::hf_auth::resolve_token)
+        let token = tokio::task::spawn_blocking(source.token)
             .await
             .map_err(|_| IonError::internal("The Hugging Face credential read stopped. Restart ion and check the token in Settings.".into()))??;
         let env = Env {
             state: &state,
-            hub: HUGGING_FACE,
+            hub: source.hub,
             token,
-            whole_folder: ActiveEngine::KIND == "mlx",
-            available: available_space,
+            whole_folder: source.whole_folder,
+            available: source.available,
         };
         do_download(
             &env,
