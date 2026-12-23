@@ -240,6 +240,13 @@ for (const choice of ["mine", "theirs"]) {
   assert.deepEqual(errors, [], "a Settings conflict is no error line");
   assert.equal(changes.length, 0, "a Settings conflict applies none of the action");
   assert.deepEqual(context.settingsConflictState.open.map(conflictKey), ["ctx_size"]);
+  // A choice while paths are busy is refused and keeps the conflict, never dropping the action.
+  state.pathsBusy = true;
+  vm.runInContext(`chooseSettingsConflict(settingsConflictState.open[0], ${JSON.stringify(choice)});`, context);
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(context.settingsConflictState?.open.map(conflictKey), ["ctx_size"], "a busy choice keeps the conflict");
+  assert.equal(payloads.length, 1);
+  state.pathsBusy = false;
   vm.runInContext(`chooseSettingsConflict(settingsConflictState.open[0], ${JSON.stringify(choice)});`, context);
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(context.settingsConflictState, null, `${choice} settles the conflict`);

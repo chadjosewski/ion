@@ -1328,6 +1328,9 @@ export function TopCardContainer(props: {
   useEffect(() => { if (giveUp !== null && !giveUpShown) setGiveUp(null); }, [giveUp, giveUpShown]);
   useEffect(() => { setMeasureOpen(false); }, [currentKey]);
   useEffect(() => { setConfirmation(null); }, [currentKey, pathsRevision, pathsBusy]);
+  // A pending Settings conflict holds an action worked out for this configuration: once the
+  // configuration changes, Use mine must not apply it over the change.
+  useEffect(() => { setSettingsConflict(null); }, [currentKey]);
   // A new server under way ends what the last Start left: the card shows that server starting.
   // The server a switch replaces stopping is no new server.
   const seenServer = useRef(server.id);
@@ -1715,6 +1718,9 @@ export function TopCardContainer(props: {
   const chooseSettingsConflict = (field: FieldConflict, choice: "theirs" | "mine") => {
     const pending = settingsConflictState;
     if (pending === null) return;
+    // The action would not run now: the choice waits, and the notice stays.
+    const st = useAppStore.getState();
+    if (st.serverBusy || st.pathsBusy) return;
     const theirs = choice === "theirs" ? [...pending.theirs, conflictKey(field)] : pending.theirs;
     const open = pending.open.filter((other) => conflictKey(other) !== conflictKey(field));
     if (open.length > 0) {
@@ -1975,8 +1981,8 @@ export function TopCardContainer(props: {
       text: `Nothing was saved: another window or program changed ${conflictLabel(field)} in Settings. Theirs: ${conflictValue(field.theirs)}; yours: ${conflictValue(field.yours)}.`,
       actions: (
         <>
-          <button type="button" onClick={() => chooseSettingsConflict(field, "theirs")} disabled={serverBusy} className={COMPACT_BUTTON}>Keep theirs</button>
-          <button type="button" onClick={() => chooseSettingsConflict(field, "mine")} disabled={serverBusy} className={COMPACT_BUTTON}>Use mine</button>
+          <button type="button" onClick={() => chooseSettingsConflict(field, "theirs")} disabled={serverBusy || pathsBusy} className={COMPACT_BUTTON}>Keep theirs</button>
+          <button type="button" onClick={() => chooseSettingsConflict(field, "mine")} disabled={serverBusy || pathsBusy} className={COMPACT_BUTTON}>Use mine</button>
         </>
       ),
     });
