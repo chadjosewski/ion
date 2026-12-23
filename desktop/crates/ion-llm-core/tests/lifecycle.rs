@@ -682,6 +682,7 @@ mod scenario {
                 path.to_string_lossy().into_owned(),
                 String::new(),
                 false,
+                None,
             ))
         });
         // Stop in every case, so no engine outlives the scenario.

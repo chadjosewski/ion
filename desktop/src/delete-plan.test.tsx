@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 // A model's delete confirmation says what it deletes, offers and keeps, file by file, and the
-// delete sends the plan the user reviewed: its id, and whether the offered files go too, which
-// they do only when the user ticks the box.
+// delete sends the review the user confirmed: the plan's id, its review token, and whether the
+// offered files go too, which they do only when the user ticks the box. A review the backend finds
+// changed is shown again.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
-import { api, events, type DeletePlan, type LocalModel, type PlanFile, type PresetStore } from "./api/tauri";
+import { api, events, type DeletePlan, type IonErrorEnvelope, type LocalModel, type ModelUsage, type PlanFile, type PresetStore } from "./api/tauri";
+import { CONFIRM_DELAY_MS } from "./components/ui/DelayedButton";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
 
@@ -15,6 +17,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 const GIB = 1024 ** 3;
 const models: LocalModel[] = [{ name: "b.gguf", path: "/m/o__r/b.gguf", size_bytes: 2 * GIB, context_length: null }];
 const file = (path: string, bytes: number): PlanFile => ({ path, bytes, kind: "file" });
+const unused: ModelUsage = { presets: [], settings_extra_args: false, autostart: false, serving: [] };
 const plan: DeletePlan = {
   model: "/m/o__r/b.gguf",
   remove: [file("o__r/b.gguf", 2 * GIB)],
@@ -25,6 +28,8 @@ const plan: DeletePlan = {
   keep_folders: 0,
   keep_unreadable: 0,
   id: "plan-1",
+  usage: unused,
+  review: "r1",
 };
 
 let container: HTMLDivElement;
@@ -44,7 +49,7 @@ beforeEach(() => {
   vi.spyOn(api, "signInServer").mockResolvedValue(null);
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  vi.spyOn(api, "modelUsage").mockRejectedValue(new Error("Home reads the typed usage the plan carries"));
   planned = vi.spyOn(api, "deletePlan").mockResolvedValue(plan);
   remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
@@ -91,17 +96,17 @@ it("lists what the delete removes and keeps, and offers the rest unticked", asyn
   expect(label.title).toBe("README.md, LICENSE");
 });
 
-it("sends the reviewed plan's id, and keeps the offered files unless the box is ticked", async () => {
+it("sends the reviewed plan's id and review, and keeps the offered files unless the box is ticked", async () => {
   await askToDelete();
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", false]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", false]]);
 
   remove.mockClear();
   await askToDelete();
   await click(optionalBox()!);
   expect(optionalBox()!.checked).toBe(true);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", true]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true]]);
 });
 
 const none = { optional: [], keep: [], keep_count: 0, keep_bytes: 0 };
@@ -175,20 +180,48 @@ it("names a shard whose name differs in case on its own", async () => {
   expect(notice()?.textContent).toContain(": m-00001-of-00002.gguf (2 shards), m-00002-OF-00002.gguf.");
 });
 
-it("shows the backend's refusal, closes the confirmation, and starts the next one anew", async () => {
-  remove.mockRejectedValueOnce({ error: { code: "conflict", message: "The model's files changed since you reviewed them. Review the delete again.", retryable: false } });
+/** A message the UI never shows for a typed conflict: it acts on the kind, never on these words. */
+const UNREAD = "Refused for a reason only the kind tells.";
+const conflict = (message: string, details?: Record<string, unknown>): IonErrorEnvelope => ({ error: { code: "conflict", message, retryable: true, details } });
+
+it("a plain conflict closes; a review change asks again with the box unticked", async () => {
+  remove.mockRejectedValueOnce({ error: { code: "conflict", message: "Wait for the active download to finish or cancel before deleting a model.", retryable: false } });
   await askToDelete();
   await click(optionalBox()!);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", true]]);
-  expect(container.textContent).toContain("The model's files changed since you reviewed them.");
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true]]);
+  expect(container.textContent).toContain("Wait for the active download to finish");
   expect(notice()).toBeNull();
 
-  planned.mockResolvedValue({ ...plan, id: "plan-2" });
+  // The files changed: the backend refuses with the typed kind, and the review shows again.
+  remove.mockRejectedValueOnce(conflict(UNREAD, { kind: "review_changed", changed: ["files"] }));
+  planned.mockResolvedValue({ ...plan, id: "plan-2", review: "r2" });
   await askToDelete();
+  await click(optionalBox()!);
+  await click(slotButton("Delete")!);
+  expect(planned).toHaveBeenCalledTimes(3);
+  expect(notice()?.textContent).toMatch(/^This changed since you reviewed it\. Delete b\.gguf/);
+  expect(container.textContent).not.toContain(UNREAD);
   expect(optionalBox()!.checked).toBe(false);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-2", false]);
+  expect(remove.mock.calls[2]).toEqual(["/m/o__r/b.gguf", "plan-2", "r2", false]);
+});
+
+it("asks again, with the second confirmation, when a preset appeared after review", async () => {
+  remove.mockRejectedValueOnce(conflict(UNREAD, { kind: "review_changed", changed: ["usage"] }));
+  await askToDelete();
+  expect(slotButton("Delete")).toBeDefined();
+  planned.mockResolvedValue({ ...plan, usage: { ...unused, presets: [{ id: "p", name: "coding-32k", is_default: false }] }, review: "r2" });
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", false]]);
+  // Nothing was deleted, and the review shows again with the preset it now breaks: Continue…, not Delete.
+  expect(notice()?.textContent).toContain("This changed since you reviewed it.");
+  expect(notice()?.textContent).toContain("coding-32k");
+  expect(slotButton("Delete")).toBeUndefined();
+  await click(slotButton("Continue…")!);
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, CONFIRM_DELAY_MS + 50)); });
+  await click(slotButton("Delete model and break 1 preset")!);
+  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", "r2", false]);
 });
 
 it("shows a refused plan as the delete's error and deletes nothing", async () => {
@@ -219,7 +252,7 @@ it("starts every model's confirmation with the box unticked", async () => {
   expect(notice()?.textContent).toContain("Delete c.gguf");
   expect(optionalBox()!.checked).toBe(false);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/c.gguf", "plan:/m/o__r/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/c.gguf", "plan:/m/o__r/c.gguf", "r1", false]]);
 });
 
 const busy = {
@@ -236,14 +269,14 @@ it("keeps the confirmation armed as it was when the delete reports busy, and the
   await askToDelete();
   await click(optionalBox()!);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", true]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true]]);
   expect(notice()).not.toBeNull();
   expect(optionalBox()!.checked).toBe(true);
   expect(container.textContent).toContain("ion is still finishing an earlier model or path change");
   expect(container.textContent).not.toContain("Could not delete the model.");
 
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", true]);
+  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", "r1", true]);
   expect(notice()).toBeNull();
   expect(container.textContent).not.toContain("ion is still finishing");
 });

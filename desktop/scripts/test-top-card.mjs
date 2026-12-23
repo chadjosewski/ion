@@ -746,6 +746,15 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
     assert.match(serving, />Cancel<\/button>/);
     assert.doesNotMatch(serving, /Continue…|Delete anyway|Delete model and break|>Delete<\/button>/);
   }
+  // A confirmation shown again because what it reviews changed says so first, in orange. The
+  // first one does not.
+  const again = deleteNotice(deletion({ note: "changed" }));
+  assert.notEqual(again.text, deleteNotice(deletion()).text);
+  assert.ok(again.text.endsWith(deleteNotice(deletion()).text), "the question follows the note");
+  assert.equal(again.tone, "text-orange-300");
+  assert.equal(deleteNotice(deletion()).tone, "text-zinc-200");
+  const servingAgain = deleteNotice(deletion({ note: "changed", uses: { presets: [], serving: ["ion's server is running it"], other: [] } }));
+  assert.ok(servingAgain.text.startsWith(again.text.slice(0, again.text.indexOf("Delete a.gguf"))), "a server that started since says so too");
   assert.match(slot(deletion({ step: "checking" })), /Checking what uses a\.gguf…/);
   assert.match(slot(deletion({ step: "deleting" })), /Deleting a\.gguf…/);
   // It waits on a click, as the bind confirmation does: first in the slot's order.

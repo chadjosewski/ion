@@ -19,8 +19,16 @@ pub async fn delete_model(
     path: String,
     plan_id: String,
     include_optional: bool,
+    review: Option<String>,
 ) -> IonResult<()> {
-    models::delete_model(state.inner().clone(), path, plan_id, include_optional).await
+    models::delete_model(
+        state.inner().clone(),
+        path,
+        plan_id,
+        include_optional,
+        review,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -28,6 +36,7 @@ pub async fn delete_plan(state: State<'_, AppState>, path: String) -> IonResult<
     models::delete_plan(state.inner().clone(), path).await
 }
 
+/// Deprecated: Home reads the typed usage `delete_plan` returns.
 #[tauri::command]
 pub async fn model_usage(state: State<'_, AppState>, path: String) -> IonResult<Vec<String>> {
     models::model_usage(state.inner().clone(), path).await

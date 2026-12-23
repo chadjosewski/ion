@@ -164,7 +164,8 @@
       "args": [
         "path",
         "plan_id",
-        "include_optional"
+        "include_optional",
+        "review"
       ],
       "returns": "IonResult<()>"
     },

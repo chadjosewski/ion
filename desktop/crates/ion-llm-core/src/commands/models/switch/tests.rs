@@ -958,12 +958,17 @@ fn delete_listed(root: &DataRoot, name: &str) {
     let listed = list_models_sync(root).unwrap();
     let row = listed.iter().find(|m| m.model.path.contains(name));
     let path = &row.unwrap().model.path;
-    let plan = delete_plan_sync(root, path, unhurried()).unwrap();
+    // The delete reads what uses the model, the configured presets included.
+    let presets = root.config_dir().unwrap().join("presets.json");
+    fs::write(presets, r#"{"default_id":null,"presets":[]}"#).unwrap();
+    let ion = ManagedModels::default();
+    let plan = delete_plan_sync(root, path, &ion, unhurried()).unwrap();
     delete_model_sync(
         root,
         path,
-        &ManagedModels::default(),
+        &ion,
         &plan.id,
+        Some(&plan.review),
         false,
         unhurried(),
     )
@@ -1188,6 +1193,7 @@ fn a_delete_plan_recovers_the_folder_first() {
     .unwrap_err();
     let model = dir.join("Q4").join("M-Q4-00001-of-00003.gguf");
     // Refused on macOS, which lists MLX folders only; recovered all the same.
-    let _ = delete_plan_sync(&root, &model.to_string_lossy(), unhurried());
+    let ion = crate::commands::models::ManagedModels::default();
+    let _ = delete_plan_sync(&root, &model.to_string_lossy(), &ion, unhurried());
     assert_eq!(files(&dir), fixture.before);
 }
