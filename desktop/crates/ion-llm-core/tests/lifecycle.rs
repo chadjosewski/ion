@@ -375,7 +375,7 @@ mod scenario {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use ion_llm_core::commands::models::delete_model;
+    use ion_llm_core::commands::models::{delete_model, delete_plan};
     use ion_llm_core::launch_policy::{
         Decision, EngineProcess, LaunchEnd, LaunchLifecycle, LaunchView, PreparedStart, Provider,
         ServerConfig,
@@ -676,13 +676,15 @@ mod scenario {
         // The running server keeps the draft it was started with, whatever
         // Settings name now, and the projector its environment names.
         let settings_changed = write_settings("");
+        // Each delete as Home sends it: with the review its preview returned,
+        // which names the running server, so the refusal is the server's.
         let deletes = [draft, root.join("models").join("projector.gguf")].map(|path| {
-            runtime.block_on(delete_model(
-                state.clone(),
-                path.to_string_lossy().into_owned(),
-                String::new(),
-                false,
-            ))
+            let path = path.to_string_lossy().into_owned();
+            runtime.block_on(async {
+                let reviewed = delete_plan(state.clone(), path.clone()).await?;
+                let review = Some(reviewed.review);
+                delete_model(state.clone(), path, reviewed.id, false, review).await
+            })
         });
         // Stop in every case, so no engine outlives the scenario.
         let stopped = runtime.block_on(stop_server(state.clone(), sink.clone(), None));

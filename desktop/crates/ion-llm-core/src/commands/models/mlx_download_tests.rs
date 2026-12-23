@@ -838,7 +838,8 @@ fn delete_row(home: &Home, path: &str, include_optional: bool) -> DeletePlan {
     let plan = plan_row(home, path).unwrap();
     let models = home.dir.path().join("models");
     let listed = mlx_folder::mlx_entries(&models).unwrap();
-    delete_listed_model(&models, &plan.model, &listed, &plan.id, include_optional).unwrap();
+    delete_plan::delete_listed_model(&models, &plan.model, &listed, &plan.id, include_optional)
+        .unwrap();
     plan
 }
 

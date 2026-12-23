@@ -573,6 +573,22 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
     }
 
+    /// Records auto-start as bound to `preset_id` under `root`, as an install
+    /// does, with no task created: for tests of what reads it.
+    #[cfg(test)]
+    pub(crate) fn plant_binding(root: &DataRoot, preset_id: &str) {
+        let binding = Binding {
+            task_name: "ion Server (Fixture)".into(),
+            preset_id: preset_id.into(),
+            preset_name: "Fixture".into(),
+            exe_path: r"C:\ion\ion-llm.exe".into(),
+            installed_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let dir = data_dir(root).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("autostart.json"), serde_json::to_vec(&binding).unwrap()).unwrap();
+    }
+
     /// The presets ion's record and its saved definition name, and whether
     /// the record can be taken at its word. Costs one short read of the task's
     /// definition, not a full status.

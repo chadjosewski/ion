@@ -414,6 +414,27 @@ mod runtime {
     pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
     }
+    /// Records auto-start as bound to `preset_id` under `root`, as an install
+    /// does, with no service file or manager call: for tests of what reads it.
+    #[cfg(test)]
+    pub(crate) fn plant_binding(root: &DataRoot, preset_id: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = "/opt/ion/ion-llm".to_owned();
+        let binding = Binding {
+            version: 1,
+            platform: platform(),
+            uid: uid(),
+            definition: definition(platform(), &executable, preset_id).unwrap(),
+            executable,
+            preset_id: preset_id.into(),
+            preset_name: "Fixture".into(),
+            installed_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let path = binding_path(root).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, binding_bytes(&binding).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     /// The preset ion's record names, and whether the unit or plist agrees
     /// with it. Without that file nothing starts at sign-in.
     pub(crate) fn record(root: &DataRoot) -> IonResult<AutostartRecord> {
@@ -1472,6 +1493,8 @@ pub(crate) use runtime::{
 };
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::{native_restarts, serving};
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use runtime::plant_binding;
 
 #[cfg(test)]
 mod tests {

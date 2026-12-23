@@ -21,7 +21,7 @@ use super::{
     switch::{drop_records, is_own_file, moved_out_files, stranded_files, OLD},
     verify::git_blob_id,
     verify::hex,
-    Loaded, Manifest, ModelEntry, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
+    Loaded, Manifest, ModelEntry, ModelUsage, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};
@@ -50,6 +50,10 @@ pub struct DeletePlan {
     /// Changes whenever a path in any list (the ones `keep` leaves out included), its size or modification
     /// time, or an offered file's content changes.
     pub id: String,
+    /// What uses the model, and the review token over `id` and that usage, which the delete takes back.
+    /// The `delete_plan` command fills both in; the file plan alone leaves them empty.
+    pub usage: ModelUsage,
+    pub review: String,
 }
 
 /// How many kept files a plan names; the rest are counted.
@@ -237,6 +241,8 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
         keep_folders: 0,
         keep_unreadable: 0,
         id,
+        usage: ModelUsage::default(),
+        review: String::new(),
     };
     for e in entries {
         let file = PlanFile {
@@ -276,9 +282,17 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
     })
 }
 
-/// Delete `path` as the plan the user reviewed (`plan_id`) says: refused when
-/// the plan computed now differs. `include_optional` removes the offered
+/// Apply `planned`, which the caller computed and compared with the user's
+/// review in the same locked scope. `include_optional` removes the offered
 /// metadata too.
+pub(crate) fn apply_reviewed(planned: &Planned, include_optional: bool) -> IonResult<()> {
+    apply(planned, include_optional, move_no_replace)
+}
+
+/// Delete `path` as the plan the user reviewed (`plan_id`) says: refused
+/// with a typed files change when the plan computed now differs.
+/// `include_optional` removes the offered metadata too.
+#[cfg(test)]
 pub(crate) fn delete_listed_model(
     models_dir: &Path,
     path: &str,
@@ -288,11 +302,11 @@ pub(crate) fn delete_listed_model(
 ) -> IonResult<()> {
     let planned = plan(models_dir, path, listed)?;
     if planned.plan.id != plan_id {
-        return Err(IonError::conflict(
-            "The model's files changed since you reviewed them. Review the delete again.".into(),
-        ));
+        return Err(IonError::review_changed(&[
+            crate::error::ReviewChange::Files,
+        ]));
     }
-    apply(&planned, include_optional, move_no_replace)
+    apply_reviewed(&planned, include_optional)
 }
 
 /// Remove what `planned` lists (and what it offers, with `include_optional`),
@@ -1784,8 +1798,8 @@ pub(super) mod tests {
 
         let error = delete_listed_model(&models, &path, &listed, &before.id, true).unwrap_err();
         assert_eq!(
-            error.detail(),
-            "The model's files changed since you reviewed them. Review the delete again."
+            serde_json::to_value(&error).unwrap()["error"]["details"],
+            serde_json::json!({"kind": "review_changed", "changed": ["files"]})
         );
         assert!(model.join("model.safetensors").exists());
         assert_eq!(fs::read(&config).unwrap(), b"{\"b\":2}");
@@ -1845,8 +1859,8 @@ pub(super) mod tests {
         let payload = serde_json::to_value(&error).unwrap();
         assert_eq!(payload["error"]["code"], "conflict", "{payload}");
         assert_eq!(
-            error.detail(),
-            "The model's files changed since you reviewed them. Review the delete again."
+            serde_json::to_value(&error).unwrap()["error"]["details"],
+            serde_json::json!({"kind": "review_changed", "changed": ["files"]})
         );
         assert!(repo.join("x.gguf").exists());
         assert_eq!(fs::read(repo.join("README.md")).unwrap(), b"# Model card\n");
@@ -1923,6 +1937,8 @@ pub(super) mod tests {
             keep_folders: 0,
             keep_unreadable: 0,
             id: String::new(),
+            usage: ModelUsage::default(),
+            review: String::new(),
         });
         (remove, optional, keep, tidy)
     }
