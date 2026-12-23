@@ -472,7 +472,7 @@ git grep -n -e 'String(e)' -- desktop/src
 curl -s http://127.0.0.1:<port>/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer <key>" -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":256}'
 # CHK-hosts (FR-18, NFR-1, FR-27): remote hosts of Herd's process during a download.
 Get-NetTCPConnection -OwningProcess (Get-Process herd).Id   # Windows PowerShell
-lsof -i -a -p <pid of herd>                                  # macOS, Linux
+pids=$(pgrep -d, -x ion-llm) && lsof -i -n -P -a -p "$pids" # macOS, Linux; every COMMAND is ion-llm
 ```
 
 **Core** (P5-04's completion review; SDD-00 C-30)

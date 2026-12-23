@@ -301,8 +301,9 @@ On Ubuntu, install from a terminal with that command. If ion is already
 installed, App Center may show a greyed **Installed** button instead of
 upgrading: older App Center versions treat any installed version as installed
 ([fixed upstream](https://github.com/ubuntu/app-center/pull/2217)), and no
-version reinstalls the same one. Update App Center with
-`snap refresh snap-store`, or use the `apt` command.
+version reinstalls the same one. Update App Center, which refuses to update
+while it runs in the background: `snap-store --quit`, then
+`sudo snap refresh snap-store`. Or use the `apt` command.
 
 The package manager installs the WebKitGTK and GTK libraries ion needs.
 Start ion from the applications menu or with `ion-llm`.

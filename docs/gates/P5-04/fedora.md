@@ -51,7 +51,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 During one model download:
 
-- [ ] `lsof -i -n -P -a -p "$(pgrep -d, -x ion-llm)"` remote hosts (with `-n` every host shows as an IP address, CDN hosts too; name each with `host <address>`): ______
+- [ ] `pids=$(pgrep -d, -x ion-llm) && lsof -i -n -P -a -p "$pids"` remote hosts, every line's COMMAND `ion-llm` (with `-n` every host shows as an IP address; name each with `getent hosts <address>` (Hugging Face's CDN gives a CDN server name)): ______
 - [ ] Every host is loopback, Hugging Face or a host the download redirected to: yes / no
 - [ ] Hosts to copy into docs/install.md "Network access": ______
 
