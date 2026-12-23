@@ -232,7 +232,7 @@ it("a null snapshot never clears a download started here, and adopting twice cha
   await mount(true);
   const adopted = useAppStore.getState().download;
   expect(adopted).toMatchObject({ request_id: "r1", status: "downloading", overall_bytes_done: 40 * MB });
-  useAppStore.getState().adoptDownload(snapshot());
+  await act(async () => { useAppStore.getState().adoptDownload(snapshot()); });
   expect(useAppStore.getState().download).toEqual(adopted);
 });
 
