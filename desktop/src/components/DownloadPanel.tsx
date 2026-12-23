@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type JSX } from "react";
-import { api, type CatalogEntry } from "../api/tauri";
+import { api, type CatalogEntry, type WholeRepoPlan } from "../api/tauri";
 import { errorText } from "../lib/errorText";
 import { formatBytes } from "../lib/format";
 import { usePanelNeed, type OnNeed } from "../lib/panelNeed";
@@ -20,11 +20,12 @@ function contextText(entry: CatalogEntry): string {
   return `Model context: ${entry.context_length ? `${entry.context_length.toLocaleString("en-US")} tokens` : "Unknown"}`;
 }
 
-/** A whole-repo download (llama.cpp, no quant filter) waiting for its confirming click. */
+/** A whole-repo download (llama.cpp, no quant filter) waiting for its confirming click, which sends
+ *  back the plan shown. `changed`: a confirmation found the plan changed, and this is the new one. */
 interface PendingAll {
   repo: string;
-  files: number;
-  bytes: number;
+  plan: WholeRepoPlan;
+  changed: boolean;
 }
 
 /** The download form, which Home's server panel shows in place of a row's content: catalog, quant,
@@ -94,7 +95,7 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
     const confirmation = confirmationRevision.current;
     downloadRequest.current = requestId;
     setError(null);
-    const confirmed = quant === null && pendingAll?.repo === repo;
+    const reviewed = quant === null && pendingAll?.repo === repo ? pendingAll.plan : null;
     setPendingAll(null);
     const pendingDownload: DownloadState = {
       request_id: requestId,
@@ -111,15 +112,19 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
     };
     setDownload(pendingDownload);
     try {
-      const outcome = await api.downloadModel(repo, quant, confirmed, requestId);
+      const outcome = reviewed
+        ? await api.downloadModel(repo, quant, true, requestId, reviewed)
+        : await api.downloadModel(repo, quant, false, requestId);
       const current = useAppStore.getState();
       if (current.download?.request_id !== requestId) return;
       if (outcome.status === "confirm_all") {
         // No transfer has happened. Only the unchanged selection/destination
-        // may reuse this size check for its explicit confirming click.
+        // may reuse this plan for its explicit confirming click. A confirmation
+        // whose plan changed gets the new plan to review, never a download.
         setDownload(null);
         if (revision === current.pathsRevision && !current.pathsBusy && confirmation === confirmationRevision.current) {
-          setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+          const { total_files, total_bytes, revision: commit, plan_id } = outcome;
+          setPendingAll({ repo, plan: { total_files, total_bytes, revision: commit, plan_id }, changed: outcome.changed === true });
           onAsk?.();
         }
       } else if (outcome.status === "cancelled") {
@@ -252,9 +257,15 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
 
       {pendingAll && (
         <div className="shrink-0 rounded border border-orange-500/20 bg-orange-500/5 px-2 py-1">
+          {pendingAll.changed && (
+            <div data-whole-repo-changed>
+              <FullText stop="cut" className="text-[11px] font-semibold text-orange-400"
+                text="The download changed since you reviewed it. Check the new size and file count before you confirm." />
+            </div>
+          )}
           <div data-whole-repo>
             <FullText lines={2} className="text-[11px] text-orange-400"
-              text={`No quant filter: this downloads every file in ${pendingAll.repo}, ${pendingAll.files} ${pendingAll.files === 1 ? "file" : "files"} totalling ${formatBytes(pendingAll.bytes)}. Add a quant filter to fetch just one.`} />
+              text={`No quant filter: this downloads every file in ${pendingAll.repo}, ${pendingAll.plan.total_files} ${pendingAll.plan.total_files === 1 ? "file" : "files"} totalling ${formatBytes(pendingAll.plan.total_bytes)}. Add a quant filter to fetch just one.`} />
           </div>
         </div>
       )}
@@ -273,7 +284,7 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
           {download?.status === "downloading"
             ? download.stage === "preparing" ? "Preparing..." : "Downloading..."
             : pendingAll
-            ? `Confirm: download all ${formatBytes(pendingAll.bytes)}`
+            ? `Confirm: download all ${formatBytes(pendingAll.plan.total_bytes)}`
             : "Start download"}
         </button>
         {pendingAll && (
