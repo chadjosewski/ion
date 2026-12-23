@@ -40,6 +40,7 @@ import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorCode, errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
+import { conflictKey, conflictLabel, conflictValue, patchConflictKey, settingsConflict, type FieldConflict } from "../../lib/settingsEdits";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
 import { filesSize, knownSize } from "../../lib/format";
@@ -1281,6 +1282,9 @@ export function TopCardContainer(props: {
   const chatSeen = useRef(0);
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
+  // A decision action whose Settings write met another writer's change to a field it sets: the
+  // fields still to choose for, and those whose other value is kept.
+  const [settingsConflictState, setSettingsConflict] = useState<{ action: DecisionAction; open: FieldConflict[]; theirs: string[] } | null>(null);
   // The note of a new default belongs to the row it was set on.
   useEffect(() => { setDefaultNote(null); }, [rowId]);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
@@ -1674,6 +1678,7 @@ export function TopCardContainer(props: {
     const applied = applyAction(from, action);
     setServerBusy(true);
     setError(null);
+    setSettingsConflict(null);
     try {
       if (applied.settings.length > 0) {
         // Only the extension ids the patches change are sent; the save keeps the others as stored.
@@ -1692,10 +1697,32 @@ export function TopCardContainer(props: {
         patchOutcome({ refusal: null });
       }
     } catch (e) {
-      setError(errorText(e, "ion could not apply this change."));
+      // Another window or program changed a field this action sets: nothing was written, and
+      // each such field asks which value to keep.
+      const conflict = settingsConflict(e);
+      if (conflict) setSettingsConflict({ action, open: conflict.conflicts, theirs: [] });
+      else setError(errorText(e, "ion could not apply this change."));
     } finally {
       setServerBusy(false);
     }
+  };
+
+  /** Keep theirs or Use mine for one field of a decision action's Settings conflict. Once every
+   *  field has a choice, the action applies again without the Settings patches of the fields
+   *  whose other value is kept. */
+  const chooseSettingsConflict = (field: FieldConflict, choice: "theirs" | "mine") => {
+    const pending = settingsConflictState;
+    if (pending === null) return;
+    const theirs = choice === "theirs" ? [...pending.theirs, conflictKey(field)] : pending.theirs;
+    const open = pending.open.filter((other) => conflictKey(other) !== conflictKey(field));
+    if (open.length > 0) {
+      setSettingsConflict({ ...pending, open, theirs });
+      return;
+    }
+    setSettingsConflict(null);
+    const patch = pending.action.patch.filter((p) => !p.field.startsWith("settings/")
+      || !theirs.includes(patchConflictKey(p.field.slice("settings/".length))));
+    void handleAction({ ...pending.action, patch });
   };
 
   /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
@@ -1940,6 +1967,18 @@ export function TopCardContainer(props: {
     });
   }
   if (props.deletion) notices.push(deleteNotice(props.deletion));
+  for (const field of settingsConflictState?.open ?? []) {
+    notices.push({
+      id: `settings-conflict-${conflictKey(field)}`, rank: NOTICE_RANK.bind, label: "Settings changed elsewhere", tone: "text-orange-300", role: "alert",
+      text: `Nothing was saved: another window or program changed ${conflictLabel(field)} in Settings. Theirs: ${conflictValue(field.theirs)}; yours: ${conflictValue(field.yours)}.`,
+      actions: (
+        <>
+          <button type="button" onClick={() => chooseSettingsConflict(field, "theirs")} disabled={serverBusy} className={COMPACT_BUTTON}>Keep theirs</button>
+          <button type="button" onClick={() => chooseSettingsConflict(field, "mine")} disabled={serverBusy} className={COMPACT_BUTTON}>Use mine</button>
+        </>
+      ),
+    });
+  }
   if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
   // A save a launch policy refused: its panel is in Fit check, which the notice line opens.
   if (saveRefused) notices.push({ id: "save-refused", rank: NOTICE_RANK.error, label: "Not saved", text: refusal!.decision.headline ? `Not saved: ${refusal!.decision.headline}` : "Not saved: a launch policy refused it.", tone: "text-rose-400", role: "alert" });
