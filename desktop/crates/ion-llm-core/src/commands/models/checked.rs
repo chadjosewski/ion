@@ -26,6 +26,9 @@ use crate::{IonError, IonResult};
 
 /// How often a running transfer or check is reported.
 const REPORT: Duration = Duration::from_millis(250);
+/// A switch to a downloaded version waits this many path waits (30 s) for
+/// earlier model or path work before it reports busy.
+const SWITCH_WAIT_FACTOR: u32 = 6;
 
 /// A download into `target` and the manifest of what it holds.
 pub(super) struct CheckedDownload<'a> {
@@ -403,12 +406,13 @@ impl CheckedDownload<'_> {
     ) -> IonResult<()> {
         let journal = Journal::new(self.target, changes, self.manifest.clone())?;
         let state = self.env.state;
-        let admission = cancellable_network(self.cancel, async {
-            Ok(state.path_change_lock.clone().lock_owned().await)
-        })
-        .await?;
+        // A switch waits longer than a command: its files are downloaded and
+        // checked already, and busy means starting the download again.
+        let wait = state.path_wait * SWITCH_WAIT_FACTOR;
+        let admission = cancellable_network(self.cancel, state.admit_paths_within(wait)).await?;
         let ion = super::ManagedModels::of(&*state.server.lock().await);
         let root = state.data_root.clone();
+        let deadline = Instant::now() + wait;
         let cancel = Arc::clone(self.cancel);
         let dir = self.target.to_path_buf();
         let repo_id = self.repo_id.to_string();
@@ -421,9 +425,7 @@ impl CheckedDownload<'_> {
         let before = self.manifest.clone();
         let journal = tokio::task::spawn_blocking(move || {
             let _admission = admission;
-            let _storage = crate::paths::storage_mutex().lock().map_err(|_| {
-                IonError::internal("path storage lock is poisoned; restart ion".into())
-            })?;
+            let _storage = crate::paths::storage_by(deadline)?;
             let _lock = lock_store(&root, Store::Models)?;
             let model = match whole_folder {
                 // Of a link to the folder, only the link itself would count.

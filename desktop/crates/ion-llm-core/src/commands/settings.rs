@@ -1408,17 +1408,18 @@ pub async fn update_paths(
     confirm_migration: bool,
     state: AppState,
 ) -> IonResult<PathsUpdate> {
-    let admission = state.path_change_lock.clone().lock_owned().await;
+    let admission = state.admit_paths().await?;
     if state.server.lock().await.start_blocker().is_some() {
         return Err(IonError::conflict(
             "Stop the server before changing paths.".into(),
         ));
     }
     let root = state.data_root.clone();
+    let deadline = state.storage_deadline();
     let update = blocking(move || {
         // Keep admission locked even if the invoking window disappears during I/O.
         let _admission = admission;
-        let _storage = paths::storage_mutex().lock().map_err(storage_lock_error)?;
+        let _storage = paths::storage_by(deadline)?;
         if crate::commands::models::any_download_active() {
             return Err(IonError::conflict(
                 "Wait for downloads to finish before changing paths.".into(),
@@ -3905,7 +3906,7 @@ mod tests {
         let settings_lock = position(settings_binding);
         let presets_lock = position(presets_binding);
         assert!(
-            position("storage_mutex().lock()") < settings_lock,
+            position("paths::storage_by(deadline)") < settings_lock,
             "update_paths takes the storage mutex before the settings lock"
         );
         assert!(
@@ -4830,5 +4831,87 @@ mod tests {
         assert_eq!(launchctl_pid(running), Some(812));
         let loaded = "{\n\t\"Label\" = \"com.ion-llm.app\";\n\t\"LastExitStatus\" = 256;\n};\n";
         assert_eq!(launchctl_pid(loaded), None);
+    }
+
+    /// Work that stalls while it holds the path admission lock, or the
+    /// storage mutex, makes Save paths report busy within the path wait and
+    /// change no file, also after the work returns. A retry then saves.
+    /// Isolated: it holds the process-wide storage mutex.
+    #[test]
+    fn update_paths_reports_busy_while_admission_is_held_and_changes_nothing() {
+        use crate::error::ConflictKind;
+        use crate::paths::root_tests::{files, fixed, isolated, Stalled};
+        use std::fs;
+        use std::sync::Arc;
+        use std::time::Duration;
+        if !isolated(
+            "commands::settings::tests::update_paths_reports_busy_while_admission_is_held_and_changes_nothing",
+        ) {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = crate::commands::models::test_dirs::TempDir::new("stalled-save-paths");
+        let root = fixed(dir.path());
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(dir.path().join("models")).unwrap();
+        fs::write(config.join("settings.json"), b"{\"default_port\":8123}\n").unwrap();
+        fs::write(
+            config.join("presets.json"),
+            b"{\"presets\":[],\"default_id\":null}\n",
+        )
+        .unwrap();
+        let request = crate::paths::PathSettings {
+            models_dir: dir.path().join("models").to_string_lossy().into_owned(),
+            venv_path: None,
+            llama_server_path: None,
+            settings_path: config.join("settings.json").to_string_lossy().into_owned(),
+            presets_path: config.join("presets.json").to_string_lossy().into_owned(),
+        };
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root)
+            .with_path_wait(Duration::from_millis(40));
+        let snapshot = || {
+            files(dir.path())
+                .into_iter()
+                .map(|name| {
+                    let bytes = fs::read(dir.path().join(&name)).unwrap();
+                    (name, bytes)
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot();
+
+        for held in ["admission", "storage"] {
+            let stalled = if held == "admission" {
+                let admission = Arc::clone(&state.path_change_lock);
+                Stalled::holding(move || admission.blocking_lock_owned())
+            } else {
+                Stalled::holding(|| crate::paths::storage_mutex().lock().unwrap())
+            };
+            let saved = runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        super::update_paths(request.clone(), true, state.clone()),
+                    )
+                    .await
+                })
+                .expect("Save paths gave up while the stalled work held its lock");
+            let error = saved.expect_err(held);
+            assert_eq!(
+                error.conflict_kind(),
+                Some(ConflictKind::PathsBusy),
+                "{held}"
+            );
+            assert_eq!(snapshot(), before, "{held}: nothing was written");
+            stalled.release();
+            assert_eq!(snapshot(), before, "{held}: no save ran late");
+        }
+
+        let saved = runtime
+            .block_on(super::update_paths(request.clone(), true, state.clone()))
+            .unwrap();
+        assert!(matches!(saved, super::PathsUpdate::Saved { paths } if paths == request));
+        assert!(config.join("paths.json").is_file());
     }
 }

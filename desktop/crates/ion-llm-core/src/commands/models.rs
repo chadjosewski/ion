@@ -743,12 +743,13 @@ pub async fn delete_model(
     plan_id: String,
     include_optional: bool,
 ) -> IonResult<()> {
-    let admission = state.path_change_lock.clone().lock_owned().await;
+    let admission = state.admit_paths().await?;
     let ion = ManagedModels::of(&*state.server.lock().await);
     let root = state.data_root.clone();
+    let deadline = state.storage_deadline();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
-        delete_model_sync(&root, &path, &ion, &plan_id, include_optional)
+        delete_model_sync(&root, &path, &ion, &plan_id, include_optional, deadline)
     })
         .await
         .map_err(|_| IonError::internal("Model deletion stopped. Refresh the model list and check whether the model is still present.".into()))?
@@ -760,10 +761,9 @@ fn delete_model_sync(
     ion: &ManagedModels,
     plan_id: &str,
     include_optional: bool,
+    deadline: std::time::Instant,
 ) -> IonResult<()> {
-    let _storage = crate::paths::storage_mutex()
-        .lock()
-        .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
+    let _storage = crate::paths::storage_by(deadline)?;
     if any_download_active() {
         return Err(IonError::conflict(
             "Wait for the active download to finish or cancel before deleting a model.".into(),
@@ -781,11 +781,12 @@ fn delete_model_sync(
 /// What deleting the model at `path` removes, offers and keeps, for the
 /// delete confirmation to show; `delete_model` takes its `id`.
 pub async fn delete_plan(state: AppState, path: String) -> IonResult<DeletePlan> {
-    let admission = state.path_change_lock.clone().lock_owned().await;
+    let admission = state.admit_paths().await?;
     let root = state.data_root.clone();
+    let deadline = state.storage_deadline();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
-        delete_plan_sync(&root, &path)
+        delete_plan_sync(&root, &path, deadline)
     })
     .await
     .map_err(|_| {
@@ -793,10 +794,12 @@ pub async fn delete_plan(state: AppState, path: String) -> IonResult<DeletePlan>
     })?
 }
 
-fn delete_plan_sync(root: &DataRoot, path: &str) -> IonResult<DeletePlan> {
-    let _storage = crate::paths::storage_mutex()
-        .lock()
-        .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
+fn delete_plan_sync(
+    root: &DataRoot,
+    path: &str,
+    deadline: std::time::Instant,
+) -> IonResult<DeletePlan> {
+    let _storage = crate::paths::storage_by(deadline)?;
     let dir = models_dir(root)?;
     switch::settle_all(root, &dir, switch::settle_locked);
     let listed = ActiveEngine::discover_all(&dir)?;
@@ -3708,5 +3711,87 @@ mod tests {
             delete_listed_model(&models, &sneaky.to_string_lossy(), &listed, "", false).is_err()
         );
         assert!(root.path().join("outside/victim.gguf").exists());
+    }
+
+    /// Work that stalls while it holds the path admission lock, or the
+    /// storage mutex (as a read of a settings file on a share that stopped
+    /// answering does), makes the delete's plan and the delete report busy
+    /// within the path wait, deleting nothing. Once the work returns, both
+    /// work again. Isolated: it holds the process-wide storage mutex.
+    #[cfg(not(target_os = "macos"))] // macOS lists MLX folders only
+    #[test]
+    fn a_path_change_held_by_stalled_work_reports_busy_then_recovers() {
+        use crate::error::ConflictKind;
+        use crate::paths::root_tests::{fixed, isolated, Stalled};
+        use std::time::Duration;
+        if !isolated(
+            "commands::models::tests::a_path_change_held_by_stalled_work_reports_busy_then_recovers",
+        ) {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = TempDir::new("stalled-path-work");
+        let root = fixed(dir.path());
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let paths = serde_json::json!({
+            "models_dir": dir.path().join("models"),
+            "venv_path": null, "llama_server_path": null,
+            "presets_path": config.join("presets.json"),
+            "settings_path": config.join("settings.json"),
+        });
+        fs::write(config.join("paths.json"), paths.to_string()).unwrap();
+        let model = dir.path().join("models").join("a.gguf");
+        write_file(&model, 16);
+        let path = model.to_string_lossy().into_owned();
+        let state = AppState::with_data_root(crate::Extensions::none(), root)
+            .with_path_wait(Duration::from_millis(40));
+        // An outer bound far above the path wait: a wait without a bound of
+        // its own fails here instead of hanging the test.
+        fn bounded<T>(
+            runtime: &tokio::runtime::Runtime,
+            work: impl std::future::Future<Output = T>,
+        ) -> T {
+            runtime
+                .block_on(async { tokio::time::timeout(Duration::from_secs(10), work).await })
+                .expect("the command gave up while the stalled work held its lock")
+        }
+
+        for held in ["admission", "storage"] {
+            let stalled = if held == "admission" {
+                let admission = Arc::clone(&state.path_change_lock);
+                Stalled::holding(move || admission.blocking_lock_owned())
+            } else {
+                Stalled::holding(|| crate::paths::storage_mutex().lock().unwrap())
+            };
+            let error =
+                bounded(&runtime, delete_plan(state.clone(), path.clone())).expect_err(held);
+            assert_eq!(
+                error.conflict_kind(),
+                Some(ConflictKind::PathsBusy),
+                "{held}"
+            );
+            let error = bounded(
+                &runtime,
+                delete_model(state.clone(), path.clone(), String::new(), false),
+            )
+            .expect_err(held);
+            assert_eq!(
+                error.conflict_kind(),
+                Some(ConflictKind::PathsBusy),
+                "{held}"
+            );
+            assert!(model.exists(), "{held}: nothing was deleted");
+            stalled.release();
+            assert!(model.exists(), "{held}: no delete ran late");
+        }
+
+        let plan = runtime
+            .block_on(delete_plan(state.clone(), path.clone()))
+            .unwrap();
+        runtime
+            .block_on(delete_model(state.clone(), path, plan.id, false))
+            .unwrap();
+        assert!(!model.exists());
     }
 }

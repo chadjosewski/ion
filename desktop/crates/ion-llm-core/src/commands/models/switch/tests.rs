@@ -918,6 +918,11 @@ fn a_broken_record_stops_only_the_model_it_names() {
     settle_model(&root, &dir.join("M-Q8.gguf")).unwrap();
 }
 
+/// A storage deadline no test reaches.
+fn unhurried() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(600)
+}
+
 /// Delete the row of the model `name` is part of, as the user does.
 #[cfg(not(target_os = "macos"))]
 fn delete_listed(root: &DataRoot, name: &str) {
@@ -925,8 +930,16 @@ fn delete_listed(root: &DataRoot, name: &str) {
     let listed = list_models_sync(root).unwrap();
     let row = listed.iter().find(|m| m.model.path.contains(name));
     let path = &row.unwrap().model.path;
-    let plan = delete_plan_sync(root, path).unwrap();
-    delete_model_sync(root, path, &ManagedModels::default(), &plan.id, false).unwrap();
+    let plan = delete_plan_sync(root, path, unhurried()).unwrap();
+    delete_model_sync(
+        root,
+        path,
+        &ManagedModels::default(),
+        &plan.id,
+        false,
+        unhurried(),
+    )
+    .unwrap();
 }
 
 /// macOS lists MLX folders only.
@@ -1147,6 +1160,6 @@ fn a_delete_plan_recovers_the_folder_first() {
     .unwrap_err();
     let model = dir.join("Q4").join("M-Q4-00001-of-00003.gguf");
     // Refused on macOS, which lists MLX folders only; recovered all the same.
-    let _ = delete_plan_sync(&root, &model.to_string_lossy());
+    let _ = delete_plan_sync(&root, &model.to_string_lossy(), unhurried());
     assert_eq!(files(&dir), fixture.before);
 }

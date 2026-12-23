@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::Arc;
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex, OwnedMutexGuard};
 
 use crate::commands::server::setup::{Setup, SetupReads};
 use crate::commands::server::sign_in::SignIn;
@@ -8,6 +8,7 @@ use crate::commands::server::ServerConfig;
 use crate::commands::server_log::LogBuffer;
 use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer, StopReason};
 use crate::paths::DataRoot;
+use crate::{IonError, IonResult};
 
 /// How a stop ends the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +274,12 @@ impl ServerSlot {
     }
 }
 
+/// How long a path-changing command (Start's preparation, a delete and its
+/// plan, Save paths) waits for earlier model or path work before it reports
+/// busy. Ordinary holders take milliseconds; a Start that is still preparing
+/// or a path migration can take far longer.
+pub(crate) const PATH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// ion's shared state: a cheap handle, so spawned tasks clone it instead of
 /// looking it up again. Fields are reached through `Deref`.
 #[derive(Clone)]
@@ -282,6 +289,9 @@ pub struct AppStateInner {
     pub(crate) server: Arc<Mutex<ServerSlot>>,
     /// Serialize path commits with server admission, without blocking Stop/state reads.
     pub(crate) path_change_lock: Arc<Mutex<()>>,
+    /// How long a path-changing command waits for the path admission lock,
+    /// and then for the storage mutex, before it reports busy.
+    pub(crate) path_wait: std::time::Duration,
     /// One stop at a time, so concurrent callers do not double-signal the child.
     pub(crate) stop_lock: Mutex<()>,
     /// The launch policy providers ion runs with.
@@ -320,6 +330,7 @@ impl AppState {
         Self(Arc::new(AppStateInner {
             server: Arc::new(Mutex::new(ServerSlot::default())),
             path_change_lock: Arc::new(Mutex::new(())),
+            path_wait: PATH_WAIT,
             stop_lock: Mutex::new(()),
             extensions,
             engine_reads: Arc::default(),
@@ -329,6 +340,39 @@ impl AppState {
             log_window_size: std::sync::Mutex::new(None),
             data_root,
         }))
+    }
+
+    /// This state with `wait` as its path wait (`PATH_WAIT`), for tests that
+    /// stall the work holding the path locks. Call it before cloning.
+    #[cfg(test)]
+    pub(crate) fn with_path_wait(mut self, wait: std::time::Duration) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("the path wait is set before the state is shared")
+            .path_wait = wait;
+        self
+    }
+
+    /// The path admission lock, waited for `path_wait` at most: then the
+    /// command gives up with `IonError::paths_busy` and has changed nothing.
+    /// A wait that gave up never takes the lock later.
+    pub(crate) async fn admit_paths(&self) -> IonResult<OwnedMutexGuard<()>> {
+        self.admit_paths_within(self.path_wait).await
+    }
+
+    /// `admit_paths` with a wait of its own.
+    pub(crate) async fn admit_paths_within(
+        &self,
+        wait: std::time::Duration,
+    ) -> IonResult<OwnedMutexGuard<()>> {
+        tokio::time::timeout(wait, self.path_change_lock.clone().lock_owned())
+            .await
+            .map_err(|_| IonError::paths_busy())
+    }
+
+    /// The deadline for the storage mutex of a path-changing command that
+    /// holds the admission lock: `path_wait` from now.
+    pub(crate) fn storage_deadline(&self) -> std::time::Instant {
+        std::time::Instant::now() + self.path_wait
     }
 }
 
