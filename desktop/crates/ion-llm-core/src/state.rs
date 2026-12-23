@@ -62,6 +62,66 @@ pub struct ServerHandle {
     pub(crate) stop_reason: Option<StopReason>,
     /// Turns true once the watcher has seen the process end.
     pub exited: watch::Receiver<bool>,
+    /// Which readiness check is under way while Starting, and whether the
+    /// last one ended without an answer.
+    pub(crate) readiness: ReadinessProbe,
+}
+
+/// Why ion no longer knows whether a Starting server is ready: its readiness
+/// checks ended without the server answering. The process keeps running and
+/// ion still owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessGap {
+    /// The checks ran for their whole time limit.
+    Deadline,
+    /// No HTTP client could be built, so no check was sent.
+    ClientUnavailable,
+    /// A server answered on the port, but ion could not confirm that it is
+    /// the process ion started.
+    NotConfirmed,
+}
+
+/// The readiness checks of a Starting server, as `ServerState` reports them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadinessCheck {
+    /// 1 for the checks every start runs; each Retry adds one.
+    pub attempt: u32,
+    /// Set once the checks of `attempt` ended without the server answering.
+    pub unknown: Option<ReadinessGap>,
+}
+
+/// A server's readiness checks: which attempt runs, and how the last one
+/// ended when it ended without an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadinessProbe {
+    pub(crate) attempt: u32,
+    pub(crate) unknown: Option<ReadinessGap>,
+}
+
+impl Default for ReadinessProbe {
+    /// The first checks, which every start runs.
+    fn default() -> Self {
+        Self {
+            attempt: 1,
+            unknown: None,
+        }
+    }
+}
+
+impl ServerHandle {
+    /// What `ServerState` reports of the readiness checks: only while
+    /// Starting, and only once a Retry ran or the checks ended without an
+    /// answer, so the first checks of a start serialize as before.
+    fn readiness_check(&self) -> Option<ReadinessCheck> {
+        let r = &self.readiness;
+        (self.phase == ServerPhase::Starting && (r.attempt > 1 || r.unknown.is_some())).then_some(
+            ReadinessCheck {
+                attempt: r.attempt,
+                unknown: r.unknown,
+            },
+        )
+    }
 }
 
 /// What a stop needs, taken from the slot when it begins.
@@ -92,6 +152,11 @@ pub struct ServerState {
     /// left out when none did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stop_reason: Option<StopReason>,
+    /// While Starting: a Retry's checks, or checks that ended without an
+    /// answer. Left out for the first checks of a start and in every other
+    /// phase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<ReadinessCheck>,
 }
 
 /// The managed-server slot. Only the exit watcher empties it, so a handle is
@@ -121,6 +186,7 @@ impl ServerSlot {
                 stop_error: h.stop_error.clone(),
                 launch: h.launch.as_deref().cloned(),
                 stop_reason: h.stop_reason.clone(),
+                readiness: h.readiness_check(),
             },
             None => ServerState {
                 id: self.last_id,
@@ -130,6 +196,7 @@ impl ServerSlot {
                 stop_error: None,
                 launch: None,
                 stop_reason: self.last_stop_reason(self.last_id),
+                readiness: None,
             },
         }
     }
@@ -187,10 +254,52 @@ impl ServerSlot {
         match self.current.as_mut() {
             Some(h) if h.id == id && h.phase == ServerPhase::Starting => {
                 h.phase = ServerPhase::Ready;
+                h.readiness.unknown = None;
                 true
             }
             _ => false,
         }
+    }
+
+    /// Whether checks `attempt` of server `id` are the ones that count: the
+    /// server is current, Starting, and no later Retry has begun.
+    pub(crate) fn is_probing(&self, id: u64, attempt: u32) -> bool {
+        matches!(&self.current, Some(h) if h.id == id
+            && h.phase == ServerPhase::Starting
+            && h.readiness.attempt == attempt
+            && h.readiness.unknown.is_none())
+    }
+
+    /// Checks `attempt` of server `id` ended without an answer, for `gap`.
+    /// The server stays Starting and keeps its process. False when they no
+    /// longer count (see `is_probing`), so a late end changes nothing.
+    pub(crate) fn mark_readiness_unknown(
+        &mut self,
+        id: u64,
+        attempt: u32,
+        gap: ReadinessGap,
+    ) -> bool {
+        if !self.is_probing(id, attempt) {
+            return false;
+        }
+        if let Some(h) = self.current.as_mut() {
+            h.readiness.unknown = Some(gap);
+        }
+        true
+    }
+
+    /// A Retry of server `id`'s readiness checks: the attempt it runs, only
+    /// while the server is current, Starting and its last checks ended
+    /// without an answer. Clearing that and counting the attempt here, under
+    /// one lock, lets only one of two Retries run.
+    pub(crate) fn begin_readiness_retry(&mut self, id: u64) -> Option<u32> {
+        let h = self.current.as_mut()?;
+        if h.id != id || h.phase != ServerPhase::Starting || h.readiness.unknown.is_none() {
+            return None;
+        }
+        h.readiness.attempt += 1;
+        h.readiness.unknown = None;
+        Some(h.readiness.attempt)
     }
 
     /// Move the current server to Stopping, for a graceful stop. None when
@@ -368,6 +477,7 @@ mod tests {
             stop_requested: false,
             stop_reason: None,
             exited,
+            readiness: Default::default(),
         });
         (slot, kill_rx, exited_tx)
     }
@@ -391,6 +501,52 @@ mod tests {
         assert!(!slot.mark_ready(1), "already ready");
         assert!(!slot.is_starting(1));
         assert_eq!(slot.start_blocker(), Some("server already running"));
+    }
+
+    #[test]
+    fn late_unknown_from_an_older_attempt_is_ignored() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert!(slot.mark_readiness_unknown(1, 1, ReadinessGap::Deadline));
+        assert!(
+            !slot.mark_readiness_unknown(1, 1, ReadinessGap::ClientUnavailable),
+            "recorded once"
+        );
+        assert_eq!(slot.begin_readiness_retry(1), Some(2));
+        assert!(!slot.mark_readiness_unknown(1, 1, ReadinessGap::Deadline));
+        assert!(!slot.is_probing(1, 1) && slot.is_probing(1, 2));
+        assert_eq!(
+            slot.snapshot().readiness,
+            Some(ReadinessCheck {
+                attempt: 2,
+                unknown: None
+            })
+        );
+        assert!(slot.mark_readiness_unknown(1, 2, ReadinessGap::NotConfirmed));
+        assert_eq!(
+            slot.snapshot().readiness,
+            Some(ReadinessCheck {
+                attempt: 2,
+                unknown: Some(ReadinessGap::NotConfirmed)
+            })
+        );
+    }
+
+    #[test]
+    fn snapshot_reports_readiness_only_while_starting() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert_eq!(slot.snapshot().readiness, None, "a start's first checks");
+        assert!(slot.mark_readiness_unknown(1, 1, ReadinessGap::Deadline));
+        assert!(slot.snapshot().readiness.is_some());
+        assert_eq!(slot.begin_readiness_retry(1), Some(2));
+        assert!(slot.mark_ready(1));
+        assert_eq!(slot.snapshot().readiness, None, "gone once ready");
+        assert_eq!(slot.begin_readiness_retry(1), None, "nothing to retry");
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert!(slot.mark_readiness_unknown(1, 1, ReadinessGap::Deadline));
+        slot.begin_stop().unwrap();
+        assert_eq!(slot.snapshot().readiness, None, "gone once stopping");
+        assert!(slot.begin_readiness_retry(1).is_none());
+        assert!(!slot.mark_ready(1));
     }
 
     #[test]

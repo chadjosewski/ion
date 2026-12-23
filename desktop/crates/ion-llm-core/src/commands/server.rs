@@ -18,7 +18,9 @@ use crate::launch_policy::watch::{start_watches, WatchSet};
 use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
 use crate::logging::{self, Component, RefusalStage};
 use crate::paths::DataRoot;
-use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode};
+use crate::state::{
+    AppState, ReadinessGap, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode,
+};
 use crate::{IonError, IonResult};
 use tracing::Level;
 
@@ -689,6 +691,7 @@ pub async fn start_server(
         stop_requested: false,
         stop_reason: None,
         exited,
+        readiness: Default::default(),
     });
     sink.emit(IonEvent::ServerStarted(slot.snapshot()));
     logging::event(Level::INFO, Component::Server, "Server started.", Some(id));
@@ -713,7 +716,7 @@ pub async fn start_server(
     if let Some(watches) = watches {
         spawn_watch_stop(sink.clone(), state.clone(), id, watches);
     }
-    spawn_readiness_probe(sink.clone(), state.clone(), id, config.clone());
+    spawn_readiness_probe(sink.clone(), state.clone(), id, config.clone(), 1);
     // The server has started, so a record that cannot be written costs only Home's memory of it.
     let root = state.data_root.clone();
     let record = move || crate::commands::presets::record_last_used(&root, &config, preset_id);
@@ -1236,6 +1239,58 @@ pub async fn stop_server(
     stop_with(&*sink, &state, StopRequest::User { server_id }).await
 }
 
+/// Check again whether server `server_id` is ready, after its readiness
+/// checks ended without an answer. The same process is checked: nothing is
+/// started, and the port, the launch and the generation stay as they are.
+/// Refused with `conflict` unless that server is current, Starting and its
+/// last checks ended without an answer, so two Retries run one check.
+pub async fn recheck_server_readiness(
+    state: AppState,
+    sink: Arc<dyn EventSink>,
+    server_id: u64,
+) -> IonResult<()> {
+    recheck_with(state, sink, server_id, ProbePlan::production)
+        .await
+        .map(drop)
+}
+
+/// `recheck_server_readiness` with the checks `plan` gives, built once the
+/// Retry is admitted; the handle ends with those checks.
+async fn recheck_with(
+    state: AppState,
+    sink: Arc<dyn EventSink>,
+    server_id: u64,
+    plan: impl FnOnce() -> ProbePlan,
+) -> IonResult<tokio::task::JoinHandle<()>> {
+    let mut slot = state.server.lock().await;
+    let Some(attempt) = slot.begin_readiness_retry(server_id) else {
+        return Err(IonError::conflict(
+            "This server's readiness is not waiting for a Retry: it is being checked, it is no longer starting, or another server runs."
+                .into(),
+        ));
+    };
+    let Some(config) = slot.current.as_ref().map(|h| h.config.clone()) else {
+        return Err(IonError::internal("The server slot is empty.".into()));
+    };
+    emit_readiness(&*sink, &slot);
+    logging::event(
+        Level::INFO,
+        Component::Server,
+        "Server readiness checked again.",
+        Some(server_id),
+    );
+    server_log::push(
+        &state.log,
+        &*sink,
+        server_log::ion_event(server_id, "checking readiness again"),
+    );
+    drop(slot);
+    let plan = plan();
+    Ok(tokio::spawn(run_readiness_probe(
+        sink, state, server_id, config, attempt, plan,
+    )))
+}
+
 /// Which server a stop is for, and why.
 pub(crate) enum StopRequest {
     /// Preset replacement pins the generation it checked. Ordinary Stop and exit target the current server.
@@ -1453,17 +1508,59 @@ pub(crate) enum ReadyEnd {
     ClientUnavailable,
 }
 
-/// A late probe must not report a failure against a stopped/replaced server.
-fn readiness_failure_event(end: &ReadyEnd, id: u64, slot: &ServerSlot) -> Option<LogEvent> {
-    if !slot.is_starting(id) {
-        return None;
+/// Why checks that ended this way leave readiness unknown; None for an end
+/// that settles it (ready, failed) or that no longer concerns the server.
+fn readiness_gap(end: &ReadyEnd) -> Option<ReadinessGap> {
+    match end {
+        ReadyEnd::GaveUp => Some(ReadinessGap::Deadline),
+        ReadyEnd::ClientUnavailable => Some(ReadinessGap::ClientUnavailable),
+        ReadyEnd::Ready | ReadyEnd::Failed | ReadyEnd::Superseded => None,
     }
-    let message = match end {
-        ReadyEnd::GaveUp => "Readiness checks gave up before the server became ready. Check the server log and Doctor for engine or model errors, then stop and start the server to retry.",
-        ReadyEnd::ClientUnavailable => "Readiness checks could not initialize the HTTP client. Stop the server, restart ion and try again; if this repeats, check Doctor and the server log.",
-        _ => return None,
+}
+
+/// ion's log line for readiness left unknown by `gap`. Display text only.
+fn readiness_unknown_line(id: u64, gap: ReadinessGap) -> LogEvent {
+    let message = match gap {
+        ReadinessGap::Deadline => format!(
+            "Readiness checks stopped after {} minutes before the server answered. The engine is still running. Check the server log and Doctor for engine or model errors, then choose Retry to check again, or Stop.",
+            READY_TIMEOUT.as_secs() / 60
+        ),
+        ReadinessGap::ClientUnavailable => "Readiness checks could not initialize the HTTP client, so no check was sent. The engine is still running. Choose Retry to check again, or Stop and restart ion if this repeats.".into(),
+        ReadinessGap::NotConfirmed => "A server answered on this port, but ion could not confirm that it is the engine process ion started, so it is not marked ready. Check what holds the port, then choose Retry or Stop.".into(),
     };
-    Some(server_log::ion_event(id, message))
+    server_log::ion_event(id, &message)
+}
+
+/// `server://readiness` with the slot's current state: readiness checks
+/// that ended without an answer, or a Retry that began them again.
+fn emit_readiness(sink: &dyn EventSink, slot: &ServerSlot) {
+    sink.emit(IonEvent::ServerReadiness(slot.snapshot()));
+}
+
+/// Checks `attempt` of server `id` ended without an answer, for `gap`: the
+/// server stays Starting with its process, its state says so, and the log
+/// says what to do. Nothing happens when those checks no longer count.
+async fn readiness_unknown(
+    sink: &dyn EventSink,
+    state: &AppState,
+    id: u64,
+    attempt: u32,
+    gap: ReadinessGap,
+) {
+    let mut slot = state.server.lock().await;
+    if !slot.mark_readiness_unknown(id, attempt, gap) {
+        return;
+    }
+    logging::event(
+        Level::WARN,
+        Component::Server,
+        "Server readiness could not be confirmed.",
+        Some(id),
+    );
+    // Under the slot lock, as the ready branch emits, so events follow the
+    // order of the state they carry.
+    emit_readiness(sink, &slot);
+    server_log::push(&state.log, sink, readiness_unknown_line(id, gap));
 }
 
 /// The one-token request that proves a model serves.
@@ -1473,6 +1570,8 @@ fn completion_body(model: &str) -> serde_json::Value {
 
 /// Probe `base` one request at a time until the engine is ready, a MLX-style
 /// `/health` answers 503, `still_starting` turns false, or `deadline` passes.
+/// The probe itself runs `wait_until_ready_with_client` with its plan's client.
+#[cfg(test)]
 async fn wait_until_ready<S, F>(
     readiness: Readiness,
     base: &str,
@@ -1485,12 +1584,8 @@ where
     S: FnMut() -> F,
     F: std::future::Future<Output = bool>,
 {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build();
     wait_until_ready_with_client(
-        client,
+        readiness_client(),
         readiness,
         base,
         model,
@@ -1577,64 +1672,158 @@ where
     }
 }
 
-/// Readiness probe: wait until the engine is ready, the server is no longer
-/// starting (stopping or gone), or we give up. An engine whose `/health`
-/// answers 503 is stopped with an ion reason.
-fn spawn_readiness_probe(sink: Arc<dyn EventSink>, state: AppState, id: u64, config: ServerConfig) {
-    tokio::spawn(async move {
-        let slot = state.server.clone();
-        let end = wait_until_ready(
-            ActiveEngine::readiness(),
-            &server_url(&config.host, config.port),
-            &config.model_path,
-            &COMPLETION_BACKOFF,
-            tokio::time::Instant::now() + READY_TIMEOUT,
-            || {
-                let slot = slot.clone();
-                async move { slot.lock().await.is_starting(id) }
-            },
-        )
-        .await;
-        match end {
-            ReadyEnd::Ready => {
-                // The port was free at spawn, so this is our child's answer,
-                // provided the watcher has not reaped it in the meantime.
-                let mut slot = slot.lock().await;
-                if slot.mark_ready(id) {
-                    sink.emit(IonEvent::ServerReady(slot.snapshot()));
-                    logging::event(Level::INFO, Component::Server, "Server ready.", Some(id));
-                    server_log::push(
-                        &state.log,
-                        &*sink,
-                        server_log::ion_event(id, "server ready"),
-                    );
-                }
-            }
-            ReadyEnd::Failed => {
-                logging::event(
-                    Level::WARN,
-                    Component::Server,
-                    "Server readiness failed.",
-                    Some(id),
-                );
-                let reason = crate::launch_policy::decision::engine_cannot_serve();
-                let _ = stop_with(&*sink, &state, StopRequest::Policy { id, reason }).await;
-            }
-            ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
-                let slot = slot.lock().await;
-                if let Some(event) = readiness_failure_event(&end, id, &slot) {
-                    logging::event(
-                        Level::WARN,
-                        Component::Server,
-                        "Server readiness could not be confirmed.",
-                        Some(id),
-                    );
-                    server_log::push(&state.log, &*sink, event);
-                }
-            }
-            ReadyEnd::Superseded => {}
+/// The HTTP client readiness checks use: no proxy, no redirects.
+fn readiness_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+/// How one round of readiness checks runs: what proves readiness, until
+/// when, the pauses between completion rounds, and the HTTP client.
+pub(crate) struct ProbePlan {
+    readiness: Readiness,
+    deadline: tokio::time::Instant,
+    backoff: Vec<Duration>,
+    client: Result<reqwest::Client, reqwest::Error>,
+}
+
+impl ProbePlan {
+    /// The active engine's checks, for `READY_TIMEOUT` from now.
+    fn production() -> Self {
+        Self {
+            readiness: ActiveEngine::readiness(),
+            deadline: tokio::time::Instant::now() + READY_TIMEOUT,
+            backoff: COMPLETION_BACKOFF.to_vec(),
+            client: readiness_client(),
         }
-    });
+    }
+}
+
+/// Readiness probe for checks `attempt` of server `id`: 1 at its start, then
+/// one more for each Retry.
+fn spawn_readiness_probe(
+    sink: Arc<dyn EventSink>,
+    state: AppState,
+    id: u64,
+    config: ServerConfig,
+    attempt: u32,
+) {
+    tokio::spawn(run_readiness_probe(
+        sink,
+        state,
+        id,
+        config,
+        attempt,
+        ProbePlan::production(),
+    ));
+}
+
+/// Wait until the engine is ready, the checks no longer count (the server
+/// stopped, was replaced, or a later Retry began), the engine's `/health`
+/// answers 503, or the checks end without an answer. An engine that answers
+/// 503 is stopped with an ion reason. Checks that end without an answer leave
+/// the server Starting, with its process, and its readiness unknown.
+async fn run_readiness_probe(
+    sink: Arc<dyn EventSink>,
+    state: AppState,
+    id: u64,
+    config: ServerConfig,
+    attempt: u32,
+    plan: ProbePlan,
+) {
+    let slot = state.server.clone();
+    let end = wait_until_ready_with_client(
+        plan.client,
+        plan.readiness,
+        &server_url(&config.host, config.port),
+        &config.model_path,
+        &plan.backoff,
+        plan.deadline,
+        || {
+            let slot = slot.clone();
+            async move { slot.lock().await.is_probing(id, attempt) }
+        },
+    )
+    .await;
+    match end {
+        ReadyEnd::Ready => {
+            // At the start the port was free at spawn, so this is our child's
+            // answer, provided the watcher has not reaped it in the meantime.
+            // A Retry comes after the start's checks ended, when another
+            // process may have taken the port.
+            if attempt > 1 && !answered_by_own_process(&state, id, attempt, &config).await {
+                readiness_unknown(&*sink, &state, id, attempt, ReadinessGap::NotConfirmed).await;
+                return;
+            }
+            let mut slot = slot.lock().await;
+            if slot.is_probing(id, attempt) && slot.mark_ready(id) {
+                sink.emit(IonEvent::ServerReady(slot.snapshot()));
+                logging::event(Level::INFO, Component::Server, "Server ready.", Some(id));
+                server_log::push(
+                    &state.log,
+                    &*sink,
+                    server_log::ion_event(id, "server ready"),
+                );
+            }
+        }
+        ReadyEnd::Failed => {
+            logging::event(
+                Level::WARN,
+                Component::Server,
+                "Server readiness failed.",
+                Some(id),
+            );
+            let reason = crate::launch_policy::decision::engine_cannot_serve();
+            let _ = stop_with(&*sink, &state, StopRequest::Policy { id, reason }).await;
+        }
+        ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
+            if let Some(gap) = readiness_gap(&end) {
+                readiness_unknown(&*sink, &state, id, attempt, gap).await;
+            }
+        }
+        ReadyEnd::Superseded => {}
+    }
+}
+
+/// Whether the server that answered checks `attempt` of server `id` is the
+/// process ion started. On Windows the process must be the same live process
+/// (its id and creation time) and the server side of a loopback connection to
+/// the port, and must answer `/health` there. Other platforms have no such
+/// check here and trust the answer, as a start's checks do.
+#[cfg(windows)]
+async fn answered_by_own_process(
+    state: &AppState,
+    id: u64,
+    attempt: u32,
+    config: &ServerConfig,
+) -> bool {
+    let child = {
+        let slot = state.server.lock().await;
+        match slot.current.as_ref() {
+            Some(h) if slot.is_probing(id, attempt) => match h.pid {
+                Some(pid) => crate::launch_policy::EngineProcess {
+                    pid,
+                    windows_creation_time: h.windows_creation_time,
+                },
+                None => return false,
+            },
+            _ => return false,
+        }
+    };
+    // The slot lock is not held across the check, so Stop is never held up.
+    owned_windows_health(&config.host, config.port, child).await == Some(true)
+}
+
+#[cfg(not(windows))]
+async fn answered_by_own_process(
+    _state: &AppState,
+    _id: u64,
+    _attempt: u32,
+    _config: &ServerConfig,
+) -> bool {
+    true
 }
 
 fn emit_server_log(log: &LogBuffer, sink: &dyn EventSink, id: u64, stream: &str, message: String) {
@@ -2340,53 +2529,121 @@ mod tests {
         assert!(matches!(end, ReadyEnd::GaveUp));
     }
 
+    /// ion's state holding `running_slot`'s server 7, Starting on `port`.
+    async fn starting_state(
+        tag: &str,
+        port: u16,
+    ) -> (
+        impl Sized,
+        AppState,
+        mpsc::UnboundedReceiver<StopMode>,
+        watch::Sender<bool>,
+    ) {
+        let (dir, root) = crate::paths::root_tests::temp_root(tag);
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root);
+        let (slot, kill_rx, exited) = running_slot();
+        let mut slot = slot.into_inner();
+        let handle = slot.current.as_mut().unwrap();
+        handle.phase = ServerPhase::Starting;
+        handle.config.port = port;
+        *state.server.lock().await = slot;
+        (dir, state, kill_rx, exited)
+    }
+
+    /// Server 7's configuration.
+    async fn config_of(state: &AppState) -> ServerConfig {
+        state
+            .server
+            .lock()
+            .await
+            .current
+            .as_ref()
+            .unwrap()
+            .config
+            .clone()
+    }
+
+    /// Readiness checks of `readiness` with `client`, for `ms` milliseconds.
+    fn plan_for(
+        readiness: Readiness,
+        ms: u64,
+        client: Result<reqwest::Client, reqwest::Error>,
+    ) -> ProbePlan {
+        ProbePlan {
+            readiness,
+            deadline: tokio::time::Instant::now() + Duration::from_millis(ms),
+            backoff: Vec::new(),
+            client,
+        }
+    }
+
+    /// The events `sink` was sent, log lines left out: name and payload.
+    fn lifecycle_events(
+        sink: &crate::events::RecordingSink,
+    ) -> Vec<(&'static str, serde_json::Value)> {
+        sink.take()
+            .into_iter()
+            .filter(|e| !matches!(e, IonEvent::ServerLog(_)))
+            .map(|e| (e.name(), serde_json::to_value(&e).unwrap()))
+            .collect()
+    }
+
+    fn no_stop_requested(kill_rx: &mut mpsc::UnboundedReceiver<StopMode>) -> bool {
+        matches!(kill_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty))
+    }
+
     #[tokio::test]
-    async fn readiness_timeout_logs_an_action_for_the_current_generation() {
+    async fn readiness_deadline_marks_unknown_and_keeps_the_process() {
         let _no_forks = FORKS.write().await;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
             .port();
-        let end = tokio::time::timeout(
+        let (_dir, state, mut kill_rx, _exited) =
+            starting_state("readiness_deadline_marks_unknown", port).await;
+        let sink = Arc::new(crate::events::RecordingSink::default());
+        let config = config_of(&state).await;
+        let client = readiness_client();
+        tokio::time::timeout(
             Duration::from_secs(3),
-            wait_until_ready(
-                Readiness::Get("/health"),
-                &format!("http://127.0.0.1:{port}"),
-                "m",
-                &[],
-                tokio::time::Instant::now() + Duration::from_secs(1),
-                || async { true },
+            run_readiness_probe(
+                sink.clone(),
+                state.clone(),
+                7,
+                config,
+                1,
+                plan_for(Readiness::Get("/health"), 200, client),
             ),
         )
         .await
         .expect("closed-port readiness exceeded its bound");
-        assert!(matches!(end, ReadyEnd::GaveUp));
-        let (slot, mut kill_rx, _exited) = running_slot();
-        let mut slot = slot.lock().await;
-        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
-        let before = serde_json::to_value(slot.snapshot()).unwrap();
-        let log = server_log::LogBuffer::default();
-        log.push(
-            readiness_failure_event(&end, 7, &slot).expect("readiness timeout must be logged"),
+        let snapshot = state.server.lock().await.snapshot();
+        assert_eq!(snapshot.phase, ServerPhase::Starting, "ion still owns it");
+        assert_eq!((snapshot.id, snapshot.pid), (7, Some(4242)));
+        assert_eq!(
+            snapshot.readiness,
+            Some(crate::state::ReadinessCheck {
+                attempt: 1,
+                unknown: Some(ReadinessGap::Deadline)
+            })
         );
-        let lines = log.snapshot();
+        assert_eq!(
+            lifecycle_events(&sink),
+            vec![(
+                "server://readiness",
+                serde_json::to_value(&snapshot).unwrap()
+            )]
+        );
+        let lines = state.log.snapshot();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].id, Some(7));
-        assert!(lines[0].message.starts_with("[ion] ") && lines[0].message.contains("gave up"));
-        assert!(
-            lines[0].message.contains("Check the server log")
-                && lines[0].message.contains("stop and start")
-        );
-        assert_eq!(serde_json::to_value(slot.snapshot()).unwrap(), before);
-        assert!(matches!(
-            kill_rx.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        ));
+        assert!(lines[0].message.starts_with("[ion] ") && lines[0].message.contains("Retry"));
+        assert!(no_stop_requested(&mut kill_rx), "no stop request");
     }
 
     #[tokio::test]
-    async fn readiness_client_failure_reports_initialization_instead_of_timeout() {
+    async fn readiness_client_failure_marks_unknown_without_a_request() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let client = reqwest::Client::builder().user_agent("\n").build();
@@ -2394,16 +2651,19 @@ mod tests {
             client.is_err(),
             "exercise the real HTTP client builder failure"
         );
-        let end = tokio::time::timeout(
+        let (_dir, state, mut kill_rx, _exited) =
+            starting_state("readiness_client_failure_marks_unknown", port).await;
+        let sink = Arc::new(crate::events::RecordingSink::default());
+        let config = config_of(&state).await;
+        tokio::time::timeout(
             Duration::from_secs(1),
-            wait_until_ready_with_client(
-                client,
-                Readiness::Get("/health"),
-                &format!("http://127.0.0.1:{port}"),
-                "m",
-                &[],
-                tokio::time::Instant::now() + Duration::from_secs(30),
-                || async { true },
+            run_readiness_probe(
+                sink.clone(),
+                state.clone(),
+                7,
+                config,
+                1,
+                plan_for(Readiness::Get("/health"), 30_000, client),
             ),
         )
         .await
@@ -2414,29 +2674,225 @@ mod tests {
                 .is_err(),
             "no request is made after client construction fails"
         );
-        let (slot, _kill_rx, _exited) = running_slot();
-        let mut slot = slot.lock().await;
-        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
-        let event = readiness_failure_event(&end, 7, &slot).expect("client failure must be logged");
-        assert_eq!(event.id, Some(7));
-        assert!(event.message.starts_with("[ion] ") && event.message.contains("HTTP client"));
-        assert!(event.message.contains("restart ion"));
-        assert!(!event.message.contains("gave up"));
+        let snapshot = state.server.lock().await.snapshot();
+        assert_eq!(snapshot.phase, ServerPhase::Starting);
+        assert_eq!(
+            snapshot.readiness,
+            Some(crate::state::ReadinessCheck {
+                attempt: 1,
+                unknown: Some(ReadinessGap::ClientUnavailable)
+            })
+        );
+        let events = lifecycle_events(&sink);
+        assert_eq!(
+            events.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["server://readiness"]
+        );
+        let lines = state.log.snapshot();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].message.starts_with("[ion] ") && lines[0].message.contains("HTTP client"));
+        assert!(no_stop_requested(&mut kill_rx));
     }
 
     #[tokio::test]
-    async fn readiness_failure_never_labels_a_replaced_or_stopping_generation() {
-        let (slot, _kill_rx, _exited) = running_slot();
-        let mut slot = slot.lock().await;
-        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
-        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 6, &slot).is_none());
-        for end in [ReadyEnd::Ready, ReadyEnd::Failed, ReadyEnd::Superseded] {
-            assert!(readiness_failure_event(&end, 7, &slot).is_none());
+    async fn readiness_retry_reprobes_the_same_process_and_becomes_ready() {
+        let (port, _peak, seen) = scripted(200, Vec::new()).await;
+        let (_dir, state, mut kill_rx, _exited) =
+            starting_state("readiness_retry_reprobes_the_same_process", port).await;
+        let (pid, generation) = {
+            let mut slot = state.server.lock().await;
+            // The test process holds the port, so it stands for ion's engine.
+            let handle = slot.current.as_mut().unwrap();
+            handle.pid = Some(std::process::id());
+            #[cfg(windows)]
+            {
+                handle.windows_creation_time =
+                    windows_probe::ProcessPin::open(std::process::id()).and_then(|p| p.birth());
+            }
+            assert!(slot.mark_readiness_unknown(7, 1, ReadinessGap::Deadline));
+            (
+                Some(std::process::id()),
+                (slot.last_id, slot.next_generation),
+            )
+        };
+        let sink = Arc::new(crate::events::RecordingSink::default());
+        let probe = recheck_with(state.clone(), sink.clone(), 7, || {
+            plan_for(Readiness::Get("/health"), 5_000, readiness_client())
+        })
+        .await
+        .expect("a Retry of unknown readiness is admitted");
+        tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .expect("the Retry's checks exceeded their bound")
+            .unwrap();
+        let events = lifecycle_events(&sink);
+        assert_eq!(
+            events.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["server://readiness", "server://ready"],
+            "no server://started: nothing new was spawned"
+        );
+        assert_eq!(events[0].1["phase"], "starting");
+        assert_eq!(
+            events[0].1["readiness"],
+            serde_json::json!({"attempt": 2, "unknown": null})
+        );
+        assert_eq!(events[1].1["phase"], "ready");
+        assert_eq!(events[1].1["id"], 7);
+        assert_eq!(events[1].1["pid"], serde_json::json!(pid));
+        assert!(events[1].1.get("readiness").is_none());
+        let slot = state.server.lock().await;
+        assert_eq!(
+            (slot.last_id, slot.next_generation),
+            generation,
+            "no new generation"
+        );
+        assert_eq!(slot.snapshot().phase, ServerPhase::Ready);
+        drop(slot);
+        assert!(no_stop_requested(&mut kill_rx));
+        let seen = seen.lock().await;
+        assert!(!seen.is_empty() && seen.iter().all(|l| l.starts_with("GET /health")));
+        let lines: Vec<String> = state
+            .log
+            .snapshot()
+            .into_iter()
+            .map(|l| l.message)
+            .collect();
+        assert!(lines.iter().any(|l| l.contains("checking readiness again")));
+        assert!(lines.iter().any(|l| l.contains("server ready")));
+    }
+
+    #[tokio::test]
+    async fn readiness_retry_is_refused_unless_unknown() {
+        let (_dir, state, mut kill_rx, _exited) =
+            starting_state("readiness_retry_is_refused_unless_unknown", 8080).await;
+        let sink = Arc::new(crate::events::RecordingSink::default());
+        let no_probe = || -> ProbePlan { panic!("a refused Retry runs no checks") };
+        let refused = |result: IonResult<tokio::task::JoinHandle<()>>| {
+            let error = result.expect_err("the Retry is refused");
+            serde_json::to_value(error).unwrap()["error"]["code"] == "conflict"
+        };
+        // The start's checks still run.
+        assert!(refused(
+            recheck_with(state.clone(), sink.clone(), 7, no_probe).await
+        ));
+        state
+            .server
+            .lock()
+            .await
+            .mark_readiness_unknown(7, 1, ReadinessGap::Deadline);
+        // Not the current server.
+        assert!(refused(
+            recheck_with(state.clone(), sink.clone(), 6, no_probe).await
+        ));
+        {
+            // Two Retries: only the first runs checks, so the second finds them running.
+            let mut slot = state.server.lock().await;
+            assert_eq!(slot.begin_readiness_retry(7), Some(2));
+            assert_eq!(slot.begin_readiness_retry(7), None);
         }
-        slot.begin_stop().unwrap();
-        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 7, &slot).is_none());
-        slot.finish(7);
-        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 7, &slot).is_none());
+        assert!(refused(
+            recheck_with(state.clone(), sink.clone(), 7, no_probe).await
+        ));
+        state
+            .server
+            .lock()
+            .await
+            .mark_readiness_unknown(7, 2, ReadinessGap::Deadline);
+        state.server.lock().await.begin_stop().unwrap();
+        assert!(refused(
+            recheck_with(state.clone(), sink.clone(), 7, no_probe).await
+        ));
+        state.server.lock().await.finish(7);
+        assert!(refused(
+            recheck_with(state.clone(), sink.clone(), 7, no_probe).await
+        ));
+        assert!(lifecycle_events(&sink).is_empty(), "no event for a refusal");
+        assert!(state.log.snapshot().is_empty());
+        assert_eq!(kill_rx.try_recv().ok(), None, "the stop sent nothing");
+    }
+
+    /// A server that answers on the port after a Retry, while the process ion
+    /// started is another one, is not ion's server.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn readiness_retry_refuses_a_responder_ion_did_not_start() {
+        let (port, _peak, _seen) = scripted(200, Vec::new()).await;
+        let (_dir, state, mut kill_rx, _exited) =
+            starting_state("readiness_retry_refuses_a_responder", port).await;
+        let mut sleeper = {
+            let _forks = FORKS.read().await;
+            let mut cmd = std::process::Command::new(
+                crate::process::system32("WindowsPowerShell/v1.0/powershell.exe").unwrap(),
+            );
+            crate::process::hide_console(&mut cmd);
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 15",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+        };
+        {
+            let mut slot = state.server.lock().await;
+            let handle = slot.current.as_mut().unwrap();
+            handle.pid = Some(sleeper.id());
+            handle.windows_creation_time =
+                windows_probe::ProcessPin::open(sleeper.id()).and_then(|p| p.birth());
+            assert!(handle.windows_creation_time.is_some());
+            assert!(slot.mark_readiness_unknown(7, 1, ReadinessGap::Deadline));
+        }
+        let sink = Arc::new(crate::events::RecordingSink::default());
+        let probe = recheck_with(state.clone(), sink.clone(), 7, || {
+            plan_for(Readiness::Get("/health"), 5_000, readiness_client())
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        let events = lifecycle_events(&sink);
+        assert_eq!(
+            events.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["server://readiness", "server://readiness"],
+            "no server://ready"
+        );
+        let snapshot = state.server.lock().await.snapshot();
+        assert_eq!(snapshot.phase, ServerPhase::Starting);
+        assert_eq!(
+            snapshot.readiness,
+            Some(crate::state::ReadinessCheck {
+                attempt: 2,
+                unknown: Some(ReadinessGap::NotConfirmed)
+            })
+        );
+        assert_eq!(events[1].1, serde_json::to_value(&snapshot).unwrap());
+        assert!(no_stop_requested(&mut kill_rx));
+    }
+
+    #[tokio::test]
+    async fn readiness_unknown_never_labels_a_replaced_or_stopping_generation() {
+        for end in [ReadyEnd::Ready, ReadyEnd::Failed, ReadyEnd::Superseded] {
+            assert!(readiness_gap(&end).is_none());
+        }
+        let (_dir, state, _kill_rx, _exited) =
+            starting_state("readiness_unknown_never_labels", 8080).await;
+        let sink = crate::events::RecordingSink::default();
+        readiness_unknown(&sink, &state, 6, 1, ReadinessGap::Deadline).await;
+        readiness_unknown(&sink, &state, 7, 2, ReadinessGap::Deadline).await;
+        state.server.lock().await.begin_stop().unwrap();
+        readiness_unknown(&sink, &state, 7, 1, ReadinessGap::Deadline).await;
+        state.server.lock().await.finish(7);
+        readiness_unknown(&sink, &state, 7, 1, ReadinessGap::Deadline).await;
+        assert!(sink.take().is_empty());
+        assert!(state.log.snapshot().is_empty());
     }
 
     #[test]
@@ -2717,6 +3173,7 @@ mod tests {
             stop_error: None,
             launch: None,
             stop_reason: None,
+            readiness: None,
             config: Some(ServerConfig {
                 preset_id: None,
                 model_path: "/models/selected".into(),
@@ -2786,6 +3243,7 @@ mod tests {
             stop_error: None,
             launch: None,
             stop_reason: None,
+            readiness: None,
             config: Some(ServerConfig {
                 preset_id: None,
                 model_path: "fixture-model.gguf".into(),
@@ -3221,6 +3679,7 @@ mod tests {
                 stop_requested: false,
                 stop_reason: None,
                 exited,
+                readiness: Default::default(),
             }),
             last_stop: None,
         };

@@ -3003,6 +3003,7 @@ mod tests {
                 stop_requested: false,
                 stop_reason: None,
                 exited,
+                readiness: Default::default(),
             }),
             ..ServerSlot::default()
         };

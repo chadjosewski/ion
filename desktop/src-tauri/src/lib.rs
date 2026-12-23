@@ -118,6 +118,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::server::get_server_state,
             ipc::server::start_server,
             ipc::server::stop_server,
+            ipc::server::recheck_server_readiness,
             ipc::server::check_launch,
             ipc::engine::get_advanced_capabilities,
             ipc::engine::get_advanced_details,

@@ -204,6 +204,7 @@ impl Server {
             stop_requested: false,
             stop_reason: None,
             exited: exited.clone(),
+            readiness: Default::default(),
         });
         drop(slot);
         spawn_exit_watcher(

@@ -23,7 +23,9 @@ use crate::launch_policy::{
     Action, ConfigFile, Decision, EnvAction, Finding, LaunchRecord, Provenance, RecordedArgs,
     RecordedEnv, RecordedPreset, StopReason, WorkingTable, LIMIT_UNMEASURED,
 };
-use crate::state::{AppState, ServerHandle, ServerPhase, ServerState};
+use crate::state::{
+    AppState, ReadinessCheck, ReadinessGap, ServerHandle, ServerPhase, ServerState,
+};
 use crate::{Extensions, IonError};
 
 /// A golden file's text. Every golden is read through this one path prefix.
@@ -158,6 +160,7 @@ fn server_state(phase: ServerPhase) -> ServerState {
         stop_error: None,
         launch: Some(launch_plain()),
         stop_reason: None,
+        readiness: None,
     }
 }
 
@@ -251,6 +254,26 @@ fn server_ready_with_a_preset_and_extension_values() {
     );
 }
 
+/// A starting server whose readiness checks ended at their deadline.
+fn server_readiness_unknown() -> ServerState {
+    ServerState {
+        readiness: Some(ReadinessCheck {
+            attempt: 1,
+            unknown: Some(ReadinessGap::Deadline),
+        }),
+        ..server_state(ServerPhase::Starting)
+    }
+}
+
+#[test]
+fn server_readiness_unknown_after_the_deadline() {
+    check(
+        &server_readiness_unknown(),
+        golden!("server-readiness.json"),
+        golden!("server-readiness.min.json"),
+    );
+}
+
 #[test]
 fn server_stopping_with_a_launch_and_a_stop_reason() {
     let state = ServerState {
@@ -275,6 +298,7 @@ fn server_state_stopped_without_a_launch_or_a_stop_reason() {
         stop_error: None,
         launch: None,
         stop_reason: None,
+        readiness: None,
     };
     check(
         &state,
@@ -520,6 +544,10 @@ fn every_event_has_its_inventory_name_and_its_payload_bytes() {
             golden!("server-ready.min.json"),
         ),
         (
+            IonEvent::ServerReadiness(server_readiness_unknown()),
+            golden!("server-readiness.min.json"),
+        ),
+        (
             IonEvent::ServerStopping(ServerState {
                 stop_error: Some("Example stop error.".into()),
                 stop_reason: Some(stop_reason()),
@@ -714,6 +742,7 @@ async fn a_stale_stop_while_another_server_runs_is_its_golden() {
             stop_requested: false,
             stop_reason: None,
             exited,
+            readiness: Default::default(),
         });
     }
     let before = state_bytes(&state).await;
