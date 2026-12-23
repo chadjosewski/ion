@@ -262,6 +262,13 @@ restart rule and is shown with recovery on; the launcher then serves once and
 leaves restarts to the scheduler. On Windows, whether Task Scheduler honours
 that rule after a non-zero exit is unverified. Changing the setting rewrites
 the definition and is refused while the service is running, so stop it first.
+The launcher reads the recovery setting for at most 10 seconds, without waiting
+on its own storage lock, so a read that never returns cannot hold up its later
+reads; Settings files are replaced whole, so a read sees the old or the new
+file. A read that does not answer in time means one serve, and a stop (systemd
+stop, launchd unload, **Stop task**) during the read ends the launcher at once.
+A binding check that cannot finish in time, or cannot read Settings, exits 1,
+not 4.
 When recovery has used up its restarts the launcher logs that it stopped; the
 Windows and macOS badge then reads **failed (exit N)**, from Task Scheduler's
 last run result or launchd's last exit code, and Linux shows the unit as

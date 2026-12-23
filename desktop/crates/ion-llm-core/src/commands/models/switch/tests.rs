@@ -903,6 +903,30 @@ fn an_older_cleanup_record_does_not_stop_a_recovery() {
     assert_eq!(files(&dir), committed.after());
 }
 
+/// A start's recovery of its model's folder begins only before the start's
+/// deadline: past it the start is refused and the folder stays as it was,
+/// for the next start or delete to recover.
+#[test]
+fn a_start_recovers_its_model_only_before_its_deadline() {
+    let (temp, root) = temp_root("switch-deadline");
+    let dir = temp.path().join("models/owner__model");
+    let fixture = split_set();
+    let (_, commit) = writes(&fixture, &dir);
+    fixture.write(&dir);
+    run(
+        &mut Faulty::new(Fail::CrashAt(commit)),
+        &dir,
+        &fixture.journal,
+    )
+    .unwrap_err();
+    let cut_off = files(&dir);
+    let model = dir.join("Q4").join("M-Q4-00001-of-00003.gguf");
+    settle_model_by(&root, &model, Instant::now()).unwrap_err();
+    assert_eq!(files(&dir), cut_off, "no recovery began after the deadline");
+    settle_model_by(&root, &model, Instant::now() + Duration::from_secs(600)).unwrap();
+    assert_eq!(files(&dir), fixture.before);
+}
+
 #[test]
 fn a_broken_record_stops_only_the_model_it_names() {
     let (temp, root) = temp_root("switch-other");
@@ -918,6 +942,11 @@ fn a_broken_record_stops_only_the_model_it_names() {
     settle_model(&root, &dir.join("M-Q8.gguf")).unwrap();
 }
 
+/// A storage deadline no test reaches.
+fn unhurried() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(600)
+}
+
 /// Delete the row of the model `name` is part of, as the user does.
 #[cfg(not(target_os = "macos"))]
 fn delete_listed(root: &DataRoot, name: &str) {
@@ -925,8 +954,16 @@ fn delete_listed(root: &DataRoot, name: &str) {
     let listed = list_models_sync(root).unwrap();
     let row = listed.iter().find(|m| m.model.path.contains(name));
     let path = &row.unwrap().model.path;
-    let plan = delete_plan_sync(root, path).unwrap();
-    delete_model_sync(root, path, &ManagedModels::default(), &plan.id, false).unwrap();
+    let plan = delete_plan_sync(root, path, unhurried()).unwrap();
+    delete_model_sync(
+        root,
+        path,
+        &ManagedModels::default(),
+        &plan.id,
+        false,
+        unhurried(),
+    )
+    .unwrap();
 }
 
 /// macOS lists MLX folders only.
@@ -1147,6 +1184,6 @@ fn a_delete_plan_recovers_the_folder_first() {
     .unwrap_err();
     let model = dir.join("Q4").join("M-Q4-00001-of-00003.gguf");
     // Refused on macOS, which lists MLX folders only; recovered all the same.
-    let _ = delete_plan_sync(&root, &model.to_string_lossy());
+    let _ = delete_plan_sync(&root, &model.to_string_lossy(), unhurried());
     assert_eq!(files(&dir), fixture.before);
 }

@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::commands::server_log::{self, LogBuffer};
 use crate::commands::settings::{autostart_serving, AutostartServer};
-use crate::engine::launch::{ResolveMode, ResolveOptions};
+use crate::engine::launch::{ResolveMode, ResolveOptions, Resolved, PREPARE_TIMED_OUT};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
 use crate::events::{EventSink, IonEvent};
 use crate::launch_policy::pipeline::{self, Request, Verdict};
@@ -70,9 +70,6 @@ pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a Start whose server has started waits for its `last_used`
 /// record, so a presets file on a path that hangs cannot hold the Start.
 const LAST_USED_DEADLINE: Duration = Duration::from_secs(2);
-
-const PREPARE_TIMED_OUT: &str =
-    "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
 
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
@@ -481,6 +478,48 @@ pub async fn get_server_state(state: AppState) -> IonResult<ServerState> {
     Ok(state.server.lock().await.snapshot())
 }
 
+/// A start's preparation, which holds `admission` (the path admission lock)
+/// and returns it with the resolved launch: an update of the model that was
+/// cut off is put right, then the launch is resolved, in a worker the caller
+/// waits for until `deadline`. A caller that timed out sees no later change:
+/// the worker begins no write at or after the deadline, though it keeps the
+/// lock until it returns, so path changes meanwhile report busy.
+pub(crate) async fn prepare_start(
+    admission: crate::state::PathAdmission,
+    root: DataRoot,
+    config: ServerConfig,
+    want_grammar: bool,
+    deadline: std::time::Instant,
+) -> IonResult<(crate::state::PathAdmission, Resolved)> {
+    let (admission, resolved) = tokio::time::timeout_at(
+        deadline.into(),
+        tokio::task::spawn_blocking(move || {
+            let model = std::path::Path::new(&config.model_path);
+            let resolved = crate::commands::models::settle_model_by(&root, model, deadline)
+                .and_then(|()| {
+                    ActiveEngine::resolve_launch(
+                        &config,
+                        ResolveOptions {
+                            mode: ResolveMode::Start,
+                            want_grammar,
+                            root,
+                            deadline: Some(deadline),
+                        },
+                    )
+                });
+            (admission, resolved)
+        }),
+    )
+    .await
+    .map_err(|_| crate::engine::launch::prepare_timed_out())?
+    .map_err(|e| {
+        IonError::internal(format!(
+            "Engine preparation stopped: {e}. Restart ion and try again."
+        ))
+    })?;
+    Ok((admission, resolved?))
+}
+
 /// Spawn the platform inference server as a managed child process.
 /// Stdout and stderr are streamed to the frontend via Tauri events (`server://log`).
 /// Lifecycle events all carry the server id: `server://started`,
@@ -507,7 +546,7 @@ pub async fn start_server(
     if decision == crate::net::GuardDecision::ConfirmNonloopback {
         return Ok(StartStatus::ConfirmNonloopback);
     }
-    let admission = state.path_change_lock.clone().lock_owned().await;
+    let admission = state.admit_paths().await?;
     let blocked = state.server.lock().await.start_blocker();
     if let Some(reason) = blocked {
         return Err(IonError::conflict(reason.into()));
@@ -518,35 +557,16 @@ pub async fn start_server(
     // a server bound beyond loopback or when launch policy providers need its
     // option grammar) can take seconds, and state reads and stops would wait
     // on the lock.
-    let launch_config = config.clone();
-    let want_grammar = state.extensions.wants_grammar();
-    let root = state.data_root.clone();
-    let (_paths_stable, resolved) = tokio::time::timeout(
-        PREPARE_TIMEOUT,
-        tokio::task::spawn_blocking(move || {
-            // An update of the model that was cut off is put right first.
-            let model = std::path::Path::new(&launch_config.model_path);
-            let resolved = crate::commands::models::settle_model(&root, model).and_then(|()| {
-                ActiveEngine::resolve_launch(
-                    &launch_config,
-                    ResolveOptions {
-                        mode: ResolveMode::Start,
-                        want_grammar,
-                        root,
-                    },
-                )
-            });
-            (admission, resolved)
-        }),
+    let deadline = std::time::Instant::now() + PREPARE_TIMEOUT;
+    let (_paths_stable, resolved) = prepare_start(
+        admission,
+        state.data_root.clone(),
+        config.clone(),
+        state.extensions.wants_grammar(),
+        deadline,
     )
-    .await
-    .map_err(|_| IonError::upstream(PREPARE_TIMED_OUT.into(), true))?
-    .map_err(|e| {
-        IonError::internal(format!(
-            "Engine preparation stopped: {e}. Restart ion and try again."
-        ))
-    })?;
-    let resolved = Arc::new(resolved?);
+    .await?;
+    let resolved = Arc::new(resolved);
     // Also before the lock: providers may take up to PROVIDER_TIMEOUT.
     let request = Request {
         config: config.clone(),
@@ -864,6 +884,7 @@ pub(crate) async fn check_config_detailed(
                     mode: ResolveMode::Check,
                     want_grammar: true,
                     root,
+                    deadline: None,
                 },
             )
         }),
@@ -4765,5 +4786,141 @@ mod tests {
             .unwrap(),
             Decision::admit()
         );
+    }
+
+    /// A Start pressed while earlier path work holds the path admission
+    /// lock reports busy within the path wait, before it probes the port or
+    /// touches the server, and keeps no lock once it gave up.
+    #[tokio::test]
+    async fn a_start_while_path_work_holds_admission_reports_busy_and_changes_nothing() {
+        use crate::error::ConflictKind;
+        use crate::events::RecordingSink;
+        use crate::paths::root_tests::{files, temp_root, Stalled};
+        let (dir, root) = temp_root("start-busy");
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root)
+            .with_path_wait(Duration::from_millis(40));
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": dir.path().join("absent.gguf"), "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap();
+        let sink = Arc::new(RecordingSink::default());
+        let admission = Arc::clone(&state.path_change_lock);
+        let stalled = Stalled::holding(move || admission.blocking_lock_owned());
+        let started = tokio::time::timeout(
+            Duration::from_secs(10),
+            start_server(state.clone(), sink.clone(), config.clone(), None, None),
+        )
+        .await
+        .expect("Start gave up while the stalled work held admission");
+        let error = started.map(|_| ()).expect_err("admission is still held");
+        assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
+        assert!(sink.take().is_empty(), "no server event");
+        assert!(files(dir.path()).is_empty(), "no file written");
+        assert!(state.server.lock().await.start_blocker().is_none());
+        stalled.release();
+        // The Start that gave up holds nothing: the next one is admitted.
+        state.admit_paths().await.expect("admission is free again");
+    }
+
+    /// A start's preparation that stalls (here on Settings, while a read of
+    /// a share that stopped answering holds the storage mutex) times out at
+    /// its deadline. Its worker keeps the path admission lock until it
+    /// returns, so a delete meanwhile reports busy; once it returns, it has
+    /// created no engine key, as that write would have begun after the
+    /// deadline. Isolated: it holds the process-wide storage mutex.
+    #[cfg(any(windows, target_os = "linux"))] // only llama-server's start creates a key
+    #[test]
+    fn a_timed_out_start_preparation_holds_paths_busy_but_starts_no_write_after_its_deadline() {
+        use crate::error::{ConflictKind, ErrorCode};
+        use crate::paths::root_tests::{files, fixed, isolated, Stalled};
+        use std::fs;
+        use std::time::Instant;
+        if !isolated(
+            "commands::server::tests::a_timed_out_start_preparation_holds_paths_busy_but_starts_no_write_after_its_deadline",
+        ) {
+            return;
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = crate::commands::models::test_dirs::TempDir::new("stalled-start");
+        let root = fixed(dir.path());
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(dir.path().join("models")).unwrap();
+        let bin = dir.path().join(if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        });
+        fs::write(&bin, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let model = dir.path().join("models").join("model.gguf");
+        fs::write(&model, b"fixture").unwrap();
+        let paths = serde_json::json!({
+            "models_dir": dir.path().join("models"),
+            "venv_path": null, "llama_server_path": bin,
+            "presets_path": config_dir.join("presets.json"),
+            "settings_path": config_dir.join("settings.json"),
+        });
+        fs::write(config_dir.join("paths.json"), paths.to_string()).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            br#"{"recommended_flags": false}"#,
+        )
+        .unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": model, "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap();
+        let state =
+            AppState::with_data_root(crate::launch_policy::Extensions::none(), root.clone())
+                .with_path_wait(Duration::from_millis(40));
+        let before = files(dir.path());
+
+        let stalled = Stalled::holding(|| crate::paths::storage_mutex().lock().unwrap());
+        let prepared = runtime.block_on(async {
+            let admission = state.admit_paths().await.unwrap();
+            let deadline = Instant::now() + Duration::from_millis(40);
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                prepare_start(admission, root.clone(), config, false, deadline),
+            )
+            .await
+            .expect("the preparation gave up at its deadline")
+        });
+        let IonError::Failure(failure) = prepared.map(|_| ()).unwrap_err() else {
+            panic!("a timed-out preparation is a failure");
+        };
+        assert_eq!(
+            (failure.code, failure.retryable),
+            (ErrorCode::Upstream, true)
+        );
+        let path = model.to_string_lossy().into_owned();
+        let planned = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                crate::commands::models::delete_plan(state.clone(), path),
+            )
+            .await
+            .expect("the delete's plan gave up while the preparation held the paths")
+        });
+        assert_eq!(
+            planned.unwrap_err().conflict_kind(),
+            Some(ConflictKind::PathsBusy)
+        );
+
+        stalled.release();
+        // The worker lets go of the path admission lock once it returns.
+        let admitted = runtime.block_on(state.admit_paths_within(Duration::from_secs(10)));
+        drop(admitted.expect("the stalled preparation returned"));
+        assert_eq!(
+            files(dir.path()),
+            before,
+            "no engine key or other file was written"
+        );
+        assert!(!root.local_data_dir().unwrap().join("engine.key").exists());
     }
 }

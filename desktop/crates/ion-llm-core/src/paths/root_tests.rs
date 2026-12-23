@@ -30,6 +30,130 @@ pub(crate) fn fixed(dir: &Path) -> DataRoot {
     }
 }
 
+/// Runs the test `name` (its full path below the crate) alone in a child
+/// process of this test binary, so it can hold the process-wide storage
+/// mutex without stalling tests that run beside it. True inside that child,
+/// where the test body runs; false in the parent once the child passed. A
+/// child still running after `ISOLATED_LIMIT` is killed and the test fails.
+pub(crate) fn isolated(name: &str) -> bool {
+    isolated_within(name, ISOLATED_LIMIT)
+}
+
+const ISOLATED: &str = "ION_ISOLATED_TEST";
+const ISOLATED_LIMIT: Duration = Duration::from_secs(120);
+
+fn isolated_within(name: &str, limit: Duration) -> bool {
+    if std::env::var(ISOLATED).as_deref() == Ok(name) {
+        return true;
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED, name)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::process::hide_console(&mut command);
+    let _forks = crate::commands::server::FORKS.blocking_read();
+    let mut child = command.spawn().unwrap();
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().unwrap()));
+    let stderr = drain(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (text, errors) = (stdout.join().unwrap(), stderr.join().unwrap());
+    let Some(status) = status else {
+        panic!("{name} was still running after {limit:?} and was stopped\n{text}{errors}");
+    };
+    assert!(
+        status.success() && text.contains("1 passed"),
+        "{text}{errors}"
+    );
+    false
+}
+
+/// An isolated test whose child hangs fails within its limit, and the child
+/// is stopped, rather than holding up the whole run.
+#[test]
+fn an_isolated_test_whose_child_hangs_fails_in_time() {
+    let started = Instant::now();
+    let outcome = std::panic::catch_unwind(|| {
+        isolated_within(
+            "paths::root_tests::isolated_child_that_hangs",
+            Duration::from_secs(1),
+        )
+    });
+    assert!(outcome.is_err(), "the hung child's test failed");
+    assert!(started.elapsed() < Duration::from_secs(15));
+}
+
+/// The child half of `an_isolated_test_whose_child_hangs_fails_in_time`:
+/// it hangs only in that child.
+#[test]
+fn isolated_child_that_hangs() {
+    if std::env::var(ISOLATED).as_deref() == Ok("paths::root_tests::isolated_child_that_hangs") {
+        std::thread::sleep(Duration::from_secs(20));
+    }
+}
+
+/// Work that holds what `take` returns until it is released or dropped, as
+/// a read of a share that stopped answering holds a lock.
+pub(crate) struct Stalled {
+    release: std::sync::mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Stalled {
+    /// Starts the work and returns once it holds what `take` returned.
+    pub(crate) fn holding<G>(take: impl FnOnce() -> G + Send + 'static) -> Self {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _held = take();
+            held_tx.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        held.recv().expect("the stalled work holds its lock");
+        Self {
+            release,
+            thread: Some(thread),
+        }
+    }
+
+    /// Lets the work return, and waits until it let go.
+    pub(crate) fn release(mut self) {
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        let _ = self.release.send(());
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// Every file below `dir`, as sorted relative paths with `/` separators.
 pub(crate) fn files(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {

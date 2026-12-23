@@ -131,7 +131,15 @@ serves one saved preset; the planned general headless daemon and web admin UI
 remain separate roadmap work.
 
 The launcher waits up to 300 seconds for the engine and model files to become
-available. Preset-store loading has its own bounded read. Network paths must
+available. Preset-store loading has its own bounded read. The recovery setting
+is read first, for at most 10 seconds, without waiting on the launcher's own
+storage lock, so a read that never returns cannot hold up its later reads;
+Settings files are replaced whole, so a read sees the old or the new file. A
+read that does not answer in time is logged and the run serves once, without
+restarts. **Stop task** during that read ends the launcher at once. A preset
+binding check that cannot finish within its 10 seconds, or cannot read
+Settings, exits 1, a failure the launcher may restart, rather than 4, the
+refused binding. Network paths must
 be accessible to the signed-in account; ion does not establish NAS credentials
 or mount a share. Missing files produce a logged failure. The task XML does not
 restart the launcher; crash recovery is the launcher's own, described under

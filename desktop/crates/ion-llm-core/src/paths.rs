@@ -43,6 +43,42 @@ pub fn storage_mutex() -> &'static Mutex<()> {
     &STORAGE
 }
 
+/// How often a deadline-bound wait for a lock tries it again.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// Locks `mutex`, waiting at most until `deadline`: past it the wait gives up
+/// with `IonError::paths_busy`, so the work the lock guards never runs late.
+/// A poisoned mutex is an internal error, as for the unbounded lock.
+pub(crate) fn lock_by(
+    mutex: &Mutex<()>,
+    deadline: std::time::Instant,
+) -> IonResult<std::sync::MutexGuard<'_, ()>> {
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(IonError::paths_busy());
+                }
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(IonError::internal(
+                    "path storage lock is poisoned; restart ion".into(),
+                ))
+            }
+        }
+    }
+}
+
+/// The storage mutex, waited for until `deadline` at most (`lock_by`). For
+/// the path-changing commands, which hold the path admission lock meanwhile.
+pub(crate) fn storage_by(
+    deadline: std::time::Instant,
+) -> IonResult<std::sync::MutexGuard<'static, ()>> {
+    lock_by(&STORAGE, deadline)
+}
+
 pub fn configured(root: &DataRoot) -> IonResult<Option<PathSettings>> {
     configured_at(&root.config_dir()?)
 }
@@ -1658,5 +1694,55 @@ mod tests {
         );
         assert!(!f.0.join(BOOTSTRAP).exists());
         assert!(!Path::new(&f.request().settings_path).exists());
+    }
+
+    /// A lock held by stalled work: the bounded wait gives up at its deadline
+    /// with the typed busy error, and the work it guards never runs, also
+    /// after the holder lets go. A wait with time to spare then gets it.
+    #[test]
+    fn storage_wait_gives_up_at_its_deadline_and_never_runs_the_commit_late() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{mpsc, Arc};
+        use std::time::{Duration, Instant};
+
+        let lock = Arc::new(Mutex::new(()));
+        let wrote = Arc::new(AtomicBool::new(false));
+        let (held_tx, held) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let holder = {
+            let lock = Arc::clone(&lock);
+            std::thread::spawn(move || {
+                let _held = lock.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            })
+        };
+        held.recv().unwrap();
+        let (done_tx, done) = mpsc::channel();
+        let waiter = {
+            let (lock, wrote) = (Arc::clone(&lock), Arc::clone(&wrote));
+            std::thread::spawn(move || {
+                let result = lock_by(&lock, Instant::now() + Duration::from_millis(40))
+                    .map(|_guard| wrote.store(true, Ordering::SeqCst));
+                done_tx.send(result).unwrap();
+            })
+        };
+        let given_up = done.recv_timeout(Duration::from_secs(10));
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        waiter.join().unwrap();
+        let error = given_up
+            .expect("the bounded wait ends while the lock is still held")
+            .unwrap_err();
+        assert_eq!(
+            error.conflict_kind(),
+            Some(crate::error::ConflictKind::PathsBusy)
+        );
+        assert!(!wrote.load(Ordering::SeqCst), "the commit never runs late");
+
+        lock_by(&lock, Instant::now() + Duration::from_secs(10))
+            .map(|_guard| wrote.store(true, Ordering::SeqCst))
+            .unwrap();
+        assert!(wrote.load(Ordering::SeqCst));
     }
 }

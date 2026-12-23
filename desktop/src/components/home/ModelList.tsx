@@ -7,6 +7,7 @@ import { FullText } from "../ui/FullText";
 import { isBindConfirmation } from "../../lib/bindGuard";
 import { firstChoice, keptChoice } from "../../lib/autostartQuestion";
 import type { CheckQueue } from "../../lib/checkQueue";
+import { conflictKind } from "../../lib/conflictKind";
 import { errorText } from "../../lib/errorText";
 import { filesSize, formatBytes } from "../../lib/format";
 import { ownAutoStartPreset, type HomeRow } from "../../lib/homeModel";
@@ -43,6 +44,15 @@ export interface AutostartDecision {
 }
 
 export const NO_DELETE: DeleteState = { armed: null, uses: [], plan: null, includeOptional: false, acknowledged: false, autostart: null, checking: null, deleting: null };
+
+/** A delete's error line: earlier model or path work that still holds the paths (busy) is said as
+ *  the backend says it, since nothing was changed and the same click works later; any other error
+ *  follows `what` failed. */
+function deleteError(e: unknown, what: string): string {
+  return conflictKind(e) === "paths_busy"
+    ? errorText(e, "ion is still finishing an earlier model or path change. Try again in a moment.")
+    : `${what} ${errorText(e, "Try Delete again.")}`;
+}
 
 /** What a click on Delete for `key` does: arm a setup's confirmation, read what names a model
  *  first, acknowledge what names it, or delete; nothing while a check or delete runs. A row menu's
@@ -712,7 +722,7 @@ export function ModelList(props: {
           setConfirming({ ...NO_DELETE, armed: key, uses, plan });
         } catch (e) {
           if (request === usageRequest.current) {
-            setError(`Could not prepare the delete. ${errorText(e, "Try Delete again.")}`);
+            setError(deleteError(e, "Could not prepare the delete."));
             setConfirming(NO_DELETE);
           }
         }
@@ -725,7 +735,9 @@ export function ModelList(props: {
 
   const performDelete = async (key: string) => {
     // The plan the user reviewed: the backend refuses it when the files changed since.
-    const { plan, includeOptional, autostart } = confirmingRef.current;
+    const reviewed = confirmingRef.current;
+    const { plan, includeOptional, autostart } = reviewed;
+    setError(null);
     setConfirming({ ...NO_DELETE, deleting: key });
     try {
       if (key.startsWith("setup:")) {
@@ -748,9 +760,9 @@ export function ModelList(props: {
       }
       onChanged();
     } catch (e) {
-      setError(key.startsWith("setup:")
-        ? `Could not delete the setup. ${errorText(e, "Try Delete again.")}`
-        : `Could not delete the model. ${errorText(e, "Try Delete again.")}`);
+      setError(deleteError(e, key.startsWith("setup:") ? "Could not delete the setup." : "Could not delete the model."));
+      // Busy deleted nothing: the confirmation stays armed as the user left it, for the same click later.
+      if (conflictKind(e) === "paths_busy" && confirmingRef.current.deleting === key) setConfirming(reviewed);
     } finally {
       if (confirmingRef.current.deleting === key) setConfirming(NO_DELETE);
     }

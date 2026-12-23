@@ -15,6 +15,7 @@ import {
 import { Tabs } from "../components/ui/Tabs";
 import { FullText } from "../components/ui/FullText";
 import { lastLauncherRefusal } from "../lib/launchPolicy";
+import { conflictKind } from "../lib/conflictKind";
 import { formatError, ionErrorDetail } from "../lib/errorText";
 import { changedExtensions } from "../lib/extensionChanges";
 import { useInvalidFields } from "../components/IntField";
@@ -301,7 +302,8 @@ export function Settings() {
       return true;
     } catch (e) {
       setPathError(formatError(e, "ion could not complete the path action. Try again."));
-      setConfirmPaths(null);
+      // Busy changed nothing: a copy the user is confirming stays offered, to confirm again later.
+      if (conflictKind(e) !== "paths_busy") setConfirmPaths(null);
       return false;
     } finally {
       pathOperation.current = false;
