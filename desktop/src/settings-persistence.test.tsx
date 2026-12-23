@@ -293,6 +293,24 @@ describe("Settings saves beside another writer", () => {
     expect(stored.extensions!["edit.b"]).toEqual({ mode: "b2", level: 1 });
   });
 
+  it("adopts an extension value another writer changed when a save returns, so a later save keeps it", async () => {
+    await renderSettings();
+    writeElsewhere({ extensions: { ...stored.extensions, "edit.b": { mode: "slow", level: 1 } } });
+    await act(async () => { type(portField(), "8081"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(modeInput().value).toBe("slow");
+
+    await act(async () => { type(portField(), "8082"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(savedPayloads().map((payload) => payload.extensions)).toEqual([{}, {}]);
+    expect(stored.extensions!["edit.b"]).toEqual({ mode: "slow", level: 1 });
+
+    // Editing it now starts from the value the file holds.
+    await act(async () => { type(modeInput(), "eco"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(savedPayloads()[2].extensions).toEqual({ "edit.b": { mode: "eco", level: 1 } });
+  });
+
   it("asks per field when another writer changed the same one, and Use mine saves again from the copy it returned", async () => {
     const confirm = vi.spyOn(window, "confirm");
     await renderSettings();

@@ -1,4 +1,4 @@
-import type { Settings } from "../api/tauri";
+import type { ExtensionValues, Settings } from "../api/tauri";
 import { conflictFact, conflictKind } from "./conflictKind";
 import { stableKey } from "./launchPolicy";
 
@@ -37,14 +37,25 @@ export function settingsConflict(e: unknown): SettingsConflict | null {
   return { revision, current: current as Settings, base_known: conflictFact(e, "base_known") === true, conflicts: conflicts as FieldConflict[] };
 }
 
-/** `draft` moved onto `now`: each saved field still as `since` had it takes `now`'s value, and
- *  one edited since keeps the edit. The engine path, the recovery choice and the revision are
- *  `now`'s; extensions stay as the draft has them. */
+/** `values` moved onto `now`: each extension id `now` holds takes `now`'s value where `values`
+ *  still has it as `since` had it. An id `now` lacks stays as `values` has it. */
+export function adoptExtensions(values: ExtensionValues, since: ExtensionValues, now: ExtensionValues): ExtensionValues {
+  const out = { ...values };
+  for (const [id, value] of Object.entries(now)) {
+    if (stableKey(values[id]) === stableKey(since[id])) out[id] = value;
+  }
+  return out;
+}
+
+/** `draft` moved onto `now`: each saved field and extension id still as `since` had it takes
+ *  `now`'s value, and one edited since keeps the edit. The engine path, the recovery choice and
+ *  the revision are `now`'s. */
 export function rebase(draft: Settings, since: Settings, now: Settings): Settings {
   const out: Record<string, unknown> = { ...draft, llama_server_path: now.llama_server_path, autostart_recovery: now.autostart_recovery, revision: now.revision };
   for (const field of SAVED_FIELDS) {
     if (draft[field] === since[field]) out[field] = now[field];
   }
+  if (now.extensions) out.extensions = adoptExtensions(draft.extensions ?? {}, since.extensions ?? {}, now.extensions);
   return out as unknown as Settings;
 }
 

@@ -18,7 +18,7 @@ import { lastLauncherRefusal } from "../lib/launchPolicy";
 import { conflictKind } from "../lib/conflictKind";
 import { formatError, ionErrorDetail } from "../lib/errorText";
 import { changedExtensions } from "../lib/extensionChanges";
-import { conflictKey, keepTheirs, rebase, settingsConflict, type FieldConflict, type SettingsConflict } from "../lib/settingsEdits";
+import { adoptExtensions, conflictKey, keepTheirs, rebase, settingsConflict, type FieldConflict, type SettingsConflict } from "../lib/settingsEdits";
 import { useInvalidFields } from "../components/IntField";
 import { useAppStore } from "../store/appStore";
 import { About } from "./settings/About";
@@ -214,7 +214,9 @@ export function Settings() {
       // from the file, is sent next time; an untouched id whose stored value differs
       // from the page's is still not sent.
       const held = saved.extensions ?? {};
-      savedExtensions.current = Object.fromEntries(Object.entries(extensions).filter(([id]) => Object.hasOwn(held, id)));
+      // Each id is then as the file holds it, so a value another writer set is not sent back.
+      savedExtensions.current = adoptExtensions(
+        Object.fromEntries(Object.entries(extensions).filter(([id]) => Object.hasOwn(held, id))), extensions, held);
       // Take what another writer changed meanwhile, and keep edits made while the request was in flight.
       base.current = saved;
       setSettings((latest) => latest && rebase(latest, draft, saved));
@@ -224,6 +226,7 @@ export function Settings() {
       const details = settingsConflict(e);
       if (details) {
         base.current = details.current;
+        savedExtensions.current = adoptExtensions(savedExtensions.current ?? {}, since.extensions ?? {}, details.current.extensions ?? {});
         setSettings((latest) => latest && rebase(latest, since, details.current));
         setConflict({ details, open: details.conflicts });
         setError(null);
@@ -262,6 +265,23 @@ export function Settings() {
     }
     setConflict(null);
     void saveDefaults(next);
+  };
+
+  /** Use ion default wrote the value itself: the draft shows it and moves onto the copy that
+   *  holds it, so a later edit of that field is no conflict with this page's own write. */
+  const adoptIonDefault = (field: "ctx_size" | "n_gpu_layers", value: number) => {
+    setSettings((draft) => draft && { ...draft, [field]: value });
+    const since = base.current;
+    if (!since) return;
+    api.getSettings().then((now) => {
+      // A save or a reload that moved the page on meanwhile already read a newer copy.
+      if (base.current !== since) return;
+      base.current = now;
+      savedExtensions.current = adoptExtensions(savedExtensions.current ?? {}, since.extensions ?? {}, now.extensions ?? {});
+      setSettings((draft) => draft && rebase(draft, since, now));
+    }).catch(() => {
+      // The draft already shows the value; a later save from the older copy asks per field.
+    });
   };
 
   const pathProblem = (name: keyof PathSettings, value: string | null): string | null => {
@@ -307,6 +327,9 @@ export function Settings() {
       // The draft moves onto the copy just read, so the next save compares with it.
       const since = base.current;
       base.current = persisted.value;
+      if (since && savedExtensions.current) {
+        savedExtensions.current = adoptExtensions(savedExtensions.current, since.extensions ?? {}, persisted.value.extensions ?? {});
+      }
       setSettings((draft) => draft ? rebase(draft, since ?? draft, persisted.value) : persisted.value);
     } else problems.push(`settings: ${formatError(persisted.reason, "Could not refresh Settings. Try again.")}`);
     const store = useAppStore.getState();
@@ -705,7 +728,8 @@ export function Settings() {
             <ServerDefaults settings={settings} setSettings={setSettings} isLlama={isLlama} isMlx={isMlx}
               savingDefaults={savingDefaults} pathsBusy={pathsBusy} ionDefaultBusy={ionDefaultBusy} hasInvalid={hasInvalid}
               reportValidity={reportValidity} invalidFields={invalidFields} onSave={handleSaveServerDefaults}
-              conflict={conflict && { open: conflict.open, baseKnown: conflict.details.base_known }} onChooseConflict={chooseConflict} />
+              conflict={conflict && { open: conflict.open, baseKnown: conflict.details.base_known }} onChooseConflict={chooseConflict}
+              onIonDefault={adoptIonDefault} />
           </div>
           <div data-settings-section="autostart" hidden={section !== "autostart"}>
             <Autostart agent={agent} unread={agentUnread} busy={busy} pathsBusy={pathsBusy} presetsLoaded={presetsLoaded} presetError={presetError}

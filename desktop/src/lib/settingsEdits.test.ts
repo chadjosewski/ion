@@ -7,12 +7,15 @@ const settings = (patch: Partial<Settings> = {}): Settings => ({
   threads: null, extra_args: null, recommended_flags: true, extensions: {}, revision: "r0", ...patch,
 });
 
-it("moves a draft onto a newer copy: untouched fields follow it, edited ones stay", () => {
-  const since = settings();
-  const draft = settings({ threads: 7, extensions: { "edit.b": { mode: "slow" } } });
-  const now = settings({ default_port: 9123, threads: 2, llama_server_path: "/e/llama-server", revision: "r2", extensions: { "edit.b": { mode: "fast" } } });
+it("moves a draft onto a newer copy: untouched fields and extension ids follow it, edited ones stay", () => {
+  const since = settings({ extensions: { "edit.a": { level: 1, mode: "fast" }, "edit.d": { v: 1 } } });
+  // edit.a is untouched (key order aside), edit.b edited, edit.d one the newer copy lacks.
+  const draft = settings({ threads: 7, extensions: { "edit.a": { mode: "fast", level: 1 }, "edit.b": { mode: "slow" }, "edit.d": { v: 1 } } });
+  const now = settings({ default_port: 9123, threads: 2, llama_server_path: "/e/llama-server", revision: "r2",
+    extensions: { "edit.a": { mode: "eco", level: 1 }, "edit.b": { mode: "fast" }, "edit.e": { v: 2 } } });
   expect(rebase(draft, since, now)).toEqual({
-    ...now, threads: 7, extensions: { "edit.b": { mode: "slow" } },
+    ...now, threads: 7,
+    extensions: { "edit.a": { mode: "eco", level: 1 }, "edit.b": { mode: "slow" }, "edit.d": { v: 1 }, "edit.e": { v: 2 } },
   });
 });
 
@@ -29,7 +32,8 @@ it("keeps the other value of a conflicting field or extension id, and an id the 
 it("reads a Settings conflict by its kind, and nothing else", () => {
   const details = { kind: "settings_conflict", revision: "r1", current: settings(), base_known: true, conflicts: [] };
   expect(settingsConflict({ error: { code: "conflict", message: "m", retryable: true, details } })?.revision).toBe("r1");
-  expect(settingsConflict({ error: { code: "conflict", message: "m", retryable: true, details: { kind: "paths_busy" } } })).toBeNull();
+  expect(settingsConflict({ error: { code: "conflict", message: "m", retryable: true, details: { ...details, kind: "paths_busy" } } })).toBeNull();
+  expect(settingsConflict({ error: { code: "conflict", message: "m", retryable: true, details: { ...details, kind: undefined } } })).toBeNull();
   expect(settingsConflict({ error: { code: "conflict", message: "m", retryable: true } })).toBeNull();
   expect(settingsConflict(new Error("settings_conflict"))).toBeNull();
 });
