@@ -841,8 +841,6 @@ const KEPT_BASES: usize = 8;
 #[derive(Default)]
 pub(crate) struct SettingsBases {
     served: std::collections::VecDeque<(String, Option<String>)>,
-    /// The revision served or written last.
-    latest: Option<String>,
 }
 
 impl SettingsBases {
@@ -851,9 +849,8 @@ impl SettingsBases {
             if self.served.len() == KEPT_BASES {
                 self.served.pop_front();
             }
-            self.served.push_back((revision.clone(), text));
+            self.served.push_back((revision, text));
         }
-        self.latest = Some(revision);
     }
 
     fn text(&self, revision: &str) -> Option<Option<String>> {
@@ -965,10 +962,17 @@ fn edited_settings(
         let base = was_extensions
             .as_ref()
             .map(|was| was.as_ref().and_then(|e| e.value(id)));
-        if base.as_ref() == Some(&Some(mine.clone())) || theirs.as_ref() == Some(mine) {
+        let same = |a: Option<&serde_json::Value>, b: Option<&serde_json::Value>| match (a, b) {
+            (Some(a), Some(b)) => same_json(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let base_is = |value: Option<&serde_json::Value>| {
+            base.as_ref().is_some_and(|base| same(base.as_ref(), value))
+        };
+        if base_is(Some(mine)) || same(theirs.as_ref(), Some(mine)) {
             continue;
         }
-        if base.as_ref() == Some(&theirs) {
+        if base_is(theirs.as_ref()) {
             sent.insert(id.clone(), mine.clone());
         } else {
             conflicts.push(FieldConflict {
@@ -990,6 +994,26 @@ fn edited_settings(
     // Not an edit: Save paths owns it. As loaded, so the save is not refused.
     target.llama_server_path = settings_from_text(current, configured)?.llama_server_path;
     Ok(Ok(target))
+}
+
+/// Whether two extension values are the same, numbers by value: the desktop
+/// sends `2` for a stored `2.0`.
+fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
+            a.as_f64() == b.as_f64()
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_json(a, b)))
+        }
+        _ => a == b,
+    }
 }
 
 /// Nothing was written: the fields in `conflicts` changed on disk since the
@@ -1020,9 +1044,9 @@ fn settings_conflict(
 /// A Save from a served copy. A copy read from the file as it stands, or a
 /// save that recovered a corrupt file, saves whole, as before revisions. A
 /// copy read from an older text this state served writes only the fields it
-/// changed. A copy with no revision is taken to be the latest this state
-/// served. Any other copy has an unknown base: it saves only when it changes
-/// nothing on disk. A conflict writes nothing. Returns what the file then
+/// changed. Any other copy, one with no revision included, has an unknown
+/// base: every value it sends that differs from the file conflicts, so it
+/// saves only when it changes nothing on disk. A conflict writes nothing. Returns what the file then
 /// holds, as served.
 fn save_served(
     state: &AppState,
@@ -1039,18 +1063,14 @@ fn save_served(
         let configured = configured.as_ref();
         let current = read_settings_text_recovering(diagnostics, &path, configured.is_some())?;
         let revision = revision_of(current.as_deref());
-        let (base, since) = {
-            let bases = state
+        let base = incoming.revision.as_deref().and_then(|r| {
+            state
                 .settings_bases
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let since = incoming.revision.clone().or_else(|| bases.latest.clone());
-            (
-                incoming.revision.as_deref().and_then(|r| bases.text(r)),
-                since,
-            )
-        };
-        if diagnostics.recovered || since.as_deref() == Some(revision.as_str()) {
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .text(r)
+        });
+        if diagnostics.recovered || incoming.revision.as_deref() == Some(revision.as_str()) {
             write_saved(
                 &path,
                 configured,
@@ -1670,6 +1690,139 @@ mod concurrent_save_tests {
 
     /// A revision this state never served, or one it no longer keeps: only a
     /// value equal to the stored one saves.
+    #[tokio::test]
+    async fn an_extension_value_equal_by_number_to_theirs_is_no_conflict() {
+        let (dir, state) = test_state();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(
+            settings_file(&dir),
+            r#"{"extensions":{"edit.b":{"level":1.0}}}"#,
+        )
+        .unwrap();
+        let copy = read(&state).await;
+        let theirs = r#"{"extensions":{"edit.b":{"level":2.0}}}"#;
+        std::fs::write(settings_file(&dir), theirs).unwrap();
+        let mut mine = copy.clone();
+        mine.extensions
+            .insert("edit.b".into(), serde_json::json!({"level": 2}));
+        save(&state, mine).await.unwrap();
+        // Unchanged from the base by number too: not an edit.
+        let again = read(&state).await;
+        let mut same = again.clone();
+        same.extensions
+            .insert("edit.b".into(), serde_json::json!({"level": 2}));
+        std::fs::write(
+            settings_file(&dir),
+            r#"{"extensions":{"edit.b":{"level":2.0}},"threads":3}"#,
+        )
+        .unwrap();
+        save(&state, same).await.unwrap();
+        let text = std::fs::read_to_string(settings_file(&dir)).unwrap();
+        assert!(text.contains(r#""level":2.0"#), "{text}");
+        assert_eq!(stored(&state).threads, Some(3));
+    }
+
+    #[test]
+    fn every_settings_field_is_a_saved_field_or_has_its_own_writer() {
+        let mut full = Settings {
+            revision: Some("r".into()),
+            ..Settings::default()
+        };
+        full.extensions
+            .insert("edit.b".into(), serde_json::json!({"mode": "fast"}));
+        let mut keys: Vec<String> = super::settings_object(&full)
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| {
+                ![
+                    "llama_server_path",
+                    "autostart_recovery",
+                    "extensions",
+                    "revision",
+                ]
+                .contains(&key.as_str())
+            })
+            .collect();
+        keys.sort();
+        let mut saved = super::SAVED_FIELDS.map(String::from).to_vec();
+        saved.sort();
+        assert_eq!(
+            keys, saved,
+            "a new Settings field must be saved or have its own writer"
+        );
+    }
+
+    /// A stale reader of `state` that sends no revision, after `writer` (this
+    /// state or another on the same root) saved the port from its own copy.
+    async fn a_stale_save_without_a_revision(
+        state: &AppState,
+        writer: &AppState,
+    ) -> (Settings, crate::IonResult<Settings>) {
+        let stale = Settings {
+            revision: None,
+            ..read(state).await
+        };
+        let first = read(writer).await;
+        save(
+            writer,
+            Settings {
+                default_port: 9123,
+                ..first
+            },
+        )
+        .await
+        .unwrap();
+        let payload = Settings {
+            threads: Some(7),
+            ..stale
+        };
+        let result = save(state, payload.clone()).await;
+        (payload, result)
+    }
+
+    fn assert_base_unknown_conflict(refused: crate::IonError) {
+        let details = serde_json::to_value(&refused).unwrap()["error"]["details"].clone();
+        assert_eq!(details["kind"], "settings_conflict");
+        assert_eq!(details["base_known"], false);
+        assert_eq!(
+            details["conflicts"],
+            serde_json::json!([
+                {"field": "default_port", "base": null, "theirs": 9123, "yours": 8080},
+                {"field": "threads", "base": null, "theirs": null, "yours": 7}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_save_without_a_revision_has_an_unknown_base_and_keeps_another_copys_port() {
+        let (dir, state) = test_state();
+        let (_payload, result) = a_stale_save_without_a_revision(&state, &state).await;
+        let after = stored(&state);
+        assert_eq!((after.default_port, after.threads), (9123, None));
+        assert_base_unknown_conflict(result.unwrap_err());
+        assert!(settings_file(&dir).exists());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_retry_of_a_no_revision_save_after_its_conflict_still_conflicts() {
+        let (_dir, root) = temp_root("settings-no-revision-retry");
+        let state = AppState::with_data_root(crate::Extensions::none(), root.clone());
+        let other = AppState::with_data_root(crate::Extensions::none(), root.clone());
+        let (payload, result) = a_stale_save_without_a_revision(&state, &other).await;
+        assert_base_unknown_conflict(result.unwrap_err());
+        let file = root.config_dir().unwrap().join("settings.json");
+        let before = std::fs::read(&file).unwrap();
+        let retried = save(&state, payload).await;
+        assert_eq!(
+            stored(&state).default_port,
+            9123,
+            "the retry kept the other copy's port"
+        );
+        assert_base_unknown_conflict(retried.unwrap_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
     #[tokio::test]
     async fn an_unknown_revision_conflicts_on_every_differing_field_and_writes_nothing() {
         let (dir, state) = test_state();
