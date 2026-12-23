@@ -13,9 +13,9 @@
 //     environment the release must pass in (docs/gates/P5-04/README.md)
 //
 // Each problem goes to stderr and the exit status is 1; bad arguments exit 2.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 // The file names Tauri gives each target's bundles: productName (tauri.conf.json,
 // and tauri.linux.conf.json on Linux), the version, and Tauri's word for the
@@ -195,7 +195,16 @@ export function parseArgs(args) {
   return { command, options, folders };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+/** Whether node runs this file itself, also through a symlink or junction. */
+function runDirectly() {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (runDirectly()) {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
     console.error(USAGE);

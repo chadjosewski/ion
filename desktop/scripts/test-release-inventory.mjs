@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ENVIRONMENTS, installers, NOTICES, SUMS, TARGETS } from "./release-inventory.mjs";
 
@@ -216,6 +216,24 @@ try {
     fails(qualify(dir), `${SUMS} lists ${deb} twice.`);
     writeFileSync(join(dir, SUMS), `${sums}not a digest  ${deb}\n`);
     fails(qualify(dir), `${SUMS} has a line that is not "<sha256>  <file>": not a digest  ${deb}`);
+  }
+
+  // Run through a junction (Windows) or a symlink to the scripts folder, the
+  // script still checks: an empty folder fails, it does not exit 0 unchecked.
+  {
+    const link = join(root, "linked-scripts");
+    let linked = true;
+    try {
+      symlinkSync(dirname(script), link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      linked = false;
+      console.log(`release inventory: skipped the linked run, the OS refused the link (${error.code}).`);
+    }
+    if (linked) {
+      const result = spawnSync(process.execPath, [join(link, "release-inventory.mjs"), "check", "--version", "0.3.0", "--target", LINUX, empty], { encoding: "utf8" });
+      assert.equal(result.status, 1, `through a link: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, /^There are no files in /);
+    }
   }
 
   // Bad arguments and bad values.
