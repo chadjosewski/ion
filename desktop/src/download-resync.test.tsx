@@ -219,7 +219,8 @@ it("a reload during cancellation shows Cancelling", async () => {
 });
 
 it("a null snapshot never clears a download started here, and adopting twice changes nothing", async () => {
-  useAppStore.setState({ download: { ...snapshot(), status: "downloading", stage: "preparing", overall_bytes_done: 0, overall_bytes_total: 0 } });
+  const { kind: _kind, cancel_requested: _cancel, ...started } = snapshot();
+  useAppStore.setState({ download: { ...started, request_id: "r1", status: "downloading", stage: "preparing", overall_bytes_done: 0, overall_bytes_total: 0 } });
   const before = useAppStore.getState().download;
   vi.spyOn(api, "getDownloadState").mockResolvedValue(null);
   await mount(true);
