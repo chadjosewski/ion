@@ -403,6 +403,18 @@ pub enum DownloadKind {
     ModelFolder,
 }
 
+impl DownloadKind {
+    /// What a download fetches: the model folder on MLX, else the files of
+    /// `quant`, else every file in the repository.
+    fn of(whole_folder: bool, quant: Option<&str>) -> Self {
+        match (whole_folder, quant) {
+            (true, _) => Self::ModelFolder,
+            (false, Some(_)) => Self::Quant,
+            (false, None) => Self::WholeRepo,
+        }
+    }
+}
+
 /// How far a download has come: planning and checking before
 /// `download://started`, then fetching and checking files.
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -1422,11 +1434,7 @@ async fn download_from(
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let kind = match (source.whole_folder, &quant) {
-        (true, _) => DownloadKind::ModelFolder,
-        (false, Some(_)) => DownloadKind::Quant,
-        (false, None) => DownloadKind::WholeRepo,
-    };
+    let kind = DownloadKind::of(source.whole_folder, quant.as_deref());
     let (registration_id, registration_repo) = (request_id.clone(), repo_id.clone());
     let downloads = source.downloads;
     let download = tokio::task::spawn_blocking(move || {
@@ -2805,6 +2813,26 @@ mod tests {
         assert_eq!(snapshot.overall_bytes_done, 0);
         progress_through(&next.sink(&inner), "r2", 10);
         assert_eq!(snapshot_of(&registry).unwrap().overall_bytes_done, 10);
+    }
+
+    #[test]
+    fn a_download_is_reported_by_what_it_fetches() {
+        assert_eq!(DownloadKind::of(true, None), DownloadKind::ModelFolder);
+        assert_eq!(
+            DownloadKind::of(true, Some("Q4_K_M")),
+            DownloadKind::ModelFolder
+        );
+        assert_eq!(DownloadKind::of(false, Some("Q4_K_M")), DownloadKind::Quant);
+        assert_eq!(DownloadKind::of(false, None), DownloadKind::WholeRepo);
+        let wire: Vec<String> = [
+            DownloadKind::Quant,
+            DownloadKind::WholeRepo,
+            DownloadKind::ModelFolder,
+        ]
+        .iter()
+        .map(|kind| serde_json::to_string(kind).unwrap())
+        .collect();
+        assert_eq!(wire, [r#""quant""#, r#""whole_repo""#, r#""model_folder""#]);
     }
 
     #[test]
