@@ -202,12 +202,27 @@ it("cancel only targets the current transfer", async () => {
   expect(status()?.textContent).toContain("Downloading and checking model files…");
   expect(status()?.textContent).toContain("(20%)");
 
-  // r2 has ended by the time Cancel reaches the backend: nothing to retry, nothing to report.
-  read.mockResolvedValue(null);
+  // r2 has ended by the time Cancel reaches the backend, which no longer reports it to Cancel's own
+  // read; its end event is still on its way, so the row stays. Nothing to retry, nothing to report.
+  // Only a read made at once after the cancel answer is Cancel's own; the row's polls come later.
+  let cancelsRead = false;
+  cancel.mockImplementation(async () => {
+    cancelsRead = true;
+    setTimeout(() => { cancelsRead = false; }, 0);
+    return false;
+  });
+  read.mockImplementation(async () => {
+    if (!cancelsRead) return snapshot({ request_id: "r2" });
+    cancelsRead = false;
+    return null;
+  });
   await act(async () => { button("Cancel download")!.click(); });
   await tick(6000);
   expect(cancel.mock.calls).toEqual([["r2"]]);
-  expect(container.textContent).not.toContain("Could not cancel");
+  expect(status()?.textContent).toContain("Cancelling...");
+  expect(status()?.textContent).not.toContain("Could not cancel");
+  await fire(() => on.cancelled!({ request_id: "r2", repo_id: "owner/model" }));
+  expect(status()?.textContent).toContain("Download cancelled.");
 });
 
 it("a failed read is tried again, before the first answer and while an adopted download runs", async () => {
