@@ -12,6 +12,11 @@ All notable changes to ion are recorded here. The format follows
   **Use another port**. It opens the configuration ion would start, on Basics,
   with the Port field ready to change. Before, that card had no control, and
   another port could only be set by picking a model in Your models first.
+- Each release has a `qualification.md` beside its installers. It lists every
+  installer's SHA-256 and the smoke test result for exactly that file in each
+  required environment: a clean Windows PC without developer tools or the
+  VC++ runtime, a Windows standard account, a Windows administrator, Ubuntu
+  GNOME, Fedora and macOS.
 
 ### Changed
 
@@ -67,6 +72,8 @@ All notable changes to ion are recorded here. The format follows
   `appmenu:minimize,maximize,close`. GTK's title bar also follows the system's
   light or dark style; the page inside the window stays dark.
 - Building ion from source needs Rust 1.92 or newer.
+- The install guide explains why Ubuntu's App Center can show a greyed
+  **Installed** button for ion's deb, and how to install or upgrade anyway.
 
 ### Fixed
 
