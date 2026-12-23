@@ -252,9 +252,14 @@ rules apply to Home and its components.
   that return a `confirm_*` status or take a `confirm_*` argument
   (`confirm_nonloopback` for a start or a setup save beyond loopback,
   `confirm_conflict` for autostart, `confirm_migration` for path changes,
-  `confirm_all` for a download, the `autostart` answer for deleting a preset
-  that auto-start starts, which names the reviewed facts); later two-phase
-  commands follow the same form. A refusal the UI acts on by its kind is a
+  `confirm_all` with the reviewed `plan` for a whole-repository download,
+  the `autostart` answer for deleting a preset that auto-start starts,
+  which names the reviewed facts); later two-phase commands follow the same
+  form. A whole-repository download goes ahead only while the plan it sends
+  back still matches: the commit, file count and byte total, and a
+  `plan_id` hash of the destination and every file's identity. Otherwise
+  the answer is the new plan marked `changed`, and `confirm_all` without a
+  matching plan downloads nothing. A refusal the UI acts on by its kind is a
   typed conflict: the error envelope's `details.kind` names it (`paths_busy`,
   `review_changed`, `settings_conflict`), facts about it are sibling keys of
   `details`, and the UI reads them through `src/lib/conflictKind.ts`, never
