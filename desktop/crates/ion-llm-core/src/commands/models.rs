@@ -3457,7 +3457,6 @@ mod tests {
             let api_url = format!("{url}?recursive=true");
             let mut errors = Vec::new();
             for call in 0..3 {
-                let started = Instant::now();
                 let error = match call {
                     0 => hf_api_get(&client, token, &api_url, "fixture/repo", "fixture lookup")
                         .await
@@ -3467,10 +3466,12 @@ mod tests {
                         .map(|_| ())
                         .unwrap_err(),
                 };
-                // A whoami that never answers costs its timeout, no more.
-                assert!(
-                    started.elapsed() < HF_WHOAMI_TIMEOUT + Duration::from_secs(1),
-                    "{status} {whoami}"
+                // Each call asks whoami once at most: one that never answers
+                // costs its timeout once, no more.
+                assert_eq!(
+                    asked.lock().unwrap().len(),
+                    if asks_whoami { call as usize + 1 } else { 0 },
+                    "{status} {whoami} call {call}"
                 );
                 errors.push(error);
             }
@@ -4866,7 +4867,9 @@ mod tests {
             ) {
                 return;
             }
-            let wait = Duration::from_millis(600);
+            // One wait ends near 2 s and two near 3.5 s: the bound lies
+            // between them, far from both.
+            let wait = Duration::from_secs(2);
             let runtime = tokio::runtime::Runtime::new().unwrap();
             let (_dir, root, model, path) = review_root("review-one-deadline");
             let state =
@@ -4878,7 +4881,7 @@ mod tests {
             let binding =
                 runtime.block_on(crate::commands::presets::removal::AUTOSTART_PRESET.lock());
             let holder = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(450));
+                std::thread::sleep(Duration::from_millis(1500));
                 drop(binding);
             });
             let started = Instant::now();
@@ -4895,7 +4898,12 @@ mod tests {
             holder.join().unwrap();
             drop(admission);
             assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
-            assert!(waited < Duration::from_millis(900), "waited {waited:?}");
+            assert!(waited < Duration::from_millis(2900), "waited {waited:?}");
+            // It waited for the shared deadline, not less.
+            assert!(
+                waited >= wait - Duration::from_millis(50),
+                "waited {waited:?}"
+            );
             assert!(model.exists());
         }
 

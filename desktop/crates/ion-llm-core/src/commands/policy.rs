@@ -638,8 +638,10 @@ mod tests {
             }
         }
     }
+    /// A deadline for calls whose providers answer at once: no test that
+    /// uses it is about a deadline, so a busy machine never reaches it.
     fn soon() -> Instant {
-        Instant::now() + Duration::from_secs(5)
+        Instant::now() + Duration::from_secs(60)
     }
     struct Many;
     impl Provider for Many {
