@@ -849,7 +849,8 @@ export const api = {
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),
   /** The last lines of the auto-start launcher's log, engine output included. */
   readAutostartLog: () => invoke<string[]>("read_autostart_log"),
-  /** The last 500 server log lines ion's backend keeps, ion's own lifecycle lines included, oldest first. */
+  /** The server log lines ion's backend keeps, ion's own lifecycle lines included, oldest first: the newest
+   *  500 and at most 1 MiB of text, which holds every line of ordinary output. Engine lines past 8 KiB arrive cut. */
   serverLog: () => invoke<LogEvent[]>("server_log"),
   /** Empties the kept server log; every window then receives `server://log-cleared`. */
   clearServerLog: () => invoke<void>("clear_server_log"),

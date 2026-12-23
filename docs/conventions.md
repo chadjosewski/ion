@@ -270,7 +270,13 @@ rules apply to Home and its components.
   `mlx_lm.server`), then content rules, then milestones and HTTP access lines.
   ion passes `--log-prefix` only when the binary's `--help` lists it and
   Recommended flags is on. Engine output is decoded lossily, so bad UTF-8
-  never ends the reader (`commands/server.rs`).
+  never ends the reader (`commands/server.rs`). A line longer than 8 KiB of
+  raw bytes is shown as soon as it passes that cap: its head, cut at a
+  character boundary, then `… [cut by ion]`; the rest of the line is read
+  and dropped. The marker holds no word the rules look for, so a cut line
+  keeps the class of its head (`golden/log-line-cut.json` holds it for both
+  sides' tests). The backend keeps the newest 500 lines and at most 1 MiB of
+  their text (`commands/server_log.rs`).
 - **C-11 Rust details.** An engine is a trait of associated functions chosen
   at compile time (`engine/mod.rs`, `InferenceEngine`). The engine never
   outlives ion: ion stops it on `RunEvent::Exit` (`src-tauri/src/lib.rs`),
