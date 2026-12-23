@@ -19,11 +19,12 @@ Result: **pass / fail** (circle one). A failed row is a fail; note why.
 | Window | Do | Expect | Seen |
 | --- | --- | --- | --- |
 | Terminal | Download `ion-llm_<version>_amd64.deb` and `SHA256SUMS.txt` from the draft; `sha256sum --ignore-missing -c SHA256SUMS.txt` | `<file>: OK`; first 12 characters of the digest on that file's `SHA256SUMS.txt` line: ______ | |
-| Files | With ion not installed, open the `.deb` (App Center opens) and install it there; then remove it with the `apt remove` command below. This row checks only App Center's first install; the next row is the install this run uses | **Install** is clickable and asks for the password; ion then appears in Activities | |
-| Terminal | `sudo apt install ./ion-llm_<version>_amd64.deb` | Only the `sudo` password prompt; apt finishes without errors | |
+| Files | With ion not installed, open the `.deb` (App Center opens) and install it there. This row checks only App Center's first install; the terminal install below is the one this run uses | **Install** is clickable and asks for the password; ion then appears in Activities | |
+| Terminal | `sudo apt remove "$(dpkg -S /usr/bin/ion-llm \| cut -d: -f1)"` | The package is removed | |
+| Terminal | `sudo apt install ./ion-llm_<version>_amd64.deb` | No elevation prompt other than `sudo`'s password (none if `sudo` still has it cached); apt finishes without errors | |
 | Activities | Search for ion and start it | ion's window opens on Home | |
 | ion | Open **Doctor**; work through failing rows | No failing row left, or each one listed with what was done; screenshot file name: ______ | |
-| Terminal | During one model download (**+ Download**), `pids=$(pgrep -d, -x ion-llm) && lsof -i -n -P -a -p "$pids"` (CHK-hosts); with `-n` every host shows as an IP address; name each with `getent hosts <address>` (Hugging Face's CDN gives a CDN server name) | Every line's COMMAND is `ion-llm`; only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
+| Terminal | During one model download (**+ Download**), `pids=$(pgrep -d, -x ion-llm) && lsof -i -n -P -a -p "$pids"` (CHK-hosts); with `-n` every host shows as an IP address; name each with `getent hosts <address>` (Hugging Face's CDN gives a CDN server name); an address with no reverse name prints nothing: record the bare address | Every line's COMMAND is `ion-llm`; only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
 | ion | Select the downloaded small model, **Start server**; send the request in [Check and start](../../install.md#check-and-start-2) | A non-empty `choices[0].message.content`: ______ | |
 | ion | Save a preset, set it as the auto-start default, **Settings → Auto-start on login → Install** | Settings shows the service installed | |
 | Terminal | `systemctl --user is-enabled ion-llm.service` | `enabled` | |
