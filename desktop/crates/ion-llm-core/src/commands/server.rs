@@ -1668,16 +1668,96 @@ fn spawn_log_reader<R>(
     });
 }
 
+/// The most raw bytes of one engine output line ion keeps, not counting its
+/// LF or CRLF. 8 KiB is far above typical engine lines (100 to 200 bytes) and
+/// is one fill of the reader's buffer. Longer output, such as verbose request
+/// dumps, a chat template printed on one line or progress written with `\r`
+/// only, is shown cut.
+pub(crate) const LOG_LINE_MAX_BYTES: usize = 8 * 1024;
+/// What ion puts after the kept head of a cut line. Display text only: it
+/// starts with no space and holds no word the log classes look for, so a cut
+/// line keeps the class of its head.
+pub(crate) const LOG_LINE_CUT_MARKER: &str = "\u{2026} [cut by ion]";
+
 /// Feed each line of `reader` to `on_line` until EOF or a read error.
+///
+/// A line longer than `LOG_LINE_MAX_BYTES` goes out as soon as it passes the
+/// cap: its head, cut at a character boundary, then `LOG_LINE_CUT_MARKER`.
+/// The rest of it is read and dropped up to its newline, so the engine never
+/// blocks on a full pipe and ion holds at most one capped line per stream.
 async fn read_lines<R: AsyncRead + Unpin>(reader: R, mut on_line: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
-    let mut raw = Vec::new();
+    // The line so far: at most the cap and a CRLF.
+    let mut raw = Vec::with_capacity(LOG_LINE_MAX_BYTES + 2);
+    // The line went out cut; its rest is dropped up to the newline.
+    let mut dropping = false;
     loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => on_line(decode_line(&raw)),
+        let buf = match reader.fill_buf().await {
+            Ok([]) => break,
+            Ok(buf) => buf,
+            Err(_) => return,
+        };
+        let newline = buf.iter().position(|&b| b == b'\n');
+        let taken = newline.map_or(buf.len(), |at| at + 1);
+        if !dropping {
+            let room = LOG_LINE_MAX_BYTES + 2 - raw.len();
+            raw.extend_from_slice(&buf[..taken.min(room)]);
+            let ended = newline.is_some() && taken <= room;
+            if over_cap(&raw, ended) {
+                let end = cut_point(&raw, LOG_LINE_MAX_BYTES);
+                on_line(String::from_utf8_lossy(&raw[..end]).into_owned() + LOG_LINE_CUT_MARKER);
+                raw.clear();
+                dropping = newline.is_none();
+            } else if ended {
+                on_line(decode_line(&raw));
+                raw.clear();
+            }
+        } else if newline.is_some() {
+            dropping = false;
         }
+        reader.consume(taken);
+    }
+    if !raw.is_empty() {
+        on_line(decode_line(&raw));
+    }
+}
+
+/// Whether the line in `raw` is longer than the cap. While the line goes
+/// on, a last CR may still turn out to start its CRLF.
+fn over_cap(raw: &[u8], ended: bool) -> bool {
+    let content = if ended {
+        let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+        line.strip_suffix(b"\r").unwrap_or(line).len()
+    } else if raw.ends_with(b"\r") {
+        raw.len() - 1
+    } else {
+        raw.len()
+    };
+    content > LOG_LINE_MAX_BYTES
+}
+
+/// Where to cut `raw` to keep at most `max` bytes without splitting a
+/// character: before the start of a character that would cross `max`. Bytes
+/// that are no valid character are cut at `max` and decoded lossily.
+pub(crate) fn cut_point(raw: &[u8], max: usize) -> usize {
+    if raw.len() <= max {
+        return raw.len();
+    }
+    let continues = |b: u8| b & 0xC0 == 0x80;
+    let mut start = max;
+    while start > 0 && max - start < 3 && continues(raw[start]) {
+        start -= 1;
+    }
+    let width = match raw[start] {
+        0xF0..=0xFF => 4,
+        0xE0..=0xEF => 3,
+        0xC0..=0xDF => 2,
+        _ => 1,
+    };
+    if start < max && start + width > max {
+        start
+    } else {
+        max
     }
 }
 
@@ -2910,6 +2990,218 @@ mod tests {
         let mut lines = Vec::new();
         read_lines(input, |line| lines.push(line)).await;
         assert_eq!(lines, ["first", "\u{FFFD}\u{FFFD} bad", "last"]);
+    }
+
+    /// Every line `read_lines` gives for `input`.
+    async fn lines_of(input: impl AsyncRead + Unpin) -> Vec<String> {
+        let mut lines = Vec::new();
+        read_lines(input, |line| lines.push(line)).await;
+        lines
+    }
+
+    /// The line ion shows for a longer line whose kept head is `head`.
+    fn cut(head: &str) -> String {
+        format!("{head}{LOG_LINE_CUT_MARKER}")
+    }
+
+    /// The frontend checks that a cut line keeps its head's class with the
+    /// marker in this file, so the two cannot drift apart.
+    #[test]
+    fn the_cut_marker_is_the_one_the_frontend_checks() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../golden/log-line-cut.json"
+        )))
+        .unwrap();
+        assert_eq!(fixture["marker"], LOG_LINE_CUT_MARKER);
+    }
+
+    #[tokio::test]
+    async fn a_long_unterminated_line_is_cut_and_the_next_line_arrives() {
+        let mut input = vec![b'x'; 1 << 20];
+        input.extend_from_slice(b"\nnext\r\nlast\n");
+        let lines = lines_of(&input[..]).await;
+        let head = "x".repeat(LOG_LINE_MAX_BYTES);
+        assert_eq!(
+            lines.len(),
+            3,
+            "one line each: {:?}",
+            lines.iter().map(String::len).collect::<Vec<_>>()
+        );
+        assert_eq!(lines[0], cut(&head));
+        assert_eq!(lines[1..], ["next", "last"]);
+    }
+
+    #[tokio::test]
+    async fn an_unterminated_tail_at_eof_is_bounded() {
+        let input = vec![b'y'; LOG_LINE_MAX_BYTES * 4];
+        let lines = lines_of(&input[..]).await;
+        assert_eq!(lines, [cut(&"y".repeat(LOG_LINE_MAX_BYTES))]);
+    }
+
+    /// A line of exactly the cap is kept whole, whichever way it ends and
+    /// however its ending arrives; one byte more is cut.
+    #[tokio::test]
+    async fn a_line_exactly_at_the_cap_is_not_cut() {
+        use tokio::io::AsyncReadExt;
+        let full = "x".repeat(LOG_LINE_MAX_BYTES);
+        let line = |end: &str| format!("{full}{end}after\n").into_bytes();
+        for end in ["\n", "\r\n"] {
+            assert_eq!(
+                lines_of(&line(end)[..]).await,
+                [full.as_str(), "after"],
+                "{end:?}"
+            );
+        }
+        // The CR and the LF reach the reader in separate reads.
+        let head = format!("{full}\r").into_bytes();
+        let split = (&head[..]).chain(&b"\nafter\n"[..]);
+        assert_eq!(
+            lines_of(split).await,
+            [full.as_str(), "after"],
+            "split CRLF"
+        );
+        // A CR that no LF follows is part of the line.
+        let split = (&head[..]).chain(&b"y\nafter\n"[..]);
+        assert_eq!(lines_of(split).await, [cut(&full), "after".into()]);
+        // At EOF, as before: an exact tail and one with a CR are whole.
+        assert_eq!(lines_of(full.as_bytes()).await, [full.as_str()]);
+        assert_eq!(lines_of(&head[..]).await, [full.as_str()]);
+        let over = format!("{full}z");
+        assert_eq!(lines_of(over.as_bytes()).await, [cut(&full)]);
+        let over = format!("{full}z\n");
+        assert_eq!(lines_of(over.as_bytes()).await, [cut(&full)]);
+    }
+
+    /// A character that straddles the cap is left out whole, wherever the cap
+    /// falls in it; invalid bytes there are decoded lossily, as elsewhere.
+    #[tokio::test]
+    async fn a_cut_never_splits_a_character() {
+        for ch in ["\u{e9}", "\u{2580}", "\u{1F600}"] {
+            for before in 0..=ch.len() {
+                let prefix = "a".repeat(LOG_LINE_MAX_BYTES - before);
+                let input = format!("{prefix}{ch}more\nnext\n");
+                let head = if before == ch.len() {
+                    format!("{prefix}{ch}")
+                } else {
+                    prefix
+                };
+                let what = format!("{ch} with {before} bytes before the cap");
+                let lines = lines_of(input.as_bytes()).await;
+                assert_eq!(lines, [cut(&head), "next".into()], "{what}");
+            }
+        }
+        let mut input = vec![b'a'; LOG_LINE_MAX_BYTES - 2];
+        input.extend_from_slice(&[0x80; 10]);
+        input.extend_from_slice(b"\nnext\n");
+        let head = format!("{}\u{FFFD}\u{FFFD}", "a".repeat(LOG_LINE_MAX_BYTES - 2));
+        assert_eq!(lines_of(&input[..]).await, [cut(&head), "next".into()]);
+    }
+
+    /// A reader that hands over one byte per read.
+    struct ByteByByte<'a>(&'a [u8]);
+
+    impl AsyncRead for ByteByByte<'_> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            if let Some((&first, rest)) = self.0.split_first() {
+                buf.put_slice(&[first]);
+                self.0 = rest;
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Lines come out the same whatever the reads look like: here every byte,
+    /// a CR before its LF included, arrives in a read of its own.
+    #[tokio::test]
+    async fn lines_are_the_same_one_byte_per_read() {
+        let full = "x".repeat(LOG_LINE_MAX_BYTES);
+        let near = "a".repeat(LOG_LINE_MAX_BYTES - 1);
+        let cases: [(String, Vec<String>); 7] = [
+            (format!("{full}\nnext\n"), vec![full.clone(), "next".into()]),
+            (
+                format!("{full}\r\nnext\n"),
+                vec![full.clone(), "next".into()],
+            ),
+            (
+                format!("{full}\ry\nnext\n"),
+                vec![cut(&full), "next".into()],
+            ),
+            (format!("{full}zz\nnext\n"), vec![cut(&full), "next".into()]),
+            (
+                format!("{near}\u{2580}more\nnext\n"),
+                vec![cut(&near), "next".into()],
+            ),
+            (format!("{full}\r"), vec![full.clone()]),
+            (format!("{full}{full}"), vec![cut(&full)]),
+        ];
+        for (input, expected) in cases {
+            let lines = lines_of(ByteByByte(input.as_bytes())).await;
+            assert_eq!(lines, expected, "{} bytes in", input.len());
+            assert_eq!(lines, lines_of(input.as_bytes()).await);
+        }
+    }
+
+    /// The head of a line longer than the cap reaches the sink as soon as the
+    /// cap is passed, once, while the reader keeps taking the rest of the line
+    /// from the pipe, so the engine never blocks on a full pipe.
+    #[tokio::test]
+    async fn a_cut_line_arrives_before_its_newline_and_the_pipe_keeps_draining() {
+        use tokio::io::AsyncWriteExt;
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_cut_line_arrives_early");
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root);
+        let recorder = Arc::new(crate::events::RecordingSink::default());
+        let (mut engine, reader) = tokio::io::duplex(64 * 1024);
+        spawn_log_reader(recorder.clone(), state.clone(), 4, "stderr", reader);
+        let messages = |events: Vec<IonEvent>| -> Vec<serde_json::Value> {
+            events
+                .iter()
+                .map(|event| serde_json::to_value(event).unwrap())
+                .collect()
+        };
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            engine.write_all(&vec![b'x'; 1 << 20]),
+        )
+        .await
+        .expect("the reader drains the pipe while the line goes on")
+        .unwrap();
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while seen.is_empty() && tokio::time::Instant::now() < deadline {
+            seen.extend(messages(recorder.take()));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        seen.extend(messages(recorder.take()));
+        let head = cut(&"x".repeat(LOG_LINE_MAX_BYTES));
+        assert_eq!(seen.len(), 1, "one line before the newline");
+        assert_eq!(seen[0]["message"], serde_json::json!(head));
+        engine.write_all(b"\nok\n").await.unwrap();
+        drop(engine);
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while seen.is_empty() && tokio::time::Instant::now() < deadline {
+            seen.extend(messages(recorder.take()));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(
+            (
+                &seen[0]["message"],
+                &seen[0]["server_id"],
+                &seen[0]["stream"]
+            ),
+            (
+                &serde_json::json!("ok"),
+                &serde_json::json!(4),
+                &serde_json::json!("stderr")
+            )
+        );
     }
 
     /// Engine output reaches the sink as `server://log` lines that carry

@@ -6,12 +6,21 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
-use super::server::LogEvent;
+use super::server::{cut_point, LogEvent, LOG_LINE_CUT_MARKER};
 use crate::events::{EventSink, IonEvent};
 use crate::{AppState, IonResult};
 
 /// How many lines the buffer keeps: the limit the desktop's own log uses.
 pub const LOG_CAPACITY: usize = 500;
+/// How many bytes of line text the buffer keeps. 500 typical lines (100 to 200
+/// bytes each) take a tenth of 1 MiB, and it holds at least 40 of the longest
+/// lines the engine reader passes on.
+pub const LOG_BYTE_CAPACITY: usize = 1024 * 1024;
+/// Line text longer than this is cut to it, at a character boundary, and the
+/// marker is appended. 32 KiB is above any engine line (8 KiB raw, at most
+/// three times that once invalid bytes are decoded), so only one of ion's own
+/// lines could reach it.
+pub const LOG_MESSAGE_MAX_BYTES: usize = 32 * 1024;
 
 /// The pop-out log window's label; the capabilities file names it too.
 pub const LOG_WINDOW: &str = "log";
@@ -20,8 +29,9 @@ const MAIN_WINDOW: &str = "main";
 const LOG_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
 pub const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
 
-/// The last `LOG_CAPACITY` log lines, engine output and ion's own `[ion]`
-/// lines alike, oldest first.
+/// The newest log lines, engine output and ion's own `[ion]` lines alike,
+/// oldest first: at most `LOG_CAPACITY` of them, holding at most
+/// `LOG_BYTE_CAPACITY` bytes of line text.
 #[derive(Default)]
 pub struct LogBuffer {
     lines: Mutex<Lines>,
@@ -30,6 +40,8 @@ pub struct LogBuffer {
 #[derive(Default)]
 struct Lines {
     kept: VecDeque<LogEvent>,
+    /// The bytes of the kept lines' text.
+    bytes: usize,
     /// The number the last recorded line got. Never reset, so a line recorded
     /// before a clear can never share a number with one recorded after it.
     last_seq: u64,
@@ -37,15 +49,29 @@ struct Lines {
 
 impl LogBuffer {
     /// Keeps `e` under the next number and returns it so numbered, dropping the
-    /// oldest line once the buffer is full. The number is taken under the same
-    /// lock as the line's place, so the buffer's order is the numbers' order.
+    /// oldest lines until it fits in the line and byte capacities. Text past
+    /// `LOG_MESSAGE_MAX_BYTES` is cut first, so the new line always fits. The
+    /// number is taken under the same lock as the line's place, so the
+    /// buffer's order is the numbers' order.
     pub fn push(&self, mut e: LogEvent) -> LogEvent {
+        if e.message.len() > LOG_MESSAGE_MAX_BYTES {
+            let end = cut_point(e.message.as_bytes(), LOG_MESSAGE_MAX_BYTES);
+            e.message.truncate(end);
+            e.message.push_str(LOG_LINE_CUT_MARKER);
+        }
+        let size = e.message.len();
         let mut lines = self.lines();
         lines.last_seq += 1;
         e.seq = lines.last_seq;
-        if lines.kept.len() >= LOG_CAPACITY {
-            lines.kept.pop_front();
+        while lines.kept.len() >= LOG_CAPACITY
+            || (!lines.kept.is_empty() && lines.bytes + size > LOG_BYTE_CAPACITY)
+        {
+            let Some(old) = lines.kept.pop_front() else {
+                break;
+            };
+            lines.bytes -= old.message.len();
         }
+        lines.bytes += size;
         lines.kept.push_back(e.clone());
         e
     }
@@ -61,6 +87,7 @@ impl LogBuffer {
     pub fn clear(&self) -> u64 {
         let mut lines = self.lines();
         lines.kept.clear();
+        lines.bytes = 0;
         lines.last_seq
     }
 
@@ -179,6 +206,93 @@ mod tests {
             payload,
             serde_json::json!({ "through": 7 }),
             "the event's payload"
+        );
+    }
+
+    fn line(message: String) -> LogEvent {
+        LogEvent {
+            id: Some(1),
+            stream: "stderr".into(),
+            message,
+            seq: 0,
+            server_id: 1,
+        }
+    }
+
+    fn kept_bytes(b: &LogBuffer) -> usize {
+        b.snapshot().iter().map(|e| e.message.len()).sum()
+    }
+
+    /// Long lines are dropped oldest first once their text passes the byte
+    /// capacity, before the line count is reached; a clear starts the count
+    /// of bytes over, and numbering is unchanged.
+    #[test]
+    fn buffer_keeps_at_most_its_byte_capacity() {
+        let b = LogBuffer::default();
+        let long = 8 * 1024;
+        let fill = |b: &LogBuffer| {
+            let mut last = 0;
+            for i in 0..(2 * LOG_BYTE_CAPACITY / long) {
+                last = b.push(line(format!("{i:0long$}"))).seq;
+            }
+            last
+        };
+        let last = fill(&b);
+        let kept = b.snapshot();
+        assert!(kept_bytes(&b) <= LOG_BYTE_CAPACITY, "{}", kept_bytes(&b));
+        assert!(
+            kept_bytes(&b) > LOG_BYTE_CAPACITY - long,
+            "{}",
+            kept_bytes(&b)
+        );
+        assert!(kept.len() < LOG_CAPACITY);
+        let seqs: Vec<u64> = kept.iter().map(|e| e.seq).collect();
+        let first = last - kept.len() as u64 + 1;
+        assert_eq!(
+            seqs,
+            (first..=last).collect::<Vec<u64>>(),
+            "the newest, in order"
+        );
+        assert_eq!(b.clear(), last);
+        let again = fill(&b);
+        assert_eq!(b.snapshot().len(), kept.len(), "a clear frees its bytes");
+        assert_eq!(b.snapshot()[0].seq, again - kept.len() as u64 + 1);
+    }
+
+    /// A line too long for the buffer is kept, and sent, cut with the marker,
+    /// so one line can never take the buffer past its byte capacity.
+    #[test]
+    fn a_line_longer_than_any_engine_line_is_cut_when_kept() {
+        let b = LogBuffer::default();
+        b.push(line("before".into()));
+        let text = format!("[ion] {}", "\u{2580}".repeat(LOG_BYTE_CAPACITY));
+        let sent = b.push(line(text.clone()));
+        let kept = b.snapshot();
+        assert_eq!(kept.last().unwrap().message, sent.message);
+        assert!(sent.message.ends_with(LOG_LINE_CUT_MARKER));
+        let head = sent.message.strip_suffix(LOG_LINE_CUT_MARKER).unwrap();
+        assert!(text.starts_with(head));
+        assert!(head.len() <= LOG_MESSAGE_MAX_BYTES && head.len() > LOG_MESSAGE_MAX_BYTES - 3);
+        assert_eq!(kept[0].message, "before");
+        assert!(kept_bytes(&b) <= LOG_BYTE_CAPACITY);
+    }
+
+    /// Text of exactly `LOG_MESSAGE_MAX_BYTES` is kept as it is; one byte more
+    /// is cut back to it.
+    #[test]
+    fn a_line_of_exactly_the_message_limit_is_kept_whole() {
+        let b = LogBuffer::default();
+        let exact = "m".repeat(LOG_MESSAGE_MAX_BYTES);
+        assert_eq!(b.push(line(exact.clone())).message, exact);
+        let over = format!("{exact}n");
+        assert_eq!(
+            b.push(line(over)).message,
+            format!("{exact}{LOG_LINE_CUT_MARKER}")
+        );
+        let kept: Vec<String> = b.snapshot().into_iter().map(|e| e.message).collect();
+        assert_eq!(
+            kept,
+            [exact.clone(), format!("{exact}{LOG_LINE_CUT_MARKER}")]
         );
     }
 

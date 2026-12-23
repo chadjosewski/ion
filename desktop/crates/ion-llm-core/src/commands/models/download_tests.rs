@@ -465,9 +465,13 @@ async fn no_more_is_written_than_the_repo_lists() {
             }
             let extra = 40_000;
             hub.fault(MODEL, Fault::Oversize { extra, declared });
+            sink.take();
             let error = home.download(&hub, &sink).await.unwrap_err();
             assert_eq!(error_json(error)["code"], "upstream.unavailable", "{what}");
             assert!(!exists(&home, MODEL), "{what}");
+            // A declared length that differs is refused before any byte.
+            let seen = progress_stays_within(&sink, 50_000, &what);
+            assert!(declared || seen > 0, "{what}: progress was reported");
             let written = fs::metadata(home.target().join(&part)).map_or(0, |m| m.len());
             assert!(written <= 50_000, "{what}: {written} bytes");
             if declared {
@@ -478,6 +482,51 @@ async fn no_more_is_written_than_the_repo_lists() {
             assert_eq!(read(&home, MODEL), weights, "{what}");
         }
     }
+}
+
+/// Checks that every progress event in `sink` stays within `size`, the one
+/// file's size, and returns how many there were.
+fn progress_stays_within(sink: &RecordingSink, size: u64, what: &str) -> usize {
+    let mut seen = 0;
+    for event in sink.take() {
+        if let IonEvent::DownloadProgress(p) = event {
+            assert!(p.bytes_done <= p.bytes_total, "{what}: {p:?}");
+            assert!(p.overall_bytes_done <= size, "{what}: {p:?}");
+            seen += 1;
+        }
+    }
+    seen
+}
+
+/// A server that answers a resume's Range with the whole file and more is
+/// held to the file's size.
+#[tokio::test]
+async fn an_oversized_whole_file_in_reply_to_a_range_stops_at_the_file_size() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-no-range-over"));
+    let weights = body(50_000, 1);
+    put_stored(&hub, MODEL, &weights);
+    hub.fault(MODEL, Fault::Cut(20_000));
+    let sink = RecordingSink::default();
+    home.download(&hub, &sink).await.unwrap_err();
+    let part = home.target().join(format!("{MODEL}.part"));
+    let kept = fs::metadata(&part).unwrap().len();
+    hub.fault(MODEL, Fault::IgnoreRangeOversize(40_000));
+    sink.take();
+    hub.take_fetched();
+    let error = home.download(&hub, &sink).await.unwrap_err();
+    assert_eq!(
+        hub.take_fetched(),
+        [format!("{MODEL} bytes={kept}-")],
+        "the second run resumed by Range"
+    );
+    assert_eq!(error_json(error)["code"], "upstream.unavailable");
+    assert!(!exists(&home, MODEL));
+    let written = fs::metadata(&part).map_or(0, |m| m.len());
+    assert!(written <= 50_000, "{written} bytes");
+    assert!(progress_stays_within(&sink, 50_000, "a whole file and more") > 0);
+    hub.fault(MODEL, None);
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, MODEL), weights);
 }
 
 #[tokio::test]

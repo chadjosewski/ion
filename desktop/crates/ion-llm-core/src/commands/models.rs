@@ -3397,6 +3397,46 @@ mod tests {
         assert_eq!(fs::read(&part).unwrap(), b"retained");
     }
 
+    /// A chunk that would pass the budget is neither written nor counted, and
+    /// a chunk that ends exactly at it is.
+    #[tokio::test]
+    async fn write_download_stream_never_writes_or_counts_past_its_budget() {
+        let root = TempDir::new("budget");
+        let part = root.path().join("model.gguf.part");
+        let cancel = AtomicBool::new(false);
+        for (chunks, budget, written, ok) in [
+            (&[&b"abc"[..], b"defgh"][..], 4, &b"abc"[..], false),
+            (&[&b"ab"[..], b"cd"][..], 4, b"abcd", true),
+            (&[&b"x"[..]][..], 0, b"", false),
+        ] {
+            let mut out = tokio::fs::File::create(&part).await.unwrap();
+            let mut stream =
+                futures_util::stream::iter(chunks.iter().map(|c| Ok::<_, io::Error>(c.to_vec())));
+            let mut counted = 0;
+            let result = write_download_stream(
+                &mut stream,
+                &mut out,
+                &part,
+                &cancel,
+                Some(budget),
+                |bytes| counted += bytes.len(),
+            )
+            .await;
+            drop(out);
+            let what = format!("{chunks:?} with a budget of {budget}");
+            match result {
+                Ok(()) => assert!(ok, "{what}"),
+                Err(error) => {
+                    assert!(!ok, "{what}: {error}");
+                    let code = serde_json::to_value(error).unwrap()["error"]["code"].clone();
+                    assert_eq!(code, "upstream.unavailable", "{what}");
+                }
+            }
+            assert_eq!(fs::read(&part).unwrap(), written, "{what}");
+            assert_eq!(counted, written.len(), "{what}");
+        }
+    }
+
     #[tokio::test]
     async fn resume_trusts_only_a_206_that_starts_where_the_part_ends() {
         // The rest of the file, as asked for.
