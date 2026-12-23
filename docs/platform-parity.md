@@ -281,7 +281,7 @@ Stop ([Windows process lifecycle](windows-process-lifecycle.md#readiness-unknown
 On Linux and macOS a Retry runs no owner check: ion trusts whatever answers on
 the port, as the first checks of a start do, although another process may hold
 the port by then. On macOS the MLX check sends its one-token completion,
-which names the model path, to that port. If the port's holder answers
+which names the model path, to that port, and if the port's holder answers
 `GET /health` with 503, ion stops its own engine as unable to serve. Linux could
 reuse its existing connection-owner check for a Retry; that is not built yet.
 
