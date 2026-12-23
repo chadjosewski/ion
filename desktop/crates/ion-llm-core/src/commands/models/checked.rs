@@ -412,7 +412,7 @@ impl CheckedDownload<'_> {
         let admission = cancellable_network(self.cancel, state.admit_paths_within(wait)).await?;
         let ion = super::ManagedModels::of(&*state.server.lock().await);
         let root = state.data_root.clone();
-        let deadline = Instant::now() + wait;
+        let deadline = admission.deadline();
         let cancel = Arc::clone(self.cancel);
         let dir = self.target.to_path_buf();
         let repo_id = self.repo_id.to_string();

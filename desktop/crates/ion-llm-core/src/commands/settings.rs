@@ -1415,7 +1415,7 @@ pub async fn update_paths(
         ));
     }
     let root = state.data_root.clone();
-    let deadline = state.storage_deadline();
+    let deadline = admission.deadline();
     let update = blocking(move || {
         // Keep admission locked even if the invoking window disappears during I/O.
         let _admission = admission;
@@ -4913,5 +4913,66 @@ mod tests {
             .unwrap();
         assert!(matches!(saved, super::PathsUpdate::Saved { paths } if paths == request));
         assert!(config.join("paths.json").is_file());
+    }
+    /// The path wait bounds admission and the storage mutex together: work
+    /// that holds admission for most of the wait and then lets go, while
+    /// other work holds the storage mutex, leaves Save paths only the rest
+    /// of the same wait, not a second whole one. Isolated: it holds the
+    /// process-wide storage mutex.
+    #[test]
+    fn save_paths_waits_for_both_path_locks_within_one_path_wait() {
+        use crate::error::ConflictKind;
+        use crate::paths::root_tests::{fixed, isolated, Stalled};
+        use std::sync::{mpsc, Arc};
+        use std::time::{Duration, Instant};
+        if !isolated(
+            "commands::settings::tests::save_paths_waits_for_both_path_locks_within_one_path_wait",
+        ) {
+            return;
+        }
+        let wait = Duration::from_secs(2);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = crate::commands::models::test_dirs::TempDir::new("one-path-wait");
+        let root = fixed(dir.path());
+        let config = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        let request = crate::paths::PathSettings {
+            models_dir: dir.path().join("models").to_string_lossy().into_owned(),
+            venv_path: None,
+            llama_server_path: None,
+            settings_path: config.join("settings.json").to_string_lossy().into_owned(),
+            presets_path: config.join("presets.json").to_string_lossy().into_owned(),
+        };
+        let state =
+            crate::AppState::with_data_root(crate::Extensions::none(), root).with_path_wait(wait);
+        let storage = Stalled::holding(|| crate::paths::storage_mutex().lock().unwrap());
+        let (held, admission_held) = mpsc::channel();
+        let admission = Arc::clone(&state.path_change_lock);
+        let holder = std::thread::spawn(move || {
+            let guard = admission.blocking_lock_owned();
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(guard);
+        });
+        admission_held.recv().unwrap();
+
+        let started = Instant::now();
+        let saved = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                super::update_paths(request, true, state.clone()),
+            )
+            .await
+        });
+        let took = started.elapsed();
+        holder.join().unwrap();
+        storage.release();
+        let error = saved
+            .expect("Save paths gave up while the storage mutex was held")
+            .expect_err("the storage mutex is still held");
+        assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
+        // One wait ends at 2 s; an admission wait followed by a whole storage
+        // wait would end at 3.5 s.
+        assert!(took < Duration::from_millis(2900), "busy after {took:?}");
     }
 }

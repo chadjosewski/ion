@@ -746,7 +746,7 @@ pub async fn delete_model(
     let admission = state.admit_paths().await?;
     let ion = ManagedModels::of(&*state.server.lock().await);
     let root = state.data_root.clone();
-    let deadline = state.storage_deadline();
+    let deadline = admission.deadline();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
         delete_model_sync(&root, &path, &ion, &plan_id, include_optional, deadline)
@@ -783,7 +783,7 @@ fn delete_model_sync(
 pub async fn delete_plan(state: AppState, path: String) -> IonResult<DeletePlan> {
     let admission = state.admit_paths().await?;
     let root = state.data_root.clone();
-    let deadline = state.storage_deadline();
+    let deadline = admission.deadline();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
         delete_plan_sync(&root, &path, deadline)

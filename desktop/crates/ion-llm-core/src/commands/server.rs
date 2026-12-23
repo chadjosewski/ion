@@ -483,12 +483,12 @@ pub async fn get_server_state(state: AppState) -> IonResult<ServerState> {
 /// the worker begins no write at or after the deadline, though it keeps the
 /// lock until it returns, so path changes meanwhile report busy.
 pub(crate) async fn prepare_start(
-    admission: tokio::sync::OwnedMutexGuard<()>,
+    admission: crate::state::PathAdmission,
     root: DataRoot,
     config: ServerConfig,
     want_grammar: bool,
     deadline: std::time::Instant,
-) -> IonResult<(tokio::sync::OwnedMutexGuard<()>, Resolved)> {
+) -> IonResult<(crate::state::PathAdmission, Resolved)> {
     let (admission, resolved) = tokio::time::timeout_at(
         deadline.into(),
         tokio::task::spawn_blocking(move || {
@@ -4035,6 +4035,40 @@ mod tests {
             .unwrap(),
             Decision::admit()
         );
+    }
+
+    /// A Start pressed while earlier path work holds the path admission
+    /// lock reports busy within the path wait, before it probes the port or
+    /// touches the server, and keeps no lock once it gave up.
+    #[tokio::test]
+    async fn a_start_while_path_work_holds_admission_reports_busy_and_changes_nothing() {
+        use crate::error::ConflictKind;
+        use crate::events::RecordingSink;
+        use crate::paths::root_tests::{files, temp_root, Stalled};
+        let (dir, root) = temp_root("start-busy");
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root)
+            .with_path_wait(Duration::from_millis(40));
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": dir.path().join("absent.gguf"), "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap();
+        let sink = Arc::new(RecordingSink::default());
+        let admission = Arc::clone(&state.path_change_lock);
+        let stalled = Stalled::holding(move || admission.blocking_lock_owned());
+        let started = tokio::time::timeout(
+            Duration::from_secs(10),
+            start_server(state.clone(), sink.clone(), config.clone(), None, None),
+        )
+        .await
+        .expect("Start gave up while the stalled work held admission");
+        let error = started.map(|_| ()).expect_err("admission is still held");
+        assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
+        assert!(sink.take().is_empty(), "no server event");
+        assert!(files(dir.path()).is_empty(), "no file written");
+        assert!(state.server.lock().await.start_blocker().is_none());
+        stalled.release();
+        // The Start that gave up holds nothing: the next one is admitted.
+        state.admit_paths().await.expect("admission is free again");
     }
 
     /// A start's preparation that stalls (here on Settings, while a read of

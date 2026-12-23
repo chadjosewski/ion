@@ -354,8 +354,10 @@ impl AppState {
 
     /// The path admission lock, waited for `path_wait` at most: then the
     /// command gives up with `IonError::paths_busy` and has changed nothing.
-    /// A wait that gave up never takes the lock later.
-    pub(crate) async fn admit_paths(&self) -> IonResult<OwnedMutexGuard<()>> {
+    /// A wait that gave up never takes the lock later. The admission's
+    /// deadline, fixed before the wait, also bounds the storage mutex, so
+    /// both waits together last `path_wait` at most.
+    pub(crate) async fn admit_paths(&self) -> IonResult<PathAdmission> {
         self.admit_paths_within(self.path_wait).await
     }
 
@@ -363,16 +365,30 @@ impl AppState {
     pub(crate) async fn admit_paths_within(
         &self,
         wait: std::time::Duration,
-    ) -> IonResult<OwnedMutexGuard<()>> {
-        tokio::time::timeout(wait, self.path_change_lock.clone().lock_owned())
-            .await
-            .map_err(|_| IonError::paths_busy())
+    ) -> IonResult<PathAdmission> {
+        let deadline = std::time::Instant::now() + wait;
+        let guard =
+            tokio::time::timeout_at(deadline.into(), self.path_change_lock.clone().lock_owned())
+                .await
+                .map_err(|_| IonError::paths_busy())?;
+        Ok(PathAdmission {
+            _guard: guard,
+            deadline,
+        })
     }
+}
 
-    /// The deadline for the storage mutex of a path-changing command that
-    /// holds the admission lock: `path_wait` from now.
-    pub(crate) fn storage_deadline(&self) -> std::time::Instant {
-        std::time::Instant::now() + self.path_wait
+/// The path admission lock, held until dropped, and the deadline its wait
+/// started with: the storage mutex is waited for until the same deadline.
+pub(crate) struct PathAdmission {
+    _guard: OwnedMutexGuard<()>,
+    deadline: std::time::Instant,
+}
+
+impl PathAdmission {
+    /// The deadline of this admission's wait, for `paths::storage_by`.
+    pub(crate) fn deadline(&self) -> std::time::Instant {
+        self.deadline
     }
 }
 
