@@ -18,16 +18,18 @@ Result: **pass / fail** (circle one). A failed row is a fail; note why.
 
 | Window | Do | Expect | Seen |
 | --- | --- | --- | --- |
-| Terminal | Download `ion-llm_<version>_amd64.deb` and `SHA256SUMS.txt` from the draft; `sha256sum --ignore-missing -c SHA256SUMS.txt` | `<file>: OK`; first 12 characters of the SHA-256: ______ | |
+| Terminal | Download `ion-llm_<version>_amd64.deb` and `SHA256SUMS.txt` from the draft; `sha256sum --ignore-missing -c SHA256SUMS.txt` | `<file>: OK`; first 12 characters of the digest on that file's `SHA256SUMS.txt` line: ______ | |
 | Terminal | `sudo apt install ./ion-llm_<version>_amd64.deb` | Only the `sudo` password prompt; apt finishes without errors | |
 | Activities | Search for ion and start it | ion's window opens on Home | |
-| ion | Open **Doctor**; work through failing rows | No failing row left, or each one listed with what was done | |
-| ion | Download a small model, select it, **Start server**; send the request in [Check and start](../../install.md#check-and-start-2) | A non-empty `choices[0].message.content`: ______ | |
+| ion | Open **Doctor**; work through failing rows | No failing row left, or each one listed with what was done; screenshot file name: ______ | |
+| Terminal | During one model download (**+ Download**), `lsof -i -a -p <pid of ion-llm>` (CHK-hosts) | Only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
+| ion | Select the downloaded small model, **Start server**; send the request in [Check and start](../../install.md#check-and-start-2) | A non-empty `choices[0].message.content`: ______ | |
 | ion | Save a preset, set it as the auto-start default, **Settings → Auto-start on login → Install** | Settings shows the service installed | |
 | Terminal | `systemctl --user is-enabled ion-llm.service` | `enabled` | |
 | GNOME | Sign out and in; then in a terminal `systemctl --user is-active ion-llm.service` and the same request | `active`; a non-empty completion | |
 | ion | **Settings → Auto-start on login → Remove**; quit ion | The service is gone; the engine stops | |
 | Terminal | `sudo apt remove "$(dpkg -S /usr/bin/ion-llm \| cut -d: -f1)"`; `command -v ion-llm` | The package is removed; no output | |
+| Terminal | `ls -A ~/.config/com.ion-llm.app ~/.local/share/com.ion-llm.app ~/.local/state/com.ion-llm.app/logs`; `test -e ~/.config/systemd/user/ion-llm.service; echo $?` | ion's data stays, `engine.key` among it ([what remains](../../install.md#uninstall-2)); `1` for the unit; contents: ______ | |
 
 ## Notes
 
