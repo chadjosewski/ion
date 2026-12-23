@@ -22,7 +22,10 @@ How to use them:
   lists and account names stay there; do not commit filled checklists, keys,
   tokens, account details or GPU identifiers here.
 - Fill every blank. A step that cannot be done is a failure, with a note
-  saying why; never leave it empty.
+  saying why; never leave it empty. One exception: a clean-PC run stopped
+  because its first check found a VC++ runtime or developer tools is
+  invalid, not a failure. Record what was found and repeat the run on a
+  clean machine; its row is filled only from that run.
 - A platform whose checklist has a failed step leaves the release and is
   marked "source build only" in the README status table: delete its
   installers from the draft. Its rows in `qualification.md` say

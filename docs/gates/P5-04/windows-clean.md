@@ -16,7 +16,7 @@ the installer brings. It fills the qualification row "Windows, clean PC".
 | Machine (VM, PC or Windows Sandbox), Windows edition and build | |
 | Account type | |
 
-Result: **pass / fail** (circle one). If the first row finds a VC++ runtime or
+Result: **pass / fail / invalid** (circle one). If the first row finds a VC++ runtime or
 developer tools, the run is invalid, not a fail: write here what was found,
 stop, and repeat the run on a clean machine. The qualification row stays empty
 until a clean run is done.
