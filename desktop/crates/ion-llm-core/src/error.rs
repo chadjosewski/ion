@@ -38,9 +38,22 @@ pub enum ErrorCode {
 pub enum ConflictKind {
     /// Earlier model or path work still holds the path locks.
     PathsBusy,
+    /// What a confirmed operation would do differs from what the user
+    /// reviewed; `changed` lists the parts (`ReviewChange`).
+    ReviewChanged,
     /// A Settings save changed a field that changed on disk since its copy
     /// was read; nothing was written.
     SettingsConflict,
+}
+
+/// A part of a delete review that changed since the user saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewChange {
+    /// The files the delete removes, offers or keeps.
+    Files,
+    /// What uses the model: presets, Settings, auto-start or a server.
+    Usage,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -117,6 +130,20 @@ impl IonError {
             ConflictKind::PathsBusy,
             "ion is still finishing an earlier model or path change, so nothing was changed. Try again in a moment; if this keeps happening, restart ion.".into(),
             serde_json::Map::new(),
+        )
+    }
+
+    /// The delete the user confirmed is not the one they reviewed: `changed`
+    /// says which parts differ. Nothing was changed; the review is shown again.
+    pub fn review_changed(changed: &[ReviewChange]) -> Self {
+        let facts = serde_json::Map::from_iter([(
+            "changed".into(),
+            serde_json::to_value(changed).expect("review changes serialize"),
+        )]);
+        Self::typed_conflict(
+            ConflictKind::ReviewChanged,
+            "What deleting this model removes or breaks changed since you reviewed it, so nothing was deleted. Review the delete again.".into(),
+            facts,
         )
     }
 
@@ -261,6 +288,25 @@ mod tests {
         );
         assert_eq!(IonError::conflict("x".into()).conflict_kind(), None);
         assert_eq!(IonError::Cancelled.conflict_kind(), None);
+    }
+
+    #[test]
+    fn a_changed_delete_review_is_a_retryable_conflict_naming_what_changed() {
+        let changed = IonError::review_changed(&[ReviewChange::Usage]);
+        assert_eq!(changed.conflict_kind(), Some(ConflictKind::ReviewChanged));
+        let value = serde_json::to_value(&changed).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+        assert!(value["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+        assert_eq!(
+            value["error"]["details"],
+            serde_json::json!({"kind": "review_changed", "changed": ["usage"]})
+        );
+        let both = IonError::review_changed(&[ReviewChange::Files, ReviewChange::Usage]);
+        assert_eq!(
+            serde_json::to_value(&both).unwrap()["error"]["details"],
+            serde_json::json!({"kind": "review_changed", "changed": ["files", "usage"]})
+        );
     }
 
     #[test]
