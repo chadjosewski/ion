@@ -2837,7 +2837,7 @@ mod tests {
             } else {
                 Vec::new()
             };
-            assert_eq!(asked, expected, "{status} {extra_headers} {whoami}");
+            assert_eq!(asked, expected, "{status} {whoami}");
             for error in errors {
                 let payload = serde_json::to_value(&error).unwrap();
                 assert_eq!(payload["error"]["code"], code, "{payload}");
