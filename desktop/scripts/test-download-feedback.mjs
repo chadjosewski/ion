@@ -209,12 +209,14 @@ await work;
 const all = fixture({ llama: true });
 work = all.start();
 assert.equal(all.requests[0].args[2], false);
-all.requests[0].resolve({ status: "confirm_all", total_files: 3, total_bytes: 42 });
+const plan = { total_files: 3, total_bytes: 42, revision: "a".repeat(40), plan_id: "b".repeat(40) };
+all.requests[0].resolve({ status: "confirm_all", ...plan });
 await work;
 assert.equal(all.state(), null);
-assert.equal(all.context.pendingAll.files, 3);
+assert.deepEqual({ ...all.context.pendingAll.plan }, plan);
 work = all.start();
 assert.equal(all.requests[1].args[2], true);
+assert.deepEqual({ ...all.requests[1].args[4] }, plan);
 all.requests[1].resolve(finished());
 await work;
 for (const change of ["selection", "path"]) {
@@ -222,7 +224,7 @@ for (const change of ["selection", "path"]) {
   const pending = f.start();
   if (change === "path") f.useAppStore.setState({ pathsRevision: 2 });
   f.invalidateConfirmation();
-  f.requests[0].resolve({ status: "confirm_all", total_files: 3, total_bytes: 42 });
+  f.requests[0].resolve({ status: "confirm_all", ...plan });
   await pending;
   assert.equal(f.context.pendingAll, null);
   assert.equal(f.state(), null);
