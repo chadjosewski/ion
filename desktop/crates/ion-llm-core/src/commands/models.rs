@@ -3814,6 +3814,8 @@ mod tests {
             cmd.arg0("mlx_lm.server").args(["-c", "read line"]);
             cmd
         };
+        // Not while a port test has dropped a listener this child would keep.
+        let forking = crate::commands::server::FORKS.blocking_read();
         let mut child = cmd
             .args(["--draft-model", "draft.gguf"])
             .current_dir(root.path())
@@ -3821,6 +3823,7 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        drop(forking);
         // A child may show its parent's command line until it runs its own.
         let deadline = Instant::now() + Duration::from_secs(10);
         let found = loop {

@@ -3895,11 +3895,19 @@ mod tests {
     async fn the_bind_probe_tells_a_taken_port_from_an_address_not_on_this_computer() {
         // A child another test forked meanwhile would keep `listener` bound after the drop.
         let _no_forks = FORKS.write().await;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::InUse);
-        drop(listener);
-        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Free);
+        let port = on_a_free_port(async |port| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+            assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::InUse);
+            drop(listener);
+            match bind_probe("127.0.0.1", port).await {
+                BindProbe::InUse => None,
+                free => {
+                    assert_eq!(free, BindProbe::Free);
+                    Some(port)
+                }
+            }
+        })
+        .await;
         // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it.
         assert_eq!(bind_probe("192.0.2.1", port).await, BindProbe::NotHere);
     }
@@ -4062,12 +4070,75 @@ mod tests {
             .first()
             .and_then(|f| f.limit.as_deref())
     }
+    /// Whether `check` stops at the port: something holds it.
+    fn reports_the_port_taken(check: &LaunchCheck) -> bool {
+        check
+            .decision
+            .findings
+            .first()
+            .is_some_and(|finding| finding.field == "port")
+    }
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
             .port()
+    }
+
+    /// The most ports `on_a_free_port` tries.
+    const FREE_PORT_ATTEMPTS: usize = 20;
+
+    /// Runs `attempt` on a port that was free a moment ago, until one attempt
+    /// finds it still free. The attempt gives None only when its check
+    /// reports the port taken. Another test or program can take a released
+    /// port before the check, so a taken port is retried with another one,
+    /// `FREE_PORT_ATTEMPTS` times at most: a check that reports every port
+    /// taken still fails.
+    pub(super) async fn on_a_free_port<T>(attempt: impl AsyncFnMut(u16) -> Option<T>) -> T {
+        match free_port_within(FREE_PORT_ATTEMPTS, attempt).await {
+            Some(done) => done,
+            None => panic!("each of {FREE_PORT_ATTEMPTS} free ports was reported taken"),
+        }
+    }
+
+    async fn free_port_within<T>(
+        attempts: usize,
+        mut attempt: impl AsyncFnMut(u16) -> Option<T>,
+    ) -> Option<T> {
+        for _ in 0..attempts {
+            if let Some(done) = attempt(free_port()).await {
+                return Some(done);
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn on_a_free_port_retries_until_one_attempt_is_free() {
+        let _no_forks = FORKS.write().await;
+        // The first port is taken before its check, as another test may take it.
+        let (mut tried, mut held) = (Vec::new(), None);
+        let port = on_a_free_port(async |port| {
+            tried.push(port);
+            if tried.len() == 1 {
+                held = std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+            }
+            (bind_probe("127.0.0.1", port).await == BindProbe::Free).then_some(port)
+        })
+        .await;
+        assert!(tried.len() >= 2, "{tried:?}");
+        assert_eq!((tried.last(), held.is_some()), (Some(&port), true));
+        assert_ne!(port, tried[0]);
+        drop(held);
+        // A check that reports every port taken fails after the last attempt.
+        let mut attempts = 0;
+        let never = free_port_within(FREE_PORT_ATTEMPTS, async |_| {
+            attempts += 1;
+            None::<()>
+        })
+        .await;
+        assert_eq!((never, attempts), (None, FREE_PORT_ATTEMPTS));
     }
 
     #[tokio::test]
@@ -4233,69 +4304,71 @@ mod tests {
                 text: "engine".into(),
             }))
         };
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = taken.local_addr().unwrap().port();
         let text = |check: LaunchCheck| check.decision.findings[0].text.clone();
         let both = setup::Setup::new(setup::SetupReads {
             remote_key: key,
             engine,
         });
-        assert_eq!(
-            text(
-                check_launch_in(
-                    &ext,
-                    &root,
-                    &slot,
-                    &both,
-                    &no_sign_in(),
-                    config_on("127.0.0.1", port),
-                    false
-                )
-                .await
-                .unwrap()
-            ),
-            "key"
-        );
         let engine_only = setup::Setup::new(setup::SetupReads {
             engine,
             ..setup::SetupReads::fine()
         });
-        let check = check_launch_in(
-            &ext,
-            &root,
-            &slot,
-            &engine_only,
-            &no_sign_in(),
-            config_on("127.0.0.1", port),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            check.decision.findings[0].field, "port",
-            "the port comes before the engine"
-        );
-        drop(taken);
-        let after = setup::Setup::new(setup::SetupReads {
-            engine,
-            ..setup::SetupReads::fine()
-        });
-        assert_eq!(
-            text(
-                check_launch_in(
-                    &ext,
-                    &root,
-                    &slot,
-                    &after,
-                    &no_sign_in(),
-                    config_on("127.0.0.1", port),
-                    false
-                )
-                .await
-                .unwrap()
-            ),
-            "engine"
-        );
+        on_a_free_port(async |port| {
+            let taken = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+            assert_eq!(
+                text(
+                    check_launch_in(
+                        &ext,
+                        &root,
+                        &slot,
+                        &both,
+                        &no_sign_in(),
+                        config_on("127.0.0.1", port),
+                        false
+                    )
+                    .await
+                    .unwrap()
+                ),
+                "key"
+            );
+            let check = check_launch_in(
+                &ext,
+                &root,
+                &slot,
+                &engine_only,
+                &no_sign_in(),
+                config_on("127.0.0.1", port),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                check.decision.findings[0].field, "port",
+                "the port comes before the engine"
+            );
+            drop(taken);
+            let after = setup::Setup::new(setup::SetupReads {
+                engine,
+                ..setup::SetupReads::fine()
+            });
+            let check = check_launch_in(
+                &ext,
+                &root,
+                &slot,
+                &after,
+                &no_sign_in(),
+                config_on("127.0.0.1", port),
+                false,
+            )
+            .await
+            .unwrap();
+            if reports_the_port_taken(&check) {
+                return None;
+            }
+            assert_eq!(text(check), "engine");
+            Some(())
+        })
+        .await;
         let unsplittable = setup::Setup::new(setup::SetupReads {
             engine: |_, _| {
                 Err(IonError::validation(
@@ -4304,31 +4377,39 @@ mod tests {
             },
             ..setup::SetupReads::fine()
         });
-        assert!(
-            check_launch_in(
+        let split = on_a_free_port(async |port| {
+            match check_launch_in(
                 &ext,
                 &root,
                 &slot,
                 &unsplittable,
                 &no_sign_in(),
-                config_on("127.0.0.1", free_port()),
-                false
+                config_on("127.0.0.1", port),
+                false,
             )
             .await
-            .is_err(),
-            "a configuration error stays an error"
-        );
-        let remote = check_launch_in(
-            &ext,
-            &root,
-            &slot,
-            &fine_setup(),
-            &no_sign_in(),
-            config_on("0.0.0.0", free_port()),
-            false,
-        )
-        .await
-        .unwrap();
+            {
+                Ok(check) if reports_the_port_taken(&check) => None,
+                other => Some(other),
+            }
+        })
+        .await;
+        assert!(split.is_err(), "a configuration error stays an error");
+        let remote = on_a_free_port(async |port| {
+            let check = check_launch_in(
+                &ext,
+                &root,
+                &slot,
+                &fine_setup(),
+                &no_sign_in(),
+                config_on("0.0.0.0", port),
+                false,
+            )
+            .await
+            .unwrap();
+            (!reports_the_port_taken(&check)).then_some(check)
+        })
+        .await;
         assert_eq!(
             remote.decision.is_refusal(),
             cfg!(target_os = "macos"),
