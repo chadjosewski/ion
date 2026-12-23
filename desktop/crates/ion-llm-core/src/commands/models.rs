@@ -822,13 +822,18 @@ pub async fn delete_model(
 ) -> IonResult<()> {
     // No auto-start install or re-bind lands between the check and the
     // delete. Install holds this across scheduler work, so the wait is bounded.
-    let binding = tokio::time::timeout(
-        state.path_wait,
+    // One deadline, fixed here, bounds it, admission and the storage mutex:
+    // together they wait `path_wait` at most.
+    let deadline = std::time::Instant::now() + state.path_wait;
+    let binding = tokio::time::timeout_at(
+        deadline.into(),
         crate::commands::presets::removal::AUTOSTART_PRESET.lock(),
     )
     .await
     .map_err(|_| IonError::paths_busy())?;
-    let admission = state.admit_paths().await?;
+    let admission = state
+        .admit_paths_within(deadline.saturating_duration_since(std::time::Instant::now()))
+        .await?;
     let ion = ManagedModels::of(&*state.server.lock().await);
     let root = state.data_root.clone();
     let deadline = admission.deadline();
