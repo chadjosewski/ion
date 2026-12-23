@@ -358,22 +358,16 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
     #[cfg(not(unix))]
     let _keep_stop_channel = stop_tx;
 
-    // The launcher recovers a crashed serve itself (the task, unit and plist
-    // carry no restart rule), unless the user turned recovery off or a
-    // v0.1.0 task or unit still restarts it natively. An unreadable settings
-    // file means one serve.
-    let limit = match crate::commands::settings::get_settings_sync(root) {
-        Ok(settings) => recovery_limit(
-            settings.autostart_recovery,
-            crate::commands::settings::autostart_native_restarts(root),
-        ),
-        Err(_) => 1,
-    };
+    let limit = recovery_limit_step(root, &mut stop, RECOVERY_READ_TIMEOUT, read_recovery).await;
     let mut completed = 0;
     let code = loop {
         if *stop.borrow() {
             break 0;
         }
+        // None: Stop arrived during the read.
+        let Some(limit) = limit else {
+            break 0;
+        };
         let started = std::time::Instant::now();
         let code = serve(root, id.clone(), log, &mut stop, ext).await;
         completed = next_completed(completed, started.elapsed());
@@ -407,6 +401,78 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
         launcher_event(Level::INFO, "Launcher stop requested.");
     }
     code
+}
+
+/// How long the launcher waits for the recovery setting before it serves once.
+const RECOVERY_READ_TIMEOUT: std::time::Duration =
+    crate::launch_policy::machine_policy::READ_TIMEOUT;
+
+/// The recovery setting, or why Settings could not be read, and whether a
+/// v0.1.0 task or unit still restarts the launcher natively.
+type RecoveryRead = (crate::IonResult<Option<bool>>, bool);
+
+/// Reads Settings without the storage mutex, so a read that never returns
+/// (a share that stopped answering) holds up none of the launcher's later
+/// reads. The launcher only reads, and Settings files are replaced whole.
+fn read_recovery(root: &DataRoot) -> RecoveryRead {
+    (
+        crate::commands::settings::load_settings_internal(root)
+            .map(|settings| settings.autostart_recovery),
+        crate::commands::settings::autostart_native_restarts(root),
+    )
+}
+
+/// The serves this run may start. The launcher recovers a crashed serve
+/// itself (the task, unit and plist carry no restart rule), unless the user
+/// turned recovery off or a v0.1.0 task or unit still restarts it natively.
+/// `read` runs in a worker for `wait` at most: a Settings file that cannot be
+/// read, or not in time, means one serve. None when Stop arrived meanwhile.
+async fn recovery_limit_step(
+    root: &DataRoot,
+    stop: &mut Stop,
+    wait: std::time::Duration,
+    read: impl FnOnce(&DataRoot) -> RecoveryRead + Send + 'static,
+) -> Option<u8> {
+    let root = root.clone();
+    let read = tokio::task::spawn_blocking(move || read(&root));
+    match cancellable(stop, tokio::time::timeout(wait, read)).await? {
+        Ok(Ok((Ok(setting), native))) => Some(recovery_limit(setting, native)),
+        Ok(Ok((Err(_), _)) | Err(_)) => Some(1),
+        Err(_) => {
+            launcher_event(
+                Level::WARN,
+                "Could not read Settings in time; this run serves once.",
+            );
+            Some(1)
+        }
+    }
+}
+
+/// The preset binding check, given `wait` to finish: the exit code when the
+/// launcher ends here, or None to go on. 0 when Stop arrived; 4 when the
+/// check refused the binding; 1, a failure, when it could not finish in
+/// time (a Settings read that stalls), as no binding was refused.
+async fn binding_step(
+    stop: &mut Stop,
+    wait: std::time::Duration,
+    check: impl FnOnce() -> crate::IonResult<()> + Send + 'static,
+) -> Option<i32> {
+    let check = tokio::task::spawn_blocking(check);
+    match cancellable(stop, tokio::time::timeout(wait, check)).await {
+        None => Some(0),
+        Some(Ok(Ok(Ok(())))) => None,
+        Some(Ok(Ok(Err(_)))) => {
+            launcher_event(Level::WARN, "Launch refused by the preset binding check.");
+            Some(4)
+        }
+        Some(Ok(Err(_)) | Err(_)) => {
+            launcher_event(
+                Level::ERROR,
+                "Could not finish the preset binding check in time.",
+            );
+            Some(1)
+        }
+    }
 }
 
 /// The Windows stop request: a watch on this user's session stop event, or
@@ -479,22 +545,12 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
     let config = preset.server_config();
     let guard_config = config.clone();
     let guard_root = root.clone();
-    let admitted = cancellable(stop, async {
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::task::spawn_blocking(move || {
-                crate::net::validate_preset_for_autostart(&guard_root, &preset, &guard_config)
-            }),
-        )
-        .await
+    if let Some(code) = binding_step(stop, Duration::from_secs(10), move || {
+        crate::net::validate_preset_for_autostart(&guard_root, &preset, &guard_config)
     })
-    .await;
-    if admitted.is_none() {
-        return 0;
-    }
-    if !matches!(admitted, Some(Ok(Ok(Ok(()))))) {
-        launcher_event(Level::WARN, "Launch refused by the preset binding check.");
-        return 4;
+    .await
+    {
+        return code;
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(FILE_WAIT_SECS);
     launcher_event(Level::INFO, "Waiting for the engine and model files.");
@@ -2243,5 +2299,156 @@ mod tests {
             ["Engine exited.", "Engine stopped by launch policy."]
         );
         assert_eq!(events[0]["fields"]["exit_code"], 3);
+    }
+
+    /// A data root the recovery step is handed but its test read never opens.
+    fn unused_root() -> DataRoot {
+        crate::paths::root_tests::fixed(&std::env::temp_dir().join("ion-llm-unused-root"))
+    }
+
+    /// A recovery read that blocks until its test lets it go.
+    fn stalled_read() -> (
+        std::sync::mpsc::Sender<()>,
+        impl FnOnce(&DataRoot) -> RecoveryRead + Send + 'static,
+    ) {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        (release, move |_: &DataRoot| {
+            let _ = wait.recv();
+            (Ok(Some(true)), false)
+        })
+    }
+
+    #[tokio::test]
+    async fn a_recovery_read_that_stalls_serves_once_in_time() {
+        let dir = TempDir::new("launcher-recovery-stall");
+        let _logs = test_logs(dir.path());
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let (release, read) = stalled_read();
+        let limit = tokio::time::timeout(
+            Duration::from_secs(10),
+            recovery_limit_step(&unused_root(), &mut stop, Duration::from_millis(50), read),
+        )
+        .await
+        .expect("the step gave up on the read in time");
+        drop(release);
+        assert_eq!(limit, Some(1));
+        assert_eq!(
+            messages(dir.path()),
+            ["Could not read Settings in time; this run serves once."]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_recovery_read_ends_the_launcher_at_once() {
+        let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
+        let (release, read) = stalled_read();
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            stop_tx.send(true).unwrap();
+            stop_tx
+        });
+        let limit = tokio::time::timeout(
+            Duration::from_secs(10),
+            recovery_limit_step(&unused_root(), &mut stop, Duration::from_secs(30), read),
+        )
+        .await
+        .expect("Stop ended the read's wait");
+        drop(release);
+        let _stop_tx = stopper.await.unwrap();
+        assert_eq!(limit, None);
+    }
+
+    /// The step keeps the rule the read decides: the setting, one serve while
+    /// the scheduler restarts natively, and one for an unreadable file.
+    #[tokio::test]
+    async fn the_recovery_read_maps_setting_and_native_restarts() {
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        for (read, limit) in [
+            ((Ok(Some(true)), false), RECOVERY_SERVES),
+            ((Ok(None), false), RECOVERY_SERVES),
+            ((Ok(Some(false)), false), 1),
+            ((Ok(None), true), 1),
+            (
+                (Err(crate::IonError::internal("unreadable".into())), false),
+                1,
+            ),
+        ] {
+            let shown = format!("{read:?}");
+            let root = unused_root();
+            let step =
+                recovery_limit_step(&root, &mut stop, Duration::from_secs(10), move |_| read);
+            assert_eq!(step.await, Some(limit), "{shown}");
+        }
+    }
+
+    /// The launcher reads the recovery setting without the storage mutex, so
+    /// a read that holds it and never returns cannot hold up this one, nor
+    /// the launcher's later reads behind an abandoned one. Isolated: it holds
+    /// the process-wide storage mutex.
+    #[test]
+    fn the_recovery_read_takes_no_storage_lock() {
+        use crate::paths::root_tests::{isolated, temp_root, Stalled};
+        if !isolated("launcher::tests::the_recovery_read_takes_no_storage_lock") {
+            return;
+        }
+        let (_dir, root) = temp_root("launcher-recovery-lock-free");
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("settings.json"),
+            br#"{"autostart_recovery": false}"#,
+        )
+        .unwrap();
+        let _stalled = Stalled::holding(|| crate::paths::storage_mutex().lock().unwrap());
+        let (done, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(read_recovery(&root).0.ok()));
+        assert_eq!(
+            read.recv_timeout(Duration::from_secs(10)),
+            Ok(Some(Some(false))),
+            "the read answered while the storage mutex was held"
+        );
+    }
+
+    /// A binding check that cannot finish in time is a failure the launcher
+    /// may retry (1), never the refused binding no one retries (4); a refusal
+    /// stays 4, and Stop during the check ends the launcher with 0.
+    #[tokio::test]
+    async fn a_binding_check_that_stalls_fails_without_refusing() {
+        let dir = TempDir::new("launcher-binding-stall");
+        let _logs = test_logs(dir.path());
+        let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let stalled = binding_step(&mut stop, Duration::from_millis(50), move || {
+            let _ = wait.recv();
+            Ok(())
+        });
+        let code = tokio::time::timeout(Duration::from_secs(10), stalled)
+            .await
+            .expect("the step gave up on the check in time");
+        drop(release);
+        assert_eq!(code, Some(1));
+        let refused = binding_step(&mut stop, Duration::from_secs(10), || {
+            Err(crate::IonError::validation("refused".into()))
+        });
+        assert_eq!(refused.await, Some(4));
+        assert_eq!(
+            binding_step(&mut stop, Duration::from_secs(10), || Ok(())).await,
+            None
+        );
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Could not finish the preset binding check in time.",
+                "Launch refused by the preset binding check."
+            ]
+        );
+        stop_tx.send(true).unwrap();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let stopped = binding_step(&mut stop, Duration::from_secs(30), move || {
+            let _ = wait.recv();
+            Ok(())
+        });
+        assert_eq!(stopped.await, Some(0));
+        drop(release);
     }
 }
