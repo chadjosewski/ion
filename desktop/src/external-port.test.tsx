@@ -281,3 +281,36 @@ it("stops asking the held server once the poll finds it again on another host", 
   expect(wildcard()).toBe(after);
   expect(bar()).toBe("External server · 127.0.0.1:8080");
 });
+
+it("lets the poll name the outside server again once Port returns to its port", async () => {
+  await moveToPort8081();
+  expect(bar()).toBe("Server stopped · External server on 127.0.0.1:8080");
+
+  // Only the poll asks 8080 from here: at once, then every 3 s.
+  const before = polled(8080);
+  await type("top-card-port", "8080");
+  await flush();
+  expect(bar()).toBe("External server · 127.0.0.1:8080");
+  await advance(6000);
+  await flush();
+  expect(polled(8080) - before).toBe(3);
+  expect(bar()).toBe("External server · 127.0.0.1:8080");
+});
+
+it("drops the outside server from the status bar when asking it fails", async () => {
+  await moveToPort8081();
+  expect(bar()).toBe("Server stopped · External server on 127.0.0.1:8080");
+
+  vi.mocked(api.checkServerStatus).mockImplementation(async (_host, port) => {
+    if (port === 8080) throw new Error("probe failed");
+    return answers[port] ?? quiet(port);
+  });
+  await advance(3000);
+  await flush();
+  expect(bar()).toBe("Server stopped · not listening");
+
+  const after = polled(8080);
+  await advance(6000);
+  await flush();
+  expect(polled(8080)).toBe(after);
+});
