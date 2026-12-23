@@ -1230,6 +1230,7 @@ async fn download_model_at(
         token: || Ok(None),
         whole_folder: false,
         available: |_| Ok(u64::MAX / 2),
+        downloads: &DOWNLOADS,
     };
     let request = DownloadRequest {
         repo_id: REPO.into(),
@@ -1272,4 +1273,150 @@ async fn a_matching_plan_without_confirm_all_downloads_nothing_run() {
     let confirmed = download_model_at(&hub, &home, &sink, Some(true), Some(plan.clone())).await;
     assert!(!already_present(&confirmed));
     assert_eq!(manifest(&home).commit, Some(plan.revision));
+}
+
+/// What a window that read the download state as each event left would
+/// have seen: the event, the snapshot, and whether the download still held
+/// its slot. With `cancel_at_start`, it cancels its request on
+/// `download://started`.
+struct ReadsTheState {
+    downloads: &'static Mutex<Option<ActiveDownload>>,
+    cancel_at_start: bool,
+    seen: Mutex<Vec<(IonEvent, Option<DownloadSnapshot>, bool)>>,
+}
+
+impl ReadsTheState {
+    fn new(downloads: &'static Mutex<Option<ActiveDownload>>, cancel_at_start: bool) -> Arc<Self> {
+        Arc::new(Self {
+            downloads,
+            cancel_at_start,
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn take(&self) -> Vec<(IonEvent, Option<DownloadSnapshot>, bool)> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+impl EventSink for ReadsTheState {
+    fn emit(&self, event: IonEvent) {
+        let snapshot = snapshot_of(self.downloads);
+        let held = self.downloads.lock().unwrap().is_some();
+        if self.cancel_at_start && matches!(event, IonEvent::DownloadStarted(_)) {
+            request_cancel(self.downloads, Some("r1"));
+        }
+        self.seen.lock().unwrap().push((event, snapshot, held));
+    }
+}
+
+/// `download_model` of `REPO` from the stub Hub as request `r1`, registered
+/// in `downloads`.
+async fn download_tracked(
+    hub: &Hub,
+    home: &Home,
+    downloads: &'static Mutex<Option<ActiveDownload>>,
+    sink: Arc<ReadsTheState>,
+    quant: Option<&str>,
+) -> IonResult<DownloadOutcome> {
+    let source = Source {
+        hub: &hub.origin,
+        token: || Ok(None),
+        whole_folder: false,
+        available: |_| Ok(u64::MAX / 2),
+        downloads,
+    };
+    let request = DownloadRequest {
+        repo_id: REPO.into(),
+        quant: quant.map(str::to_owned),
+        confirm_all: None,
+        request_id: Some("r1".into()),
+        plan: None,
+    };
+    download_from(&source, home.state.clone(), sink, request).await
+}
+
+/// The snapshot each event saw: `None` for the terminal event, while the
+/// slot is still held; the download's own progress for the others.
+fn assert_ends_before_its_terminal_event(
+    seen: &[(IonEvent, Option<DownloadSnapshot>, bool)],
+    terminal: &str,
+) {
+    let (last, rest) = seen.split_last().expect("a terminal event");
+    assert_eq!(last.0.name(), terminal);
+    assert_eq!(
+        last.1, None,
+        "{terminal} left while the download was reported"
+    );
+    assert!(last.2, "the slot is still held when {terminal} leaves");
+    for (event, snapshot, _) in rest {
+        let snapshot = snapshot
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} saw no snapshot", event.name()));
+        assert_eq!(snapshot.request_id.as_deref(), Some("r1"));
+        assert_eq!(snapshot.kind, DownloadKind::Quant);
+        assert_eq!(snapshot.stage, DownloadStage::Transferring);
+        match event {
+            IonEvent::DownloadStarted(started) => {
+                assert_eq!(snapshot.total_files, started.total_files);
+                assert_eq!(snapshot.overall_bytes_total, started.overall_bytes_total);
+            }
+            IonEvent::DownloadProgress(progress) => {
+                assert_eq!(snapshot.current_file, progress.current_file);
+                assert_eq!(snapshot.overall_bytes_done, progress.overall_bytes_done);
+            }
+            other => panic!("{} before the terminal event", other.name()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_snapshot_ends_before_a_terminal_event_leaves() {
+    static DOWNLOADS_HERE: Mutex<Option<ActiveDownload>> = Mutex::new(None);
+    let downloads = &DOWNLOADS_HERE;
+    let (hub, home) = (Hub::start().await, Home::new("dl-state-terminal"));
+    hub.put(MODEL, &body(300_000, 3));
+    hub.put("README.md", b"about");
+
+    // Cancelled once it started: download://cancelled.
+    let sink = ReadsTheState::new(downloads, true);
+    let outcome = download_tracked(&hub, &home, downloads, sink.clone(), Some("Q4_K_M")).await;
+    assert!(
+        matches!(outcome, Ok(DownloadOutcome::Cancelled)),
+        "{outcome:?}"
+    );
+    assert_ends_before_its_terminal_event(&sink.take(), "download://cancelled");
+    assert!(downloads.lock().unwrap().is_none());
+
+    // Finished: download://finished.
+    let sink = ReadsTheState::new(downloads, false);
+    let outcome = download_tracked(&hub, &home, downloads, sink.clone(), Some("Q4_K_M")).await;
+    assert!(
+        matches!(outcome, Ok(DownloadOutcome::Finished { .. })),
+        "{outcome:?}"
+    );
+    let seen = sink.take();
+    assert!(seen
+        .iter()
+        .any(|(event, ..)| event.name() == "download://progress"));
+    assert_ends_before_its_terminal_event(&seen, "download://finished");
+    assert!(downloads.lock().unwrap().is_none());
+
+    // Failed while preparing (no file has the quant): download://error.
+    let sink = ReadsTheState::new(downloads, false);
+    let outcome = download_tracked(&hub, &home, downloads, sink.clone(), Some("Q9_9")).await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_ends_before_its_terminal_event(&sink.take(), "download://error");
+    assert!(downloads.lock().unwrap().is_none());
+
+    // A whole-repo answer to review sends no event, and leaves nothing reported.
+    let sink = ReadsTheState::new(downloads, false);
+    let outcome = download_tracked(&hub, &home, downloads, sink.clone(), None).await;
+    assert!(
+        matches!(outcome, Ok(DownloadOutcome::ConfirmAll { .. })),
+        "{outcome:?}"
+    );
+    assert!(sink.take().is_empty());
+    assert_eq!(snapshot_of(downloads), None);
+    assert!(downloads.lock().unwrap().is_none());
 }

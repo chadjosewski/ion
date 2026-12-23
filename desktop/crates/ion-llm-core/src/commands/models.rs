@@ -384,9 +384,151 @@ static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 struct ActiveDownload {
     request_id: Option<String>,
     cancel: Arc<AtomicBool>,
+    /// What `get_download_state` reports. `None` once the download's
+    /// terminal event is on its way, though the slot is held until it drops.
+    view: Option<DownloadView>,
 }
 
 static DOWNLOADS: Mutex<Option<ActiveDownload>> = Mutex::new(None);
+
+/// What a download fetches.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadKind {
+    /// The files of one quant (llama.cpp with a quant filter).
+    Quant,
+    /// Every file in the repository (llama.cpp with no quant filter).
+    WholeRepo,
+    /// An MLX model folder.
+    ModelFolder,
+}
+
+/// How far a download has come: planning and checking before
+/// `download://started`, then fetching and checking files.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStage {
+    Preparing,
+    Transferring,
+}
+
+/// The running download, as `get_download_state` reports it, so a window
+/// that missed its events (a reloaded webview) can show it and cancel it.
+/// The progress fields are those of the last `download://started` and
+/// `download://progress`. A daemon may add the principal who started it.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct DownloadSnapshot {
+    pub request_id: Option<String>,
+    pub repo_id: String,
+    pub kind: DownloadKind,
+    pub stage: DownloadStage,
+    pub current_file: String,
+    pub file_index: usize,
+    pub total_files: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub overall_bytes_done: u64,
+    pub overall_bytes_total: u64,
+    /// `cancel_download` has been called for it.
+    pub cancel_requested: bool,
+}
+
+/// A registered download's last known state: the snapshot without the
+/// facts the registration holds itself.
+#[derive(Debug, Clone)]
+struct DownloadView {
+    repo_id: String,
+    kind: DownloadKind,
+    stage: DownloadStage,
+    current_file: String,
+    file_index: usize,
+    total_files: usize,
+    bytes_done: u64,
+    bytes_total: u64,
+    overall_bytes_done: u64,
+    overall_bytes_total: u64,
+}
+
+impl DownloadView {
+    fn preparing(repo_id: &str, kind: DownloadKind) -> Self {
+        Self {
+            repo_id: repo_id.to_string(),
+            kind,
+            stage: DownloadStage::Preparing,
+            current_file: String::new(),
+            file_index: 0,
+            total_files: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            overall_bytes_done: 0,
+            overall_bytes_total: 0,
+        }
+    }
+}
+
+impl ActiveDownload {
+    /// Follows `event`, one of this download's own.
+    fn follow(&mut self, event: &IonEvent) {
+        match event {
+            IonEvent::DownloadStarted(started) => {
+                if let Some(view) = &mut self.view {
+                    view.stage = DownloadStage::Transferring;
+                    view.total_files = started.total_files;
+                    view.overall_bytes_total = started.overall_bytes_total;
+                }
+            }
+            IonEvent::DownloadProgress(progress) => {
+                if let Some(view) = &mut self.view {
+                    view.stage = DownloadStage::Transferring;
+                    view.current_file.clone_from(&progress.current_file);
+                    view.file_index = progress.file_index;
+                    view.total_files = progress.total_files;
+                    view.bytes_done = progress.bytes_done;
+                    view.bytes_total = progress.bytes_total;
+                    view.overall_bytes_done = progress.overall_bytes_done;
+                    view.overall_bytes_total = progress.overall_bytes_total;
+                }
+            }
+            IonEvent::DownloadFinished(_)
+            | IonEvent::DownloadError(_)
+            | IonEvent::DownloadCancelled(_) => self.view = None,
+            _ => {}
+        }
+    }
+
+    fn snapshot(&self) -> Option<DownloadSnapshot> {
+        let view = self.view.as_ref()?;
+        Some(DownloadSnapshot {
+            request_id: self.request_id.clone(),
+            repo_id: view.repo_id.clone(),
+            kind: view.kind,
+            stage: view.stage,
+            current_file: view.current_file.clone(),
+            file_index: view.file_index,
+            total_files: view.total_files,
+            bytes_done: view.bytes_done,
+            bytes_total: view.bytes_total,
+            overall_bytes_done: view.overall_bytes_done,
+            overall_bytes_total: view.overall_bytes_total,
+            cancel_requested: self.cancel.load(Ordering::Acquire),
+        })
+    }
+}
+
+/// The download registered in `registry`, unless its terminal event has
+/// been sent.
+fn snapshot_of(registry: &Mutex<Option<ActiveDownload>>) -> Option<DownloadSnapshot> {
+    registry
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(ActiveDownload::snapshot)
+}
+
+/// The running download and its progress, if there is one.
+pub fn download_state() -> Option<DownloadSnapshot> {
+    snapshot_of(&DOWNLOADS)
+}
 
 /// A whole download, including metadata requests, MLX and gaps between files.
 /// Register under the same mutex used to save paths, before resolving the root.
@@ -399,6 +541,8 @@ impl<'a> DownloadActivity<'a> {
     fn begin(
         registry: &'a Mutex<Option<ActiveDownload>>,
         request_id: Option<&str>,
+        repo_id: &str,
+        kind: DownloadKind,
     ) -> IonResult<Self> {
         let _storage = crate::paths::storage_mutex()
             .lock()
@@ -415,8 +559,49 @@ impl<'a> DownloadActivity<'a> {
         *active = Some(ActiveDownload {
             request_id: request_id.map(str::to_owned),
             cancel: cancel.clone(),
+            view: Some(DownloadView::preparing(repo_id, kind)),
         });
         Ok(Self { registry, cancel })
+    }
+
+    /// `inner`, with this download's registration following each event
+    /// before it is sent.
+    fn sink<'s>(&self, inner: &'s dyn EventSink) -> FollowingSink<'s>
+    where
+        'a: 's,
+    {
+        FollowingSink {
+            inner,
+            registry: self.registry,
+            cancel: self.cancel.clone(),
+        }
+    }
+}
+
+/// A download's events, sent on to `inner` once its registration has
+/// followed them. A terminal event ends the snapshot before it leaves, so
+/// a window that reads the state after the event never sees the download
+/// running. Only the registration this sink was made for follows: a sink
+/// that outlives its download writes nothing into the next one.
+struct FollowingSink<'a> {
+    inner: &'a dyn EventSink,
+    registry: &'a Mutex<Option<ActiveDownload>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl EventSink for FollowingSink<'_> {
+    fn emit(&self, event: IonEvent) {
+        {
+            let mut active = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(download) = active
+                .as_mut()
+                .filter(|download| Arc::ptr_eq(&download.cancel, &self.cancel))
+            {
+                download.follow(&event);
+            }
+        }
+        // Sent without the registry lock, which path checks also take.
+        self.inner.emit(event);
     }
 }
 
@@ -1188,6 +1373,7 @@ pub async fn download_model(
         token: crate::hf_auth::resolve_token,
         whole_folder: ActiveEngine::KIND == "mlx",
         available: available_space,
+        downloads: &DOWNLOADS,
     };
     let request = DownloadRequest {
         repo_id,
@@ -1206,6 +1392,8 @@ struct Source<'a> {
     token: fn() -> IonResult<Option<String>>,
     whole_folder: bool,
     available: fn(&Path) -> IonResult<u64>,
+    /// The registry that admits one download at a time and reports it.
+    downloads: &'static Mutex<Option<ActiveDownload>>,
 }
 
 /// The arguments of a `download_model` call.
@@ -1231,9 +1419,23 @@ async fn download_from(
         request_id,
         plan,
     } = request;
-    let registration_id = request_id.clone();
+    let quant = quant
+        .map(|q| q.trim().to_string())
+        .filter(|q| !q.is_empty());
+    let kind = match (source.whole_folder, &quant) {
+        (true, _) => DownloadKind::ModelFolder,
+        (false, Some(_)) => DownloadKind::Quant,
+        (false, None) => DownloadKind::WholeRepo,
+    };
+    let (registration_id, registration_repo) = (request_id.clone(), repo_id.clone());
+    let downloads = source.downloads;
     let download = tokio::task::spawn_blocking(move || {
-        DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref())
+        DownloadActivity::begin(
+            downloads,
+            registration_id.as_deref(),
+            &registration_repo,
+            kind,
+        )
     })
     .await
     .map_err(|_| {
@@ -1241,9 +1443,7 @@ async fn download_from(
             "The download could not start. Restart ion and retry the download.".into(),
         )
     })??;
-    let quant = quant
-        .map(|q| q.trim().to_string())
-        .filter(|q| !q.is_empty());
+    let sink = download.sink(&*sink);
     let result = async {
         let token = tokio::task::spawn_blocking(source.token)
             .await
@@ -1257,7 +1457,7 @@ async fn download_from(
         };
         do_download(
             &env,
-            &*sink,
+            &sink,
             &repo_id,
             quant.as_deref(),
             confirmed_plan(confirm_all, plan.as_ref()),
@@ -2328,6 +2528,7 @@ mod tests {
     use super::test_dirs::{write_file, TempDir};
     use super::verify::file_step;
     use super::*;
+    use crate::events::RecordingSink;
     use std::time::Instant;
 
     #[test]
@@ -2433,15 +2634,23 @@ mod tests {
         assert!(create_download_target(&target).is_err());
     }
 
+    /// A download of `example/repo`'s quant files, registered in `registry`.
+    fn register<'a>(
+        registry: &'a Mutex<Option<ActiveDownload>>,
+        request_id: Option<&str>,
+    ) -> IonResult<DownloadActivity<'a>> {
+        DownloadActivity::begin(registry, request_id, "example/repo", DownloadKind::Quant)
+    }
+
     #[test]
     fn download_activity_is_singleton_and_releases_on_error() {
         let registry = Mutex::new(None);
-        let first = DownloadActivity::begin(&registry, None).unwrap();
+        let first = register(&registry, None).unwrap();
         assert!(registry.lock().unwrap().is_some());
-        assert!(DownloadActivity::begin(&registry, None).is_err());
+        assert!(register(&registry, None).is_err());
         drop(first);
         let result = (|| -> IonResult<()> {
-            let _download = DownloadActivity::begin(&registry, None)?;
+            let _download = register(&registry, None)?;
             Err(IonError::internal("metadata request failed".into()))
         })();
         assert!(result.is_err());
@@ -2452,7 +2661,7 @@ mod tests {
     fn idle_and_old_cancellation_cannot_poison_the_next_download() {
         let registry = Mutex::new(None);
         request_cancel(&registry, None);
-        let first = DownloadActivity::begin(&registry, None).unwrap();
+        let first = register(&registry, None).unwrap();
         assert!(check_cancel(&first.cancel).is_ok());
         let old_flag = first.cancel.clone();
         request_cancel(&registry, None);
@@ -2461,9 +2670,9 @@ mod tests {
             Err(IonError::Cancelled)
         ));
         // Cancellation is a request, not completion: admission stays occupied.
-        assert!(DownloadActivity::begin(&registry, None).is_err());
+        assert!(register(&registry, None).is_err());
         drop(first);
-        let next = DownloadActivity::begin(&registry, None).unwrap();
+        let next = register(&registry, None).unwrap();
         old_flag.store(true, Ordering::Release);
         assert!(check_cancel(&next.cancel).is_ok());
     }
@@ -2471,7 +2680,7 @@ mod tests {
     #[test]
     fn download_cancellation_only_targets_its_request() {
         let registry = Mutex::new(None);
-        let first = DownloadActivity::begin(&registry, Some("first")).unwrap();
+        let first = register(&registry, Some("first")).unwrap();
         request_cancel(&registry, Some("other"));
         assert!(check_cancel(&first.cancel).is_ok());
         request_cancel(&registry, Some("first"));
@@ -2480,7 +2689,7 @@ mod tests {
             Err(IonError::Cancelled)
         ));
         drop(first);
-        let next = DownloadActivity::begin(&registry, Some("next")).unwrap();
+        let next = register(&registry, Some("next")).unwrap();
         request_cancel(&registry, Some("first"));
         assert!(check_cancel(&next.cancel).is_ok());
         // Existing callers without an ID retain the original cancel behavior.
@@ -2495,7 +2704,7 @@ mod tests {
     async fn download_activity_releases_on_cancellation() {
         let registry = Mutex::new(None);
         let work = async {
-            let _download = DownloadActivity::begin(&registry, None).unwrap();
+            let _download = register(&registry, None).unwrap();
             std::future::pending::<()>().await;
         };
         assert!(tokio::time::timeout(Duration::from_millis(20), work)
@@ -2513,7 +2722,7 @@ mod tests {
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             let shared = &registry;
             scope.spawn(move || {
-                let _download = DownloadActivity::begin(shared, None).unwrap();
+                let _download = register(shared, None).unwrap();
                 ready_tx.send(()).unwrap();
                 done_rx.recv().unwrap();
             });
@@ -2525,6 +2734,93 @@ mod tests {
             done_tx.send(()).unwrap();
         });
         assert!(registry.lock().unwrap().is_none());
+    }
+
+    /// Progress of `example/repo` through `sink`: two files of 100 bytes.
+    fn progress_through(sink: &dyn EventSink, request_id: &str, done: u64) {
+        let progress = Progress {
+            sink,
+            request_id: Some(request_id),
+            repo_id: "example/repo",
+            total_files: 2,
+            overall_total: 200,
+            overall_done: done,
+        };
+        progress.emit("example-Q4_K_M.gguf", 1, done, 100);
+    }
+
+    #[test]
+    fn download_state_reports_the_registered_transfer_and_its_progress() {
+        let registry = Mutex::new(None);
+        assert_eq!(snapshot_of(&registry), None);
+        let download = register(&registry, Some("r1")).unwrap();
+        let preparing = snapshot_of(&registry).unwrap();
+        assert_eq!(preparing.request_id.as_deref(), Some("r1"));
+        assert_eq!(preparing.repo_id, "example/repo");
+        assert_eq!(preparing.kind, DownloadKind::Quant);
+        assert_eq!(preparing.stage, DownloadStage::Preparing);
+        assert_eq!(
+            (preparing.overall_bytes_done, preparing.overall_bytes_total),
+            (0, 0)
+        );
+        assert!(!preparing.cancel_requested);
+
+        let inner = RecordingSink::default();
+        progress_through(&download.sink(&inner), "r1", 40);
+        let transferring = snapshot_of(&registry).unwrap();
+        assert_eq!(transferring.stage, DownloadStage::Transferring);
+        assert_eq!(transferring.current_file, "example-Q4_K_M.gguf");
+        assert_eq!((transferring.file_index, transferring.total_files), (1, 2));
+        assert_eq!(
+            (transferring.bytes_done, transferring.bytes_total),
+            (40, 100)
+        );
+        assert_eq!(
+            (
+                transferring.overall_bytes_done,
+                transferring.overall_bytes_total
+            ),
+            (40, 200)
+        );
+        // The event still reaches the window, unchanged.
+        let sent = inner.take();
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(&sent[0], IonEvent::DownloadProgress(p) if p.overall_bytes_done == 40));
+        drop(download);
+        assert_eq!(snapshot_of(&registry), None);
+    }
+
+    #[test]
+    fn a_stray_sink_cannot_write_into_the_next_transfer() {
+        let registry = Mutex::new(None);
+        let inner = RecordingSink::default();
+        let first = register(&registry, Some("r1")).unwrap();
+        let stray = first.sink(&inner);
+        drop(first);
+        let next = register(&registry, Some("r2")).unwrap();
+        progress_through(&stray, "r1", 90);
+        let snapshot = snapshot_of(&registry).unwrap();
+        assert_eq!(snapshot.request_id.as_deref(), Some("r2"));
+        assert_eq!(snapshot.stage, DownloadStage::Preparing);
+        assert_eq!(snapshot.overall_bytes_done, 0);
+        progress_through(&next.sink(&inner), "r2", 10);
+        assert_eq!(snapshot_of(&registry).unwrap().overall_bytes_done, 10);
+    }
+
+    #[test]
+    fn the_snapshot_reports_a_cancel_only_for_its_own_transfer() {
+        let registry = Mutex::new(None);
+        let first = register(&registry, Some("r1")).unwrap();
+        request_cancel(&registry, Some("other"));
+        assert!(!snapshot_of(&registry).unwrap().cancel_requested);
+        request_cancel(&registry, Some("r1"));
+        assert!(snapshot_of(&registry).unwrap().cancel_requested);
+        drop(first);
+        let _next = register(&registry, Some("r2")).unwrap();
+        request_cancel(&registry, Some("r1"));
+        let snapshot = snapshot_of(&registry).unwrap();
+        assert_eq!(snapshot.request_id.as_deref(), Some("r2"));
+        assert!(!snapshot.cancel_requested);
     }
 
     fn tree(entries: &[(&str, u64)]) -> Vec<HfTreeEntry> {

@@ -199,9 +199,27 @@ assert.equal(new Set(eventNames.values()).size, eventNames.size, "two IonEvent v
 
 // Emit sites: event name and emitting function. Every `.emit(` must be one
 // of: a sink's `.emit(IonEvent::Variant(`; the downloads `progress.emit(`
-// helper, whose own body is a sink emit; or the Tauri sink itself, which
-// sends every event under its name. No other code emits Tauri events: a
-// string-named `.emit("…"` or any `.emit_to(` fails.
+// helper, whose own body is a sink emit; a sink that wraps another and
+// passes on, unchanged, the event its own `emit` was given (`.emit(event)`
+// in the `fn emit` of an `impl EventSink for` block), so the code that built
+// the event stays its emitter; or the Tauri sink itself, which sends every
+// event under its name. No other code emits Tauri events: a string-named
+// `.emit("…"` or any `.emit_to(` fails.
+/** The `.emit(event)` at `index` passes on the event of its `impl EventSink for` block's `fn emit`. */
+function forwardsItsEvent(text, index) {
+  if (!text.startsWith(".emit(event)", index)) return false;
+  const lines = text.slice(0, index).split("\n");
+  let inEmit = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^\s*(pub(\([^)]*\))?\s+)?(async\s+)?fn\s/.test(lines[i])) {
+      if (inEmit || !/^\s+fn\s+emit\s*\(\s*&self\s*,\s*event\s*:\s*IonEvent\s*\)/.test(lines[i])) return false;
+      inEmit = true;
+    } else if (/^impl\b/.test(lines[i])) {
+      return inEmit && /^impl(?:<[^>]*>)?\s+EventSink\s+for\s/.test(lines[i]);
+    }
+  }
+  return false;
+}
 const sites = [];
 for (const { rel, module, text } of files) {
   const lines = text.split("\n");
@@ -223,6 +241,7 @@ for (const { rel, module, text } of files) {
   for (const m of text.matchAll(/\.emit\(/g)) {
     const known = found.some(([index]) => index === m.index)
       || /\bprogress$/.test(text.slice(0, m.index))
+      || forwardsItsEvent(text, m.index)
       || tauriSink;
     const line = text.slice(0, m.index).split("\n").length;
     assert.ok(known, `${rel}:${line}: an .emit( call that does not send an IonEvent through a sink`);
