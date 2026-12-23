@@ -14,7 +14,7 @@ import { SectionCard } from "./SectionCard";
 
 /** The host, port and engine options every launch starts from, and Save defaults. */
 export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDefaults, pathsBusy, ionDefaultBusy, hasInvalid,
-  reportValidity, invalidFields, onSave, conflict, onChooseConflict }: {
+  reportValidity, invalidFields, onSave, conflict, onChooseConflict, onIonDefault }: {
   settings: AppSettings | null;
   setSettings: Dispatch<SetStateAction<AppSettings | null>>;
   isLlama: boolean;
@@ -30,6 +30,8 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
   /** The fields the last save left to choose for; Save defaults waits for every choice. */
   conflict: { open: FieldConflict[]; baseKnown: boolean } | null;
   onChooseConflict: (field: FieldConflict, choice: "theirs" | "mine") => void;
+  /** Use ion default wrote `value` for `field`. */
+  onIonDefault: (field: "ctx_size" | "n_gpu_layers", value: number) => void;
 }): JSX.Element {
   return (
     <SectionCard title="Server defaults" action={settings && (
@@ -125,7 +127,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                     onValidity={reportValidity}
                   />
                   <IonDefaultControl field="ctx_size" value={settings.ctx_size} disabled={savingDefaults || pathsBusy}
-                    onValue={(ctx_size) => setSettings((draft) => draft && { ...draft, ctx_size })} />
+                    onValue={(ctx_size) => onIonDefault("ctx_size", ctx_size)} />
                 </div>
                 <div>
                   <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">GPU layers</label>
@@ -137,7 +139,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                     onValidity={reportValidity}
                   />
                   <IonDefaultControl field="n_gpu_layers" value={settings.n_gpu_layers} disabled={savingDefaults || pathsBusy}
-                    onValue={(n_gpu_layers) => setSettings((draft) => draft && { ...draft, n_gpu_layers })} />
+                    onValue={(n_gpu_layers) => onIonDefault("n_gpu_layers", n_gpu_layers)} />
                 </div>
                 <div>
                   <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Threads</label>
