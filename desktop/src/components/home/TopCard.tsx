@@ -1286,7 +1286,9 @@ export function TopCardContainer(props: {
   // fields still to choose for, and those whose other value is kept.
   const [settingsConflictState, setSettingsConflict] = useState<{ action: DecisionAction; open: FieldConflict[]; theirs: string[] } | null>(null);
   // The note of a new default belongs to the row it was set on.
-  useEffect(() => { setDefaultNote(null); }, [rowId]);
+  // A pending Settings conflict belongs to the row it was met on: Use mine must not apply that
+  // row's action to another one.
+  useEffect(() => { setDefaultNote(null); setSettingsConflict(null); }, [rowId]);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
