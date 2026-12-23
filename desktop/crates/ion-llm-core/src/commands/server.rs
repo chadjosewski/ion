@@ -3002,6 +3002,18 @@ mod tests {
         format!("{head}{LOG_LINE_CUT_MARKER}")
     }
 
+    /// The frontend checks that a cut line keeps its head's class with the
+    /// marker in this file, so the two cannot drift apart.
+    #[test]
+    fn the_cut_marker_is_the_one_the_frontend_checks() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../golden/log-line-cut.json"
+        )))
+        .unwrap();
+        assert_eq!(fixture["marker"], LOG_LINE_CUT_MARKER);
+    }
+
     #[tokio::test]
     async fn a_long_unterminated_line_is_cut_and_the_next_line_arrives() {
         let mut input = vec![b'x'; 1 << 20];
