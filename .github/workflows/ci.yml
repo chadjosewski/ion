@@ -168,6 +168,19 @@ jobs:
         if: runner.os != 'Windows'
         run: bash desktop/scripts/check-launch-policy.sh
 
+      # The same script under Git Bash, in debug and release (panic = "abort"),
+      # with the app manifest tauri-build links into the examples, and Python
+      # pinned as on Linux. It leaves out the cases that stop the launcher from
+      # outside: Windows sends that stop to every launcher of the user's session.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+
+      - name: Launch policy conformance (Windows)
+        if: runner.os == 'Windows'
+        run: bash desktop/scripts/check-launch-policy.sh
+
       # Last, so a lint only one platform's cfg shows does not hide the checks
       # above. Needs ../dist, as the cargo steps do.
       - name: cargo clippy --locked --workspace

@@ -1,4 +1,5 @@
-//! Stand-in engine for scripts/check-launch-policy.sh: answers --help, otherwise records its pid (and, with
+//! Stand-in engine for scripts/check-launch-policy.sh: answers --help, otherwise (on Windows after printing
+//! ION_FAKE_ENGINE_LINE) records its pid (and, with
 //! ION_FAKE_ENGINE_ARGS, its arguments one per line) and waits, or exits at once with ION_FAKE_ENGINE_EXIT.
 fn main() {
     if std::env::args().any(|a| a == "--help") {
@@ -18,6 +19,13 @@ fn main() {
         }
         println!("-m,    --model FNAME                    model path\n--host HOST                             ip address\n--port PORT                             port\n-t, --threads N                         threads\n-c, --ctx-size N                        context size (env: LLAMA_ARG_CTX_SIZE)\n--log-prefix                            log prefix");
         return;
+    }
+    // Unix runs this behind a shell wrapper that prints the line; Windows runs a copy of this
+    // program as the engine, so it prints the line itself, before the pid file.
+    if cfg!(windows) && !std::env::args().any(|a| a == "--version" || a == "--list-devices") {
+        if let Some(line) = std::env::var_os("ION_FAKE_ENGINE_LINE") {
+            println!("{}", line.to_string_lossy());
+        }
     }
     if let Some(path) = std::env::var_os("ION_FAKE_ENGINE_ARGS") {
         let args: Vec<String> = std::env::args().skip(1).collect();
