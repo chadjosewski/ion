@@ -448,10 +448,26 @@ async fn recovery_limit_step(
     }
 }
 
+/// A refusal of the binding check itself: the launch host differs from its
+/// preset's, or lacks its confirmation (validation), or a remote launch has
+/// no verifiable key (dependency). Any other error, such as a Settings file
+/// that cannot be read, refused nothing.
+fn binding_refused(error: &crate::IonError) -> bool {
+    use crate::error::{ErrorCode, Failure};
+    matches!(
+        error,
+        crate::IonError::Failure(Failure {
+            code: ErrorCode::Validation | ErrorCode::Dependency,
+            ..
+        })
+    )
+}
+
 /// The preset binding check, given `wait` to finish: the exit code when the
 /// launcher ends here, or None to go on. 0 when Stop arrived; 4 when the
 /// check refused the binding; 1, a failure, when it could not finish in
-/// time (a Settings read that stalls), as no binding was refused.
+/// time (a Settings read that stalls) or could not read what it checks (a
+/// Settings read that fails), as no binding was refused.
 async fn binding_step(
     stop: &mut Stop,
     wait: std::time::Duration,
@@ -461,9 +477,16 @@ async fn binding_step(
     match cancellable(stop, tokio::time::timeout(wait, check)).await {
         None => Some(0),
         Some(Ok(Ok(Ok(())))) => None,
-        Some(Ok(Ok(Err(_)))) => {
+        Some(Ok(Ok(Err(error)))) if binding_refused(&error) => {
             launcher_event(Level::WARN, "Launch refused by the preset binding check.");
             Some(4)
+        }
+        Some(Ok(Ok(Err(_)))) => {
+            launcher_event(
+                Level::ERROR,
+                "Could not finish the preset binding check: it could not read what it checks.",
+            );
+            Some(1)
         }
         Some(Ok(Err(_)) | Err(_)) => {
             launcher_event(
@@ -2409,9 +2432,11 @@ mod tests {
         );
     }
 
-    /// A binding check that cannot finish in time is a failure the launcher
-    /// may retry (1), never the refused binding no one retries (4); a refusal
-    /// stays 4, and Stop during the check ends the launcher with 0.
+    /// A binding check that cannot finish in time, or cannot read what it
+    /// checks, is a failure the launcher may retry (1), never the refused
+    /// binding no one retries (4); a refusal (the host or its confirmation,
+    /// a missing key) stays 4, and Stop during the check ends the launcher
+    /// with 0.
     #[tokio::test]
     async fn a_binding_check_that_stalls_fails_without_refusing() {
         let dir = TempDir::new("launcher-binding-stall");
@@ -2431,6 +2456,18 @@ mod tests {
             Err(crate::IonError::validation("refused".into()))
         });
         assert_eq!(refused.await, Some(4));
+        let no_key = binding_step(&mut stop, Duration::from_secs(10), || {
+            Err(crate::IonError::dependency("no key".into()))
+        });
+        assert_eq!(no_key.await, Some(4));
+        // A Settings read that fails at once is a failure too, not a refusal.
+        let unreadable = binding_step(&mut stop, Duration::from_secs(10), || {
+            Err(crate::IonError::io(
+                std::path::Path::new("settings.json"),
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            ))
+        });
+        assert_eq!(unreadable.await, Some(1));
         assert_eq!(
             binding_step(&mut stop, Duration::from_secs(10), || Ok(())).await,
             None
@@ -2439,7 +2476,9 @@ mod tests {
             messages(dir.path()),
             [
                 "Could not finish the preset binding check in time.",
-                "Launch refused by the preset binding check."
+                "Launch refused by the preset binding check.",
+                "Launch refused by the preset binding check.",
+                "Could not finish the preset binding check: it could not read what it checks."
             ]
         );
         stop_tx.send(true).unwrap();
