@@ -34,12 +34,14 @@ afterEach(async () => {
 
 /** The open log's body, 1000 px (or `content`) of lines in a box `height` px high. While `hide` has
  *  it hidden it has no layout box: its heights and offset read 0 and offset writes are lost, but the
- *  offset it had comes back when it shows again, as a browser keeps it. */
+ *  offset it had comes back when it shows again, as a browser keeps it. `rerender` renders the panel
+ *  again with its page shown or not. */
 async function open(height: number): Promise<{
   body: HTMLElement;
   setHeight(px: number, report?: boolean): void;
   setContent(px: number): void;
   hide(hidden: boolean): void;
+  rerender(shown: boolean): Promise<void>;
 }> {
   useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
   await act(async () => root.render(<LogPanel collapsed={false} onToggle={() => {}} autostart={false} />));
@@ -60,6 +62,7 @@ async function open(height: number): Promise<{
     setHeight: (px, report = true) => { now = px; if (report) resized.forEach((observer) => observer()); },
     setContent: (px) => { content = px; },
     hide: (value) => { hidden = value; },
+    rerender: (shown) => act(async () => root.render(<LogPanel collapsed={false} onToggle={() => {}} autostart={false} shown={shown} />)),
   };
 }
 const scrollTo = (body: HTMLElement, top: number) => act(async () => {
@@ -98,4 +101,38 @@ it("goes on following when the last new line's scroll event comes after its pane
   await scrollTo(body, 920);
   setHeight(60);
   expect(body.scrollTop).toBe(1000);
+});
+
+const addLine = () => act(async () => {
+  useAppStore.setState((s) => ({ logs: [...s.logs, { ts: 2, stream: "stderr", message: "another line" }] as never }));
+});
+
+it("returns to its newest line when its page shows again after lines came while hidden", async () => {
+  const { body, setContent, hide, rerender } = await open(300);
+  await scrollTo(body, 700);
+  hide(true);
+  await rerender(false);
+  setContent(1200);
+  await addLine();
+  // Shown again, before any resize report: the page showing is enough.
+  hide(false);
+  await rerender(true);
+  expect(body.scrollTop).toBe(1200);
+});
+
+it("a reader who scrolled up stays put across a page switch, even after a scroll event while hidden", async () => {
+  const { body, setContent, hide, rerender } = await open(300);
+  await scrollTo(body, 700);
+  await scrollTo(body, 200);
+  hide(true);
+  await rerender(false);
+  // A hidden box's scroll event reads it at its end, though the reader scrolled nowhere.
+  await act(async () => { body.dispatchEvent(new Event("scroll", { bubbles: true })); });
+  setContent(1200);
+  await addLine();
+  hide(false);
+  await rerender(true);
+  // A browser reports the box's size again when it shows.
+  await act(async () => { resized.forEach((observer) => observer()); });
+  expect(body.scrollTop).toBe(200);
 });
