@@ -153,13 +153,15 @@ assert.match(card, /context=\{preview && startDecision === null \? RESTART_CONTE
 const actionHandler = section("const handleAction", "const writePreset");
 const { applyAction, applyPatches, stableKey } = await load("src/lib/launchPolicy.ts");
 const { changedExtensions } = await load("src/lib/extensionChanges.ts");
+const { conflictKey, patchConflictKey, settingsConflict } = await load("src/lib/settingsEdits.ts");
+const conflictBindings = { conflictKey, patchConflictKey, settingsConflict, setSettingsConflict() {} };
 const action = { label: "Apply", patch: [{ field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }] };
 for (const mode of ["success", "failure", "newer-edit"]) {
   const order = [], errors = [], changes = [];
   const state = { serverBusy: false, pathsBusy: false, pathsRevision: 0 };
   const currentRef = { current: pinned };
   await vm.runInNewContext(compile(`${actionHandler}\nhandleAction(action);`), {
-    action, current: pinned, currentRef, useAppStore: { getState: () => state }, applyAction, applyPatches, stableKey, changedExtensions,
+    action, current: pinned, currentRef, useAppStore: { getState: () => state }, applyAction, applyPatches, stableKey, changedExtensions, ...conflictBindings,
     setServerBusy: b => { state.serverBusy = b; }, setError: e => errors.push(e), errorText: (e, fallback) => e instanceof Error ? e.message : fallback,
     editConfig: c => { order.push("config"); changes.push(c); }, patchOutcome() {},
     bumpSettingsRevision: () => order.push("revision"),
@@ -194,7 +196,7 @@ for (const [patch, sent, markers] of [
   const state = { serverBusy: false, pathsBusy: false, pathsRevision: 0 };
   await vm.runInNewContext(compile(`${actionHandler}\nhandleAction(action);`), {
     action: { label: "Apply", patch }, current: pinned, currentRef: { current: pinned }, useAppStore: { getState: () => state },
-    applyAction, applyPatches, stableKey, changedExtensions,
+    applyAction, applyPatches, stableKey, changedExtensions, ...conflictBindings,
     setServerBusy: b => { state.serverBusy = b; }, setError() {}, errorText: (e) => { throw e; },
     editConfig() {}, patchOutcome() {}, bumpSettingsRevision() {},
     api: {
@@ -209,5 +211,53 @@ for (const [patch, sent, markers] of [
   assert.deepEqual({ ...value.extensions }, sent, `${patch[0].field} sends only the extension ids it changes`);
   assert.equal(value.ctx_size, patch[0].field === "settings/ctx_size" ? 4096 : 8192);
   assert.deepEqual([...dropMarkers], markers, "the marker argument is the action's Settings fields");
+}
+// Another window or program changed a Settings field the action sets: nothing of the action is
+// applied and no error line shows; the field asks which value to keep. Use mine applies the action
+// again; Keep theirs applies it without that field's Settings patch.
+const conflictError = { error: { code: "conflict", retryable: true, message: "Settings changed elsewhere.", details: {
+  kind: "settings_conflict", revision: "r1", current: { ctx_size: 9000, revision: "r1" }, base_known: true,
+  conflicts: [{ field: "ctx_size", base: 8192, theirs: 9000, yours: 4096 }],
+} } };
+for (const choice of ["mine", "theirs"]) {
+  const errors = [], changes = [], payloads = [];
+  const state = { serverBusy: false, pathsBusy: false, pathsRevision: 0 };
+  const context = vm.createContext({
+    action, current: pinned, currentRef: { current: pinned }, useAppStore: { getState: () => state },
+    applyAction, applyPatches, stableKey, changedExtensions, conflictKey, patchConflictKey, settingsConflict,
+    settingsConflictState: null, setSettingsConflict: (value) => { context.settingsConflictState = value; },
+    setServerBusy: b => { state.serverBusy = b; }, setError: e => { if (e !== null) errors.push(e); }, errorText: (e, fallback) => fallback,
+    editConfig: c => changes.push(c), patchOutcome() {}, bumpSettingsRevision() {},
+    api: {
+      async getSettings() { return { ctx_size: payloads.length === 0 ? 8192 : 9000, revision: `r${payloads.length}` }; },
+      async updateSettings(value, dropMarkers) {
+        payloads.push({ value, dropMarkers });
+        if (payloads.length === 1) throw conflictError;
+      },
+    },
+  });
+  await vm.runInContext(compile(`${actionHandler}\nhandleAction(action);`), context);
+  assert.deepEqual(errors, [], "a Settings conflict is no error line");
+  assert.equal(changes.length, 0, "a Settings conflict applies none of the action");
+  assert.deepEqual(context.settingsConflictState.open.map(conflictKey), ["ctx_size"]);
+  // A choice while paths are busy is refused and keeps the conflict, never dropping the action.
+  state.pathsBusy = true;
+  vm.runInContext(`chooseSettingsConflict(settingsConflictState.open[0], ${JSON.stringify(choice)});`, context);
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(context.settingsConflictState?.open.map(conflictKey), ["ctx_size"], "a busy choice keeps the conflict");
+  assert.equal(payloads.length, 1);
+  state.pathsBusy = false;
+  vm.runInContext(`chooseSettingsConflict(settingsConflictState.open[0], ${JSON.stringify(choice)});`, context);
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(context.settingsConflictState, null, `${choice} settles the conflict`);
+  if (choice === "mine") {
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[1].value.ctx_size, 4096);
+    assert.equal(payloads[1].value.revision, "r1", "Use mine saves again from a fresh copy");
+  } else {
+    assert.equal(payloads.length, 1, "Keep theirs sends no Settings patch for the field");
+  }
+  assert.equal(changes.length, 1, `${choice} applies the action's own patch`);
+  assert.equal(state.serverBusy, false);
 }
 console.log("launch check checks passed");

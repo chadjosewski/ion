@@ -347,7 +347,7 @@ async function runEffect(answer) {
   const store = { pathsRevision: 1 };
   const resolved = (value) => async () => value;
   const context = vm.createContext({
-    pathsBusy: false, useAppStore: { getState: () => store },
+    pathsBusy: false, useAppStore: { getState: () => store }, base: { current: null },
     setSettings: () => {}, setError: () => {}, setEnv: () => {}, setPathError: () => {}, setRefreshFailed: () => {},
     setAgent: () => {}, setPaths: () => {}, setSavedPaths: () => {}, setLoggingStatus: () => {},
     setUnusedEngine: (value) => { state.unusedEngine = value; },

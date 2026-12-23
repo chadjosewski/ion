@@ -70,6 +70,7 @@ ion's `Settings` type:
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
 | `autostart_recovery` | boolean or null | null | Whether the auto-start launcher restarts a crashed server. Null (never set) counts as on; a first install sets `false`. Written only by **Settings → Auto-start**; Save defaults keeps it. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
+| `revision` | string | absent | Never stored. The desktop's copy of Settings carries the revision of the file text it was read from, and a save sends it back so only the fields that copy changed are written (see [Saving beside another window](settings-and-paths.md#saving-beside-another-window)). A `revision` key in the file is ignored and kept as written. |
 | `ion_defaults` | object | absent | Which launch defaults still hold ion's shipped value, as field name to that value. Written by the desktop app; see [ion defaults](settings-and-paths.md#ion-defaults). |
 | `defaults_notice` | boolean | absent | Set when the desktop app first recorded `ion_defaults`, until its one-time notice is dismissed. |
 
