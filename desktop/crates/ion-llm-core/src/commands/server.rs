@@ -1672,10 +1672,10 @@ fn spawn_log_reader<R>(
 /// LF or CRLF: 8 KiB holds llama.cpp's and mlx_lm's longest ordinary lines
 /// whole and is one fill of the reader's buffer.
 pub(crate) const LOG_LINE_MAX_BYTES: usize = 8 * 1024;
-/// What ion puts after the kept head of a longer line. Display text only: it
+/// What ion puts after the kept head of a cut line. Display text only: it
 /// starts with no space and holds no word the log classes look for, so a cut
 /// line keeps the class of its head.
-pub(crate) const LOG_LINE_CUT_MARKER: &str = "\u{2026} [cut by ion at 8 KiB]";
+pub(crate) const LOG_LINE_CUT_MARKER: &str = "\u{2026} [cut by ion]";
 
 /// Feed each line of `reader` to `on_line` until EOF or a read error.
 ///
@@ -1737,7 +1737,7 @@ fn over_cap(raw: &[u8], ended: bool) -> bool {
 /// Where to cut `raw` to keep at most `max` bytes without splitting a
 /// character: before the start of a character that would cross `max`. Bytes
 /// that are no valid character are cut at `max` and decoded lossily.
-fn cut_point(raw: &[u8], max: usize) -> usize {
+pub(crate) fn cut_point(raw: &[u8], max: usize) -> usize {
     if raw.len() <= max {
         return raw.len();
     }
