@@ -569,6 +569,8 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
                         mode: ResolveMode::Start,
                         want_grammar,
                         root: build_root,
+                        // The launcher bounds its steps with timeouts of its own.
+                        deadline: None,
                     },
                 )
             }),
@@ -622,7 +624,7 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
                 let config = request.config.clone();
                 let resolve_root = root.clone();
                 match tokio::time::timeout(Duration::from_secs(30), tokio::task::spawn_blocking(move || {
-                    ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root: resolve_root })
+                    ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root: resolve_root, deadline: None })
                 })).await {
                     Ok(Ok(Ok(resolved))) => Arc::new(resolved),
                     _ => return Verdict::PrepareTimedOut,

@@ -29,7 +29,7 @@ pub(crate) mod mlx_folder;
 mod switch;
 mod verify;
 use checked::CheckedDownload;
-pub(crate) use switch::settle_model;
+pub(crate) use switch::{settle_model, settle_model_by};
 use verify::FileStep;
 
 // ========================================================================

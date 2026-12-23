@@ -80,6 +80,7 @@ fn current_autostart_fingerprint(
             mode: ResolveMode::Check,
             want_grammar,
             root: root.clone(),
+            deadline: None,
         },
     )?;
     Ok(resolved_fingerprint(

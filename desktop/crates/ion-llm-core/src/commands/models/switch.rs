@@ -562,10 +562,20 @@ pub(super) fn settle(root: &DataRoot, dir: &Path) -> IonResult<()> {
 
 /// `settle` for a caller that holds the storage mutex.
 pub(super) fn settle_locked(root: &DataRoot, dir: &Path) -> IonResult<()> {
+    settle_locked_before(root, dir, None)
+}
+
+/// `settle_locked` that begins no recovery at or after `deadline`.
+fn settle_locked_before(
+    root: &DataRoot,
+    dir: &Path,
+    deadline: Option<std::time::Instant>,
+) -> IonResult<()> {
     if !interrupted(dir) {
         return Ok(());
     }
     let recovered = lock_store(root, Store::Models).and_then(|_lock| {
+        crate::engine::launch::before_deadline(deadline)?;
         let disk = &mut RealDisk;
         replay(disk, dir).map_err(|trouble| unsettled(dir, &trouble))?;
         clean_up_or_log(disk, dir);
@@ -602,14 +612,43 @@ fn folders(model: &Path) -> impl Iterator<Item = &Path> {
 pub(crate) fn settle_model(root: &DataRoot, model: &Path) -> IonResult<()> {
     for dir in folders(model) {
         if let Err(error) = settle(root, dir) {
-            let record = Journal::load(dir, DONE).or_else(|_| Journal::load(dir, JOURNAL));
-            let named = |m: &Move| is_part_of(&dir.join(&m.from), model);
-            if record.is_ok_and(|journal| {
-                dir == model || journal.take_out.iter().chain(&journal.put_in).any(named)
-            }) {
-                return Err(error);
-            }
+            stops_model(dir, model, error)?;
         }
+    }
+    Ok(())
+}
+
+/// `settle_model` for a start's preparation, which holds the path admission
+/// lock: the storage mutex is waited for until `deadline` at most (then the
+/// start reports busy), and no recovery begins at or after `deadline`.
+pub(crate) fn settle_model_by(
+    root: &DataRoot,
+    model: &Path,
+    deadline: std::time::Instant,
+) -> IonResult<()> {
+    for dir in folders(model) {
+        if !interrupted(dir) {
+            continue;
+        }
+        let _storage = crate::paths::storage_by(deadline)?;
+        crate::engine::launch::before_deadline(Some(deadline))?;
+        if let Err(error) = settle_locked_before(root, dir, Some(deadline)) {
+            stops_model(dir, model, error)?;
+        }
+    }
+    Ok(())
+}
+
+/// `error`, from recovering `dir`, when the record there is about `model`;
+/// another model's failed recovery does not stop it. A record that cannot be
+/// read names none: the engine's own check then finds the missing file.
+fn stops_model(dir: &Path, model: &Path, error: IonError) -> IonResult<()> {
+    let record = Journal::load(dir, DONE).or_else(|_| Journal::load(dir, JOURNAL));
+    let named = |m: &Move| is_part_of(&dir.join(&m.from), model);
+    if record.is_ok_and(|journal| {
+        dir == model || journal.take_out.iter().chain(&journal.put_in).any(named)
+    }) {
+        return Err(error);
     }
     Ok(())
 }

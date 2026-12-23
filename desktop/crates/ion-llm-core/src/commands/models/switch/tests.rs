@@ -903,6 +903,30 @@ fn an_older_cleanup_record_does_not_stop_a_recovery() {
     assert_eq!(files(&dir), committed.after());
 }
 
+/// A start's recovery of its model's folder begins only before the start's
+/// deadline: past it the start is refused and the folder stays as it was,
+/// for the next start or delete to recover.
+#[test]
+fn a_start_recovers_its_model_only_before_its_deadline() {
+    let (temp, root) = temp_root("switch-deadline");
+    let dir = temp.path().join("models/owner__model");
+    let fixture = split_set();
+    let (_, commit) = writes(&fixture, &dir);
+    fixture.write(&dir);
+    run(
+        &mut Faulty::new(Fail::CrashAt(commit)),
+        &dir,
+        &fixture.journal,
+    )
+    .unwrap_err();
+    let cut_off = files(&dir);
+    let model = dir.join("Q4").join("M-Q4-00001-of-00003.gguf");
+    settle_model_by(&root, &model, Instant::now()).unwrap_err();
+    assert_eq!(files(&dir), cut_off, "no recovery began after the deadline");
+    settle_model_by(&root, &model, Instant::now() + Duration::from_secs(600)).unwrap();
+    assert_eq!(files(&dir), fixture.before);
+}
+
 #[test]
 fn a_broken_record_stops_only_the_model_it_names() {
     let (temp, root) = temp_root("switch-other");

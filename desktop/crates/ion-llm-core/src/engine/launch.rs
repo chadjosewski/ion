@@ -41,6 +41,28 @@ pub(crate) struct ResolveOptions {
     pub(crate) want_grammar: bool,
     /// Where the settings, presets and engine key the launch reads live.
     pub(crate) root: crate::paths::DataRoot,
+    /// A start's preparation deadline: a write that has not begun by then
+    /// (the engine key) does not begin, so a caller that timed out sees no
+    /// later change. None where the caller bounds the resolve another way.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server's resolve writes
+    pub(crate) deadline: Option<std::time::Instant>,
+}
+
+/// A start whose preparation outlived its deadline.
+pub(crate) const PREPARE_TIMED_OUT: &str =
+    "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
+
+/// The error of a start's preparation that outlived its deadline.
+pub(crate) fn prepare_timed_out() -> crate::IonError {
+    crate::IonError::upstream(PREPARE_TIMED_OUT.into(), true)
+}
+
+/// Refuses a write that would begin at or after `deadline`.
+pub(crate) fn before_deadline(deadline: Option<std::time::Instant>) -> crate::IonResult<()> {
+    match deadline {
+        Some(deadline) if std::time::Instant::now() >= deadline => Err(prepare_timed_out()),
+        _ => Ok(()),
+    }
 }
 
 /// Arguments from one source, in launch order.

@@ -354,6 +354,7 @@ mod tests {
                 mode,
                 want_grammar: false,
                 root: crate::paths::root_tests::fixed(fixture.path()),
+                deadline: None,
             };
             let error = Mlx::resolve_launch(&config, options).err().unwrap();
             assert!(

@@ -1227,7 +1227,10 @@ impl InferenceEngine for LlamaCpp {
             KeyPlan::None
         } else {
             KeyPlan::Inject(match options.mode {
-                ResolveMode::Start => crate::engine_key::ensure_key(root)?,
+                ResolveMode::Start => {
+                    super::launch::before_deadline(options.deadline)?;
+                    crate::engine_key::ensure_key(root)?
+                }
                 ResolveMode::Check => match crate::engine_key::inspect_key(root)? {
                     Some(path) => path,
                     None => root.local_data_dir()?.join("engine.key"),
@@ -2066,6 +2069,7 @@ mod tests {
             mode: ResolveMode::Start,
             want_grammar: false,
             root: state.data_root.clone(),
+            deadline: None,
         };
         let resolved = LlamaCpp::resolve_launch(&config, options).unwrap();
         let key = state.data_root.local_data_dir().unwrap().join("engine.key");
@@ -3019,6 +3023,7 @@ mod tests {
                             mode: ResolveMode::Check,
                             want_grammar: true,
                             root: data_root.clone(),
+                            deadline: None,
                         },
                     )
                     .unwrap();
@@ -3047,6 +3052,7 @@ mod tests {
                             mode: ResolveMode::Check,
                             want_grammar: true,
                             root: data_root.clone(),
+                            deadline: None,
                         },
                     )
                     .unwrap();
@@ -3067,6 +3073,7 @@ mod tests {
                         mode: ResolveMode::Check,
                         want_grammar: true,
                         root: data_root.clone(),
+                        deadline: None,
                     },
                 )
                 .unwrap();
