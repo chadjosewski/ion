@@ -241,30 +241,36 @@ rules apply to Home and its components.
   and its question in `deleteNotice` in `components/home/TopCard.tsx`. A delete
   the backend would refuse (a model a server is serving, any model while a
   download runs) is shown as blocked, never as a question. Deleting a model
-  that presets use takes a further step: **Continue…** acknowledges the
-  presets it breaks, and only then does a new, briefly disabled delete
-  button appear. A model's question also names the files the delete removes
-  and, for an ion download folder or an MLX model folder, says what stays
-  there (`delete_plan`), and offers the files that came with the model in
-  an unticked box; the delete sends the reviewed plan's id, and the backend
-  refuses it once the files have changed. This applies to confirmations
-  that destroy nothing, too. The backend mirrors it with two-phase commands
-  that return a `confirm_*` status or take a `confirm_*` argument
-  (`confirm_nonloopback` for a start or a setup save beyond loopback,
-  `confirm_conflict` for autostart, `confirm_migration` for path changes,
-  `confirm_all` with the reviewed `plan` for a whole-repository download,
-  the `autostart` answer for deleting a preset that auto-start starts,
-  which names the reviewed facts); later two-phase commands follow the same
-  form. A whole-repository download goes ahead only while the plan it sends
-  back still matches: the commit, file count and byte total, and a
-  `plan_id` hash of the destination and every file's identity. Otherwise
-  the answer is the new plan marked `changed`, and `confirm_all` without a
+  that a preset, Settings' Extra arguments or auto-start names takes a
+  further step: **Continue…** acknowledges what it breaks, and only then
+  does a new, briefly disabled delete button appear. A model's question
+  also names the files the delete removes and, for an ion download folder
+  or an MLX model folder, says what stays there, and offers the files that
+  came with the model in an unticked box. One preview (`delete_plan`)
+  returns the file plan, what uses the model as typed facts, and a review
+  token over both. The delete sends the plan's id and that token back
+  (`review`), and the backend refuses it once the files or what uses the
+  model have changed, a call without the token included; Home then reads
+  the preview again and asks from the first step, saying that it changed.
+  This applies to confirmations that destroy nothing, too. The backend mirrors
+  it with two-phase commands that return a `confirm_*` status or take a
+  `confirm_*` argument (`confirm_nonloopback` for a start or a setup save
+  beyond loopback, `confirm_conflict` for autostart, `confirm_migration` for
+  path changes, `confirm_all` with the reviewed `plan` for a whole-repository
+  download, the `autostart` answer for deleting a preset that auto-start
+  starts, which names the reviewed facts); later two-phase commands follow the
+  same form. A whole-repository download goes ahead only while the plan it
+  sends back still matches: the commit, file count and byte total, and a
+  `plan_id` hash of the destination and every file's identity. Otherwise the
+  answer is the new plan marked `changed`, and `confirm_all` without a
   matching plan downloads nothing. A refusal the UI acts on by its kind is a
   typed conflict: the error envelope's `details.kind` names it (`paths_busy`,
   `review_changed`, `settings_conflict`), facts about it are sibling keys of
   `details`, and the UI reads them through `src/lib/conflictKind.ts`, never
   from the message. `paths_busy` means earlier model or path work still held
   the paths and nothing was changed, so an armed confirmation stays armed.
+  `review_changed` means what the user reviewed no longer holds and nothing
+  was changed; its `changed` lists `"files"`, `"usage"` or both.
 - **C-9 UI details.** Error banner
   `bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3`;
   section label `text-xs uppercase tracking-wider text-zinc-500`; page title
