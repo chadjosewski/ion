@@ -1,15 +1,19 @@
 # P5-04 smoke-test checklists
 
 SDD-02 FR-18: before a release draft is published, each platform passes one
-run of its checklist on real hardware, following [docs/install.md](../../install.md)
-word for word. These files are the blank templates.
+run of its checklist on real hardware (the clean Windows PC may be a virtual
+machine or Windows Sandbox), following [docs/install.md](../../install.md) word
+for word. These files are the blank templates; each fills one row of the
+release's `qualification.md` (below).
 
-| Checklist | Machine | Package |
-| --- | --- | --- |
-| [windows-workstation.md](windows-workstation.md) | The Windows workstation, installing over the previous build | NSIS |
-| [windows-standard-account.md](windows-standard-account.md) | The same workstation, a standard (non-administrator) local account | NSIS |
-| [macos.md](macos.md) | The macOS qualification host | dmg |
-| [fedora.md](fedora.md) | The Fedora qualification host | rpm |
+| Checklist | Machine | Package | `qualification.md` row |
+| --- | --- | --- | --- |
+| [windows-clean.md](windows-clean.md) | A Windows 11 PC, VM or Windows Sandbox with no developer tools and no VC++ runtime | NSIS | Windows, clean PC |
+| [windows-standard-account.md](windows-standard-account.md) | The Windows workstation, a standard (non-administrator) local account | NSIS | Windows, standard account on the workstation |
+| [windows-workstation.md](windows-workstation.md) | The Windows workstation, installing over the previous build | NSIS | Windows, administrator on the workstation |
+| [ubuntu-gnome.md](ubuntu-gnome.md) | An Ubuntu GNOME desktop: the deb installed with `apt` in a terminal, started from the app menu, with the user service | deb | Ubuntu GNOME |
+| [fedora.md](fedora.md) | The Fedora qualification host | rpm | Fedora |
+| [macos.md](macos.md) | The macOS qualification host | dmg | macOS |
 
 How to use them:
 
@@ -21,21 +25,20 @@ How to use them:
   saying why; never leave it empty.
 - A platform whose checklist has a failed step leaves the release and is
   marked "source build only" in the README status table: delete its
-  installers from the draft, and its row in `qualification.md` (below) says
-  `exception: source build only, approved by <name>`. Publish the draft for
-  the others only.
+  installers from the draft. Its rows in `qualification.md` say
+  `exception: source build only, approved by <name>`, and its installer's
+  name in the Installers table gets `(removed from the draft)`;
+  `SHA256SUMS.txt` stays as it is. The three Windows rows share one
+  installer, so a failed Windows row removes it and makes all three Windows
+  rows that exception. Publish the draft for the others only.
 - Record every elevation prompt (UAC, a password prompt, `sudo`), including
   none.
 
 ## Promoting the draft
 
 The release workflow attaches `qualification.md` to the draft. It lists each
-installer with its SHA-256, and one empty row per required environment:
-Windows standard account (clean, no developer tools), Windows administrator,
-Ubuntu GNOME (deb: terminal install, start from the app menu, user service),
-Fedora (rpm) and macOS (dmg). The Windows rows are the two Windows
-checklists; the Ubuntu row has no template yet and follows the Debian and
-Ubuntu steps of [docs/install.md](../../install.md).
+installer with its SHA-256, and one empty row per checklist in the table
+above, naming the checklist that fills it.
 
 Fill a row only from a run on the installer downloaded from this draft whose
 SHA-256 equals the file's: write `pass`, `fail`, or `exception: <reason>,

@@ -30,13 +30,15 @@ export const TARGETS = {
 // The notices job's file, attached beside the installers.
 export const NOTICES = "THIRD-PARTY-NOTICES.md";
 
-// The environments every release is checked in, and the installer each uses.
+// The environments every release is checked in, the checklist in
+// docs/gates/P5-04/ that fills each row, and the installer each uses.
 export const ENVIRONMENTS = [
-  ["Windows, standard account (clean, no developer tools)", ".exe"],
-  ["Windows, administrator", ".exe"],
-  ["Ubuntu GNOME: deb, terminal install, app-menu start, user service", ".deb"],
-  ["Fedora: rpm", ".rpm"],
-  ["macOS: dmg", ".dmg"],
+  ["Windows, clean PC: no developer tools, no VC++ runtime", "windows-clean.md", ".exe"],
+  ["Windows, standard account on the workstation", "windows-standard-account.md", ".exe"],
+  ["Windows, administrator on the workstation", "windows-workstation.md", ".exe"],
+  ["Ubuntu GNOME: deb, terminal install, app-menu start, user service", "ubuntu-gnome.md", ".deb"],
+  ["Fedora: rpm", "fedora.md", ".rpm"],
+  ["macOS: dmg", "macos.md", ".dmg"],
 ];
 
 export const SUMS = "SHA256SUMS.txt";
@@ -135,9 +137,9 @@ export function parseSums(text) {
 /** qualification.md, from the installers' digests. */
 export function qualification({ version, tag, commit, run, digests }) {
   const files = installers(version);
-  const rows = ENVIRONMENTS.map(([environment, kind]) => {
+  const rows = ENVIRONMENTS.map(([environment, checklist, kind]) => {
     const file = files.find((name) => name.endsWith(kind));
-    return `| ${environment} | ${file} | | | |`;
+    return `| ${environment} | ${checklist} | ${file} | | | |`;
   });
   return [
     `# ion ${version} qualification`,
@@ -152,18 +154,22 @@ export function qualification({ version, tag, commit, run, digests }) {
     "",
     "## Installers",
     "",
+    "An installer deleted from the draft keeps its row here, with `(removed from",
+    "the draft)` after its name; SHA256SUMS.txt is not changed.",
+    "",
     "| File | SHA-256 |",
     "| --- | --- |",
     ...files.map((name) => `| ${name} | \`${digests.get(name)}\` |`),
     "",
     "## Environments",
     "",
+    "Each row is filled from one run of its checklist in docs/gates/P5-04/.",
     "Result: `pass`, `fail`, or `exception: <reason>, approved by <name>`.",
     "SHA-256 checked: the first 12 characters of the digest the run computed for",
     "its download.",
     "",
-    "| Environment | Installer | Result | SHA-256 checked | Date (UTC) |",
-    "| --- | --- | --- | --- | --- |",
+    "| Environment | Checklist | Installer | Result | SHA-256 checked | Date (UTC) |",
+    "| --- | --- | --- | --- | --- | --- |",
     ...rows,
     "",
   ].join("\n");

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -187,15 +187,24 @@ try {
     assert.match(text, /^# ion 0\.3\.0 qualification\n\nTag v0\.3\.0, commit abc123, built by https:\/\/example\.invalid\/run\/1\.\n/);
     const listed = [...text.matchAll(/^\| (\S+) \| `([0-9a-f]{64})` \|$/gm)].map((m) => [m[1], m[2]]);
     assert.deepEqual(listed, installers("0.3.0").map((name) => [name, sha(`${name}\n`)]));
-    const rows = [...text.matchAll(/^\| ([^|]+) \| (\S+) \| \| \| \|$/gm)].map((m) => [m[1], m[2]]);
+    const rows = [...text.matchAll(/^\| ([^|]+) \| (\S+) \| (\S+) \| \| \| \|$/gm)].map((m) => m.slice(1, 4));
+    const exe = "ion_0.3.0_x64-setup.exe";
     assert.deepEqual(rows, [
-      ["Windows, standard account (clean, no developer tools)", "ion_0.3.0_x64-setup.exe"],
-      ["Windows, administrator", "ion_0.3.0_x64-setup.exe"],
-      ["Ubuntu GNOME: deb, terminal install, app-menu start, user service", deb],
-      ["Fedora: rpm", rpm],
-      ["macOS: dmg", "ion_0.3.0_aarch64.dmg"],
+      ["Windows, clean PC: no developer tools, no VC++ runtime", "windows-clean.md", exe],
+      ["Windows, standard account on the workstation", "windows-standard-account.md", exe],
+      ["Windows, administrator on the workstation", "windows-workstation.md", exe],
+      ["Ubuntu GNOME: deb, terminal install, app-menu start, user service", "ubuntu-gnome.md", deb],
+      ["Fedora: rpm", "fedora.md", rpm],
+      ["macOS: dmg", "macos.md", "ion_0.3.0_aarch64.dmg"],
     ]);
     assert.equal(rows.length, ENVIRONMENTS.length);
+    // Each row's checklist exists and the checklist README lists it.
+    const gates = join(desktop, "..", "docs", "gates", "P5-04");
+    const index = readFileSync(join(gates, "README.md"), "utf8");
+    for (const [, checklist] of ENVIRONMENTS) {
+      assert.ok(existsSync(join(gates, checklist)), `docs/gates/P5-04/${checklist} exists`);
+      assert.ok(index.includes(`| [${checklist}](${checklist}) |`), `the checklist README lists ${checklist}`);
+    }
     assert.match(text, /Promoting the draft/);
   }
   {

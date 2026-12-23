@@ -14,8 +14,9 @@ All notable changes to ion are recorded here. The format follows
   another port could only be set by picking a model in Your models first.
 - Each release has a `qualification.md` beside its installers. It lists every
   installer's SHA-256 and the smoke test result for exactly that file in each
-  required environment: a Windows standard account, a Windows administrator,
-  Ubuntu GNOME, Fedora and macOS.
+  required environment: a clean Windows PC without developer tools or the
+  VC++ runtime, a Windows standard account, a Windows administrator, Ubuntu
+  GNOME, Fedora and macOS.
 
 ### Changed
 
