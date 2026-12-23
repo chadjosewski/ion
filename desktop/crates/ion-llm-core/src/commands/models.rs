@@ -4218,276 +4218,281 @@ mod tests {
         assert!(!model.exists());
     }
 
-    /// A storage deadline no test reaches.
-    fn later() -> std::time::Instant {
-        Instant::now() + Duration::from_secs(600)
-    }
-
-    /// A data root whose paths.json keeps the models folder, presets and
-    /// Settings inside a temporary folder, holding one model, a.gguf.
-    fn review_root(tag: &str) -> (TempDir, DataRoot, PathBuf, String) {
-        let dir = TempDir::new(tag);
-        let root = crate::paths::root_tests::fixed(dir.path());
-        let config = root.config_dir().unwrap();
-        fs::create_dir_all(&config).unwrap();
-        let paths = serde_json::json!({
-            "models_dir": dir.path().join("models"),
-            "venv_path": null, "llama_server_path": null,
-            "presets_path": config.join("presets.json"),
-            "settings_path": config.join("settings.json"),
-        });
-        fs::write(config.join("paths.json"), paths.to_string()).unwrap();
-        fs::write(config.join("presets.json"), r#"{"presets":[]}"#).unwrap();
-        let model = dir.path().join("models").join("a.gguf");
-        write_file(&model, 16);
-        let path = model.to_string_lossy().into_owned();
-        (dir, root, model, path)
-    }
-
-    /// Writes the preset store: one preset `name`, id `id`, loading `model`.
-    fn write_preset(root: &DataRoot, id: &str, name: &str, model: &str, default: Option<&str>) {
-        let store = serde_json::json!({
-            "default_id": default, "presets": [{
-                "id": id, "name": name, "model_path": model,
-                "host": "127.0.0.1", "port": 8080, "created_at": 0
-            }]
-        });
-        let presets = root.config_dir().unwrap().join("presets.json");
-        fs::write(presets, store.to_string()).unwrap();
-    }
-
-    /// The parts a `review_changed` conflict names, or a failure for any other error.
-    fn review_changes(error: &IonError) -> serde_json::Value {
-        use crate::error::ConflictKind;
-        assert_eq!(
-            error.conflict_kind(),
-            Some(ConflictKind::ReviewChanged),
-            "{error:?}"
-        );
-        serde_json::to_value(error).unwrap()["error"]["details"]["changed"].clone()
-    }
-
-    fn delete_reviewed(
-        root: &DataRoot,
-        path: &str,
-        reviewed: &DeletePlan,
-        review: Option<&str>,
-    ) -> IonResult<()> {
-        let ion = ManagedModels::default();
-        delete_model_sync(root, path, &ion, &reviewed.id, review, false, later())
-    }
-
-    fn preview(root: &DataRoot, path: &str) -> DeletePlan {
-        delete_plan_sync(root, path, &ManagedModels::default(), later()).unwrap()
-    }
-
-    /// A preset that starts loading the model after the user reviewed the
-    /// delete is caught: nothing is deleted, and the review shown again names
-    /// it, under a new token that then deletes.
-    #[cfg(not(target_os = "macos"))] // macOS lists MLX folders only
-    #[test]
-    fn a_preset_added_after_review_refuses_the_delete_and_keeps_the_file() {
-        let (_dir, root, model, path) = review_root("review-preset-added");
-        let reviewed = preview(&root, &path);
-        assert_eq!(reviewed.usage, ModelUsage::default());
-        write_preset(&root, "p", "coding-32k", &path, Some("p"));
-
-        let error = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
-        assert!(model.exists(), "nothing was deleted");
-
-        let again = preview(&root, &path);
-        assert_eq!(
-            again.usage.presets,
-            [PresetUse {
-                id: "p".into(),
-                name: "coding-32k".into(),
-                is_default: true
-            }]
-        );
-        assert_eq!(again.id, reviewed.id, "the files are the same");
-        assert_ne!(again.review, reviewed.review);
-        delete_reviewed(&root, &path, &again, Some(&again.review)).unwrap();
-        assert!(!model.exists());
-    }
-
-    /// Settings' Extra arguments that name the model after the review are
-    /// caught too. The delete's plan and the delete read Settings while they
-    /// hold the storage mutex, without waiting on it again: the bound below
-    /// fails the test instead of hanging it if they did.
+    /// A delete is bound to everything the user reviewed: its files and what
+    /// uses the model. The fixtures are GGUF files, which macOS does not list
+    /// as models (it lists MLX folders only), so these run elsewhere.
     #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn settings_extra_args_named_after_review_refuses_the_delete() {
-        let (done, result) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let (_dir, root, model, path) = review_root("review-settings-added");
-            let reviewed = preview(&root, &path);
-            let settings = root.config_dir().unwrap().join("settings.json");
-            let extra = format!("-md '{path}'");
-            fs::write(
-                &settings,
-                serde_json::json!({ "extra_args": extra }).to_string(),
-            )
-            .unwrap();
-            let outcome = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review));
-            let kept = model.exists();
-            let again = preview(&root, &path);
-            let _ = done.send((outcome, kept, again));
-        });
-        let (outcome, kept, again) = result.recv_timeout(Duration::from_secs(60)).expect(
-            "the plan and the delete read Settings without waiting on the storage mutex they hold",
-        );
-        assert_eq!(
-            review_changes(&outcome.unwrap_err()),
-            serde_json::json!(["usage"])
-        );
-        assert!(kept);
-        assert!(again.usage.settings_extra_args);
-        assert!(again.usage.presets.is_empty());
-    }
+    mod review_binding {
+        use super::*;
 
-    /// Auto-start bound to a preset that loads the model, after the review,
-    /// is caught: the binding is one of the uses a delete is bound to.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn an_autostart_binding_added_after_review_refuses_the_delete() {
-        let (_dir, root, model, path) = review_root("review-autostart-added");
-        write_preset(&root, "p", "coding-32k", &path, None);
-        let reviewed = preview(&root, &path);
-        assert!(!reviewed.usage.autostart);
-        assert_eq!(reviewed.usage.presets.len(), 1);
-
-        #[cfg(windows)]
-        crate::task::windows::plant_binding(&root, "p");
-        #[cfg(target_os = "linux")]
-        crate::unix_autostart::plant_binding(&root, "p");
-
-        let error = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
-        assert!(model.exists());
-        let again = preview(&root, &path);
-        assert!(again.usage.autostart);
-        delete_reviewed(&root, &path, &again, Some(&again.review)).unwrap();
-        assert!(!model.exists());
-    }
-
-    /// A server serving the model refuses the delete before any file is
-    /// looked at. One that started after the review is a changed review, so
-    /// the confirmation shows it; a caller without a review gets the server's
-    /// refusal, as before.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn a_server_that_started_after_review_refuses_the_delete() {
-        let (_dir, root, model, path) = review_root("review-serving");
-        let reviewed = preview(&root, &path);
-        let ion = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
-        let delete = |review: Option<&str>| {
-            delete_model_sync(&root, &path, &ion, &reviewed.id, review, false, later()).unwrap_err()
-        };
-        let error = delete(Some(&reviewed.review));
-        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
-        let error = delete(None);
-        assert_eq!(error.conflict_kind(), None);
-        assert_eq!(
-            serde_json::to_value(&error).unwrap()["error"]["code"],
-            "conflict"
-        );
-        assert!(model.exists());
-        let served = delete_plan_sync(&root, &path, &ion, later()).unwrap();
-        assert_eq!(served.usage.serving, [ServingUse::Ion]);
-        let error = delete(Some(&served.review));
-        assert_eq!(error.conflict_kind(), None, "the review saw the server");
-        assert!(model.exists());
-    }
-
-    /// Names are not part of the review: a preset renamed since still deletes.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn a_preset_renamed_after_review_still_deletes() {
-        let (_dir, root, model, path) = review_root("review-preset-renamed");
-        write_preset(&root, "p", "coding-32k", &path, None);
-        let reviewed = preview(&root, &path);
-        write_preset(&root, "p", "coding-64k", &path, None);
-        delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap();
-        assert!(!model.exists());
-    }
-
-    /// A model file that changed since the review is a typed files change,
-    /// with the usage unchanged, and nothing is deleted.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn a_file_change_after_review_is_a_typed_files_change() {
-        let (_dir, root, model, path) = review_root("review-files-changed");
-        let reviewed = preview(&root, &path);
-        write_file(&model, 32);
-        let error = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["files"]));
-        assert_eq!(fs::metadata(&model).unwrap().len(), 32);
-
-        // Both parts at once.
-        write_preset(&root, "p", "coding-32k", &path, None);
-        write_file(&model, 48);
-        let error = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
-        assert_eq!(
-            review_changes(&error),
-            serde_json::json!(["files", "usage"])
-        );
-        assert!(model.exists());
-    }
-
-    /// A delete without a review token, as from a caller of the earlier
-    /// interface, fails closed as a changed review, and so does a token for
-    /// another plan.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn a_delete_without_its_review_is_refused_as_changed() {
-        let (_dir, root, model, path) = review_root("review-missing");
-        let reviewed = preview(&root, &path);
-        let error = delete_reviewed(&root, &path, &reviewed, None).unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
-        let error = delete_reviewed(&root, &path, &reviewed, Some("")).unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
-        assert!(model.exists());
-    }
-
-    /// An auto-start install or re-bind that holds its lock (as one waiting on
-    /// the scheduler does) makes the delete report busy within the path wait,
-    /// deleting nothing; once it lets go, the same review deletes. Isolated:
-    /// it holds the process-wide auto-start lock.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn a_held_autostart_change_makes_the_delete_busy_then_it_deletes() {
-        use crate::error::ConflictKind;
-        if !crate::paths::root_tests::isolated(
-            "commands::models::tests::a_held_autostart_change_makes_the_delete_busy_then_it_deletes",
-        ) {
-            return;
+        /// A storage deadline no test reaches.
+        fn later() -> std::time::Instant {
+            Instant::now() + Duration::from_secs(600)
         }
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (_dir, root, model, path) = review_root("review-autostart-busy");
-        let state = AppState::with_data_root(crate::Extensions::none(), root)
-            .with_path_wait(Duration::from_millis(40));
-        let reviewed = runtime
-            .block_on(delete_plan(state.clone(), path.clone()))
-            .unwrap();
-        let delete = || {
-            let work = delete_model(
-                state.clone(),
-                path.clone(),
-                reviewed.id.clone(),
-                false,
-                Some(reviewed.review.clone()),
+
+        /// A data root whose paths.json keeps the models folder, presets and
+        /// Settings inside a temporary folder, holding one model, a.gguf.
+        fn review_root(tag: &str) -> (TempDir, DataRoot, PathBuf, String) {
+            let dir = TempDir::new(tag);
+            let root = crate::paths::root_tests::fixed(dir.path());
+            let config = root.config_dir().unwrap();
+            fs::create_dir_all(&config).unwrap();
+            let paths = serde_json::json!({
+                "models_dir": dir.path().join("models"),
+                "venv_path": null, "llama_server_path": null,
+                "presets_path": config.join("presets.json"),
+                "settings_path": config.join("settings.json"),
+            });
+            fs::write(config.join("paths.json"), paths.to_string()).unwrap();
+            fs::write(config.join("presets.json"), r#"{"presets":[]}"#).unwrap();
+            let model = dir.path().join("models").join("a.gguf");
+            write_file(&model, 16);
+            let path = model.to_string_lossy().into_owned();
+            (dir, root, model, path)
+        }
+
+        /// Writes the preset store: one preset `name`, id `id`, loading `model`.
+        fn write_preset(root: &DataRoot, id: &str, name: &str, model: &str, default: Option<&str>) {
+            let store = serde_json::json!({
+                "default_id": default, "presets": [{
+                    "id": id, "name": name, "model_path": model,
+                    "host": "127.0.0.1", "port": 8080, "created_at": 0
+                }]
+            });
+            let presets = root.config_dir().unwrap().join("presets.json");
+            fs::write(presets, store.to_string()).unwrap();
+        }
+
+        /// The parts a `review_changed` conflict names, or a failure for any other error.
+        fn review_changes(error: &IonError) -> serde_json::Value {
+            use crate::error::ConflictKind;
+            assert_eq!(
+                error.conflict_kind(),
+                Some(ConflictKind::ReviewChanged),
+                "{error:?}"
             );
-            runtime
-                .block_on(async { tokio::time::timeout(Duration::from_secs(10), work).await })
-                .expect("the delete gave up while the auto-start lock was held")
-        };
-        let held = runtime.block_on(crate::commands::presets::removal::AUTOSTART_PRESET.lock());
-        let error = delete().unwrap_err();
-        assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
-        assert!(model.exists());
-        drop(held);
-        delete().unwrap();
-        assert!(!model.exists());
+            serde_json::to_value(error).unwrap()["error"]["details"]["changed"].clone()
+        }
+
+        fn delete_reviewed(
+            root: &DataRoot,
+            path: &str,
+            reviewed: &DeletePlan,
+            review: Option<&str>,
+        ) -> IonResult<()> {
+            let ion = ManagedModels::default();
+            delete_model_sync(root, path, &ion, &reviewed.id, review, false, later())
+        }
+
+        fn preview(root: &DataRoot, path: &str) -> DeletePlan {
+            delete_plan_sync(root, path, &ManagedModels::default(), later()).unwrap()
+        }
+
+        /// A preset that starts loading the model after the user reviewed the
+        /// delete is caught: nothing is deleted, and the review shown again names
+        /// it, under a new token that then deletes.
+        #[test]
+        fn a_preset_added_after_review_refuses_the_delete_and_keeps_the_file() {
+            let (_dir, root, model, path) = review_root("review-preset-added");
+            let reviewed = preview(&root, &path);
+            assert_eq!(reviewed.usage, ModelUsage::default());
+            write_preset(&root, "p", "coding-32k", &path, Some("p"));
+
+            let error =
+                delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            assert!(model.exists(), "nothing was deleted");
+
+            let again = preview(&root, &path);
+            assert_eq!(
+                again.usage.presets,
+                [PresetUse {
+                    id: "p".into(),
+                    name: "coding-32k".into(),
+                    is_default: true
+                }]
+            );
+            assert_eq!(again.id, reviewed.id, "the files are the same");
+            assert_ne!(again.review, reviewed.review);
+            delete_reviewed(&root, &path, &again, Some(&again.review)).unwrap();
+            assert!(!model.exists());
+        }
+
+        /// Settings' Extra arguments that name the model after the review are
+        /// caught too. The delete's plan and the delete read Settings while they
+        /// hold the storage mutex, without waiting on it again: the bound below
+        /// fails the test instead of hanging it if they did.
+        #[test]
+        fn settings_extra_args_named_after_review_refuses_the_delete() {
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (_dir, root, model, path) = review_root("review-settings-added");
+                let reviewed = preview(&root, &path);
+                let settings = root.config_dir().unwrap().join("settings.json");
+                let extra = format!("-md '{path}'");
+                fs::write(
+                    &settings,
+                    serde_json::json!({ "extra_args": extra }).to_string(),
+                )
+                .unwrap();
+                let outcome = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review));
+                let kept = model.exists();
+                let again = preview(&root, &path);
+                let _ = done.send((outcome, kept, again));
+            });
+            let (outcome, kept, again) = result.recv_timeout(Duration::from_secs(60)).expect(
+                "the plan and the delete read Settings without waiting on the storage mutex they hold",
+            );
+            assert_eq!(
+                review_changes(&outcome.unwrap_err()),
+                serde_json::json!(["usage"])
+            );
+            assert!(kept);
+            assert!(again.usage.settings_extra_args);
+            assert!(again.usage.presets.is_empty());
+        }
+
+        /// Auto-start bound to a preset that loads the model, after the review,
+        /// is caught: the binding is one of the uses a delete is bound to.
+        #[test]
+        fn an_autostart_binding_added_after_review_refuses_the_delete() {
+            let (_dir, root, model, path) = review_root("review-autostart-added");
+            write_preset(&root, "p", "coding-32k", &path, None);
+            let reviewed = preview(&root, &path);
+            assert!(!reviewed.usage.autostart);
+            assert_eq!(reviewed.usage.presets.len(), 1);
+
+            #[cfg(windows)]
+            crate::task::windows::plant_binding(&root, "p");
+            #[cfg(target_os = "linux")]
+            crate::unix_autostart::plant_binding(&root, "p");
+
+            let error =
+                delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            assert!(model.exists());
+            let again = preview(&root, &path);
+            assert!(again.usage.autostart);
+            delete_reviewed(&root, &path, &again, Some(&again.review)).unwrap();
+            assert!(!model.exists());
+        }
+
+        /// A server serving the model refuses the delete before any file is
+        /// looked at. One that started after the review is a changed review, so
+        /// the confirmation shows it; a caller without a review gets the server's
+        /// refusal, as before.
+        #[test]
+        fn a_server_that_started_after_review_refuses_the_delete() {
+            let (_dir, root, model, path) = review_root("review-serving");
+            let reviewed = preview(&root, &path);
+            let ion = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
+            let delete = |review: Option<&str>| {
+                delete_model_sync(&root, &path, &ion, &reviewed.id, review, false, later())
+                    .unwrap_err()
+            };
+            let error = delete(Some(&reviewed.review));
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            let error = delete(None);
+            assert_eq!(error.conflict_kind(), None);
+            assert_eq!(
+                serde_json::to_value(&error).unwrap()["error"]["code"],
+                "conflict"
+            );
+            assert!(model.exists());
+            let served = delete_plan_sync(&root, &path, &ion, later()).unwrap();
+            assert_eq!(served.usage.serving, [ServingUse::Ion]);
+            let error = delete(Some(&served.review));
+            assert_eq!(error.conflict_kind(), None, "the review saw the server");
+            assert!(model.exists());
+        }
+
+        /// Names are not part of the review: a preset renamed since still deletes.
+        #[test]
+        fn a_preset_renamed_after_review_still_deletes() {
+            let (_dir, root, model, path) = review_root("review-preset-renamed");
+            write_preset(&root, "p", "coding-32k", &path, None);
+            let reviewed = preview(&root, &path);
+            write_preset(&root, "p", "coding-64k", &path, None);
+            delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap();
+            assert!(!model.exists());
+        }
+
+        /// A model file that changed since the review is a typed files change,
+        /// with the usage unchanged, and nothing is deleted.
+        #[test]
+        fn a_file_change_after_review_is_a_typed_files_change() {
+            let (_dir, root, model, path) = review_root("review-files-changed");
+            let reviewed = preview(&root, &path);
+            write_file(&model, 32);
+            let error =
+                delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["files"]));
+            assert_eq!(fs::metadata(&model).unwrap().len(), 32);
+
+            // Both parts at once.
+            write_preset(&root, "p", "coding-32k", &path, None);
+            write_file(&model, 48);
+            let error =
+                delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
+            assert_eq!(
+                review_changes(&error),
+                serde_json::json!(["files", "usage"])
+            );
+            assert!(model.exists());
+        }
+
+        /// A delete without a review token, as from a caller of the earlier
+        /// interface, fails closed as a changed review, and so does a token for
+        /// another plan.
+        #[test]
+        fn a_delete_without_its_review_is_refused_as_changed() {
+            let (_dir, root, model, path) = review_root("review-missing");
+            let reviewed = preview(&root, &path);
+            let error = delete_reviewed(&root, &path, &reviewed, None).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            let error = delete_reviewed(&root, &path, &reviewed, Some("")).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            assert!(model.exists());
+        }
+
+        /// An auto-start install or re-bind that holds its lock (as one waiting on
+        /// the scheduler does) makes the delete report busy within the path wait,
+        /// deleting nothing; once it lets go, the same review deletes. Isolated:
+        /// it holds the process-wide auto-start lock.
+        #[test]
+        fn a_held_autostart_change_makes_the_delete_busy_then_it_deletes() {
+            use crate::error::ConflictKind;
+            if !crate::paths::root_tests::isolated(
+                "commands::models::tests::review_binding::a_held_autostart_change_makes_the_delete_busy_then_it_deletes",
+            ) {
+                return;
+            }
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let (_dir, root, model, path) = review_root("review-autostart-busy");
+            let state = AppState::with_data_root(crate::Extensions::none(), root)
+                .with_path_wait(Duration::from_millis(40));
+            let reviewed = runtime
+                .block_on(delete_plan(state.clone(), path.clone()))
+                .unwrap();
+            let delete = || {
+                let work = delete_model(
+                    state.clone(),
+                    path.clone(),
+                    reviewed.id.clone(),
+                    false,
+                    Some(reviewed.review.clone()),
+                );
+                runtime
+                    .block_on(async { tokio::time::timeout(Duration::from_secs(10), work).await })
+                    .expect("the delete gave up while the auto-start lock was held")
+            };
+            let held = runtime.block_on(crate::commands::presets::removal::AUTOSTART_PRESET.lock());
+            let error = delete().unwrap_err();
+            assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
+            assert!(model.exists());
+            drop(held);
+            delete().unwrap();
+            assert!(!model.exists());
+        }
     }
 }
