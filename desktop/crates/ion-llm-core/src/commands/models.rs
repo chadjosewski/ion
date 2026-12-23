@@ -812,7 +812,10 @@ pub(crate) fn model_inventory(root: &DataRoot) -> IonResult<(PathBuf, Vec<ModelE
 /// files of `plan_id` and what used the model then (`review`, both from
 /// `delete_plan`), the offered metadata too with `include_optional`.
 /// Refused with a `review_changed` conflict when either differs now. A call
-/// without `review` is refused the same way, so no caller skips the check.
+/// without `review` is refused too, so no caller skips the check: as
+/// `review_changed`, except for a model a server is serving, which is
+/// refused as served first, as every delete of a served model is unless its
+/// review is stale.
 pub async fn delete_model(
     state: AppState,
     path: String,
@@ -4253,14 +4256,23 @@ mod tests {
 
         /// Writes the preset store: one preset `name`, id `id`, loading `model`.
         fn write_preset(root: &DataRoot, id: &str, name: &str, model: &str, default: Option<&str>) {
-            let store = serde_json::json!({
-                "default_id": default, "presets": [{
-                    "id": id, "name": name, "model_path": model,
-                    "host": "127.0.0.1", "port": 8080, "created_at": 0
-                }]
-            });
-            let presets = root.config_dir().unwrap().join("presets.json");
-            fs::write(presets, store.to_string()).unwrap();
+            write_presets(root, &[(id, name, model)], default);
+        }
+
+        /// Writes the preset store: each (id, name, model) in this order.
+        fn write_presets(root: &DataRoot, presets: &[(&str, &str, &str)], default: Option<&str>) {
+            let presets: Vec<_> = presets
+                .iter()
+                .map(|(id, name, model)| {
+                    serde_json::json!({
+                        "id": id, "name": name, "model_path": model,
+                        "host": "127.0.0.1", "port": 8080, "created_at": 0
+                    })
+                })
+                .collect();
+            let store = serde_json::json!({ "default_id": default, "presets": presets });
+            let file = root.config_dir().unwrap().join("presets.json");
+            fs::write(file, store.to_string()).unwrap();
         }
 
         /// The parts a `review_changed` conflict names, or a failure for any other error.
@@ -4321,9 +4333,15 @@ mod tests {
         /// Settings' Extra arguments that name the model after the review are
         /// caught too. The delete's plan and the delete read Settings while they
         /// hold the storage mutex, without waiting on it again: the bound below
-        /// fails the test instead of hanging it if they did.
+        /// fails the test instead of hanging it if they did. Isolated, so a
+        /// thread stuck holding the storage mutex ends with its own process.
         #[test]
         fn settings_extra_args_named_after_review_refuses_the_delete() {
+            if !crate::paths::root_tests::isolated(
+                "commands::models::tests::review_binding::settings_extra_args_named_after_review_refuses_the_delete",
+            ) {
+                return;
+            }
             let (done, result) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let (_dir, root, model, path) = review_root("review-settings-added");
@@ -4452,6 +4470,102 @@ mod tests {
             assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
             let error = delete_reviewed(&root, &path, &reviewed, Some("")).unwrap_err();
             assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            assert!(model.exists());
+        }
+
+        /// A preset that loads the model becoming the default after the review
+        /// changes what the delete breaks (a fresh start, and auto-start after
+        /// its re-bind, load the default), so the delete is refused.
+        #[test]
+        fn the_default_moving_onto_a_preset_that_loads_it_refuses_the_delete() {
+            let (_dir, root, model, path) = review_root("review-default-moved");
+            let other = root.config_dir().unwrap().join("other.gguf");
+            let other = other.to_string_lossy().into_owned();
+            let presets = [
+                ("p", "coding-32k", path.as_str()),
+                ("q", "chat-8k", other.as_str()),
+            ];
+            write_presets(&root, &presets, Some("q"));
+            let reviewed = preview(&root, &path);
+            assert!(!reviewed.usage.presets[0].is_default);
+            write_presets(&root, &presets, Some("p"));
+            let error =
+                delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            assert!(model.exists());
+        }
+
+        /// The order of the preset store is not part of the review: presets
+        /// saved again in another order still delete.
+        #[test]
+        fn reordered_presets_keep_the_review() {
+            let (_dir, root, model, path) = review_root("review-presets-reordered");
+            let one = ("p", "coding-32k", path.as_str());
+            let two = ("q", "chat-8k", path.as_str());
+            write_presets(&root, &[one, two], Some("q"));
+            let reviewed = preview(&root, &path);
+            assert_eq!(reviewed.usage.presets.len(), 2);
+            write_presets(&root, &[two, one], Some("q"));
+            assert_eq!(preview(&root, &path).review, reviewed.review);
+            delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap();
+            assert!(!model.exists());
+        }
+
+        /// With paths set up, a presets file that is gone (removed, or on a
+        /// share that is offline) leaves what uses the model unknown: the
+        /// preview and the delete both refuse, and the model stays.
+        #[test]
+        fn a_missing_presets_file_refuses_the_preview_and_the_delete() {
+            let (_dir, root, model, path) = review_root("review-presets-missing");
+            let reviewed = preview(&root, &path);
+            fs::remove_file(root.config_dir().unwrap().join("presets.json")).unwrap();
+            assert!(delete_plan_sync(&root, &path, &ManagedModels::default(), later()).is_err());
+            assert!(delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).is_err());
+            assert!(model.exists());
+        }
+
+        /// The auto-start lock, path admission and the storage mutex share one
+        /// deadline: earlier work that holds the first for most of the path
+        /// wait, then admission, gets busy once the path wait is over, not
+        /// after a second full wait. Isolated: it holds process-wide locks.
+        #[test]
+        fn a_delete_waits_one_path_wait_for_all_its_locks() {
+            use crate::error::ConflictKind;
+            if !crate::paths::root_tests::isolated(
+                "commands::models::tests::review_binding::a_delete_waits_one_path_wait_for_all_its_locks",
+            ) {
+                return;
+            }
+            let wait = Duration::from_millis(600);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let (_dir, root, model, path) = review_root("review-one-deadline");
+            let state =
+                AppState::with_data_root(crate::Extensions::none(), root).with_path_wait(wait);
+            let reviewed = runtime
+                .block_on(delete_plan(state.clone(), path.clone()))
+                .unwrap();
+            let admission = runtime.block_on(state.path_change_lock.clone().lock_owned());
+            let binding =
+                runtime.block_on(crate::commands::presets::removal::AUTOSTART_PRESET.lock());
+            let holder = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(450));
+                drop(binding);
+            });
+            let started = Instant::now();
+            let error = runtime
+                .block_on(delete_model(
+                    state.clone(),
+                    path.clone(),
+                    reviewed.id.clone(),
+                    false,
+                    Some(reviewed.review.clone()),
+                ))
+                .unwrap_err();
+            let waited = started.elapsed();
+            holder.join().unwrap();
+            drop(admission);
+            assert_eq!(error.conflict_kind(), Some(ConflictKind::PathsBusy));
+            assert!(waited < Duration::from_millis(900), "waited {waited:?}");
             assert!(model.exists());
         }
 

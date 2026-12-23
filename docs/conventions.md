@@ -249,9 +249,12 @@ rules apply to Home and its components.
   came with the model in an unticked box. One preview (`delete_plan`)
   returns the file plan, what uses the model as typed facts, and a review
   token over both. The delete sends the plan's id and that token back
-  (`review`), and the backend refuses it once the files or what uses the
-  model have changed, a call without the token included; Home then reads
-  the preview again and asks from the first step, saying that it changed.
+  (`review`), and the backend refuses it with `review_changed` once the
+  files or what uses the model have changed. A call without the token is
+  refused too: as `review_changed`, or, for a model a server is serving, as
+  served (the plain conflict that says to stop the server). On
+  `review_changed`, Home reads the preview again and asks from the first
+  step, saying that it changed.
   This applies to confirmations that destroy nothing, too. The backend mirrors
   it with two-phase commands that return a `confirm_*` status or take a
   `confirm_*` argument (`confirm_nonloopback` for a start or a setup save
