@@ -209,6 +209,14 @@ jobs:
           BUNDLES: ${{ matrix.bundles }}
         run: npm run tauri -- build --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
 
+      # The exe the NSIS installer carries must start on a PC without the
+      # Visual C++ runtime: it may import none of that runtime's DLLs.
+      - name: ion-llm.exe imports no Visual C++ runtime DLL
+        if: runner.os == 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: node desktop/scripts/check-windows-imports.mjs "desktop/target/$TARGET/release/ion-llm.exe"
+
       # Only the installers are release assets; the .app is inside the dmg.
       - name: Collect the installers
         env:

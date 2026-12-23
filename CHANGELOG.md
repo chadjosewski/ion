@@ -70,6 +70,10 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
+- ion starts on a Windows PC without the Microsoft Visual C++ runtime. Before,
+  ion needed that runtime's `MSVCP140.dll`, which the installer does not
+  include: without it ion did not open, and the installer and uninstaller
+  could not restore, end or remove the sign-in task.
 - A download stops when Hugging Face sends more bytes than it lists for a GGUF
   file, instead of writing them all to disk.
 - Deleting an MLX model also removes the small files ion downloaded with it when

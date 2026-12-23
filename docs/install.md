@@ -65,6 +65,8 @@ ion for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
 
 The installer may download the Microsoft Edge WebView2 runtime if Windows
 does not have it; Windows 10 (April 2018 or later) and Windows 11 normally do.
+ion itself needs no Microsoft Visual C++ runtime (redistributable): it uses
+only the Universal C runtime that Windows 10 and 11 include.
 
 ### Engine
 

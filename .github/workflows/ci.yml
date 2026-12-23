@@ -142,6 +142,16 @@ jobs:
         working-directory: desktop
         run: cargo test --locked -p ion-llm-core
 
+      # ion must start on a PC without the Visual C++ runtime, so neither the
+      # release ion-llm.exe nor the daemon may import its DLLs. The daemon exe
+      # is the one the build step above left.
+      - name: Windows executables import no Visual C++ runtime DLL
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: |
+          cargo build --locked --release -p ion-llm
+          node scripts/check-windows-imports.mjs target/release/ion-llm.exe target/debug/ion-llm-daemon.exe
+
       # The conformance script needs Python 3.11 or later: older
       # datetime.fromisoformat rejects the nanosecond timestamps the launcher
       # writes, and ubuntu-22.04's python3 is 3.10. macOS keeps its image's
