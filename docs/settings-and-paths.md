@@ -101,6 +101,12 @@ If recovery stops after renaming the original, keep the archived copy. Close ion
 
 Path migration requires readable, valid stores and performs no recovery. If a configured store is missing or inaccessible, reconnect its drive, fix access, or restore the file before retrying. ion keeps using the configured location and requires the file there even when a retained archive exists. If the fixed `paths.json` locator is corrupt, close ion and restore it from a known-good backup before reopening the app.
 
+### Busy model and path changes
+
+Start, a model's delete (and the review that comes before it), **Save paths** and the switch to a downloaded model's new version take turns: each waits for the one before it to finish with the paths and the stored files. If that earlier work does not finish in time, the action stops with a message that ion is still finishing an earlier model or path change and that nothing was changed. Start, the delete and **Save paths** wait 5 seconds; the switch waits 30 seconds, and its downloaded files stay so that starting the download again resumes it. An open delete or copy confirmation stays open, so the same click can be tried again. The usual earlier work is a Start that is still preparing or checking its launch, a path change that copies the stores, or a read of a settings or presets file on a network share that stopped answering. A Start whose own preparation stalls reports that engine preparation timed out after 20 seconds; it begins no further change once it has reported that, but it keeps the paths until its stalled step returns.
+
+These bounds cover the wait only. ion cannot interrupt a read or write that has already begun, so while a share holds one, every such action keeps reporting busy until the share answers again or ion is restarted; restart ion if the message persists after the share is back. Once an action has its turn, its own file work (the copies of **Save paths**, the files a delete removes) has no time limit. Other reads and saves of Settings and presets, Doctor, the environment details and the start of a download still wait without a bound behind the same earlier work.
+
 If the page says **Paths saved, but refreshing failed**, the path save has already succeeded. Fix the reported access problem and use **Retry refresh** to reload the environment, models and presets. A failed refresh is not an instruction to repeat the copy. If the save itself fails, review the error before retrying; the original files are retained.
 
 ## Hugging Face tokens

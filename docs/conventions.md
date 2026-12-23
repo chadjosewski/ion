@@ -254,7 +254,12 @@ rules apply to Home and its components.
   `confirm_conflict` for autostart, `confirm_migration` for path changes,
   `confirm_all` for a download, the `autostart` answer for deleting a preset
   that auto-start starts, which names the reviewed facts); later two-phase
-  commands follow the same form.
+  commands follow the same form. A refusal the UI acts on by its kind is a
+  typed conflict: the error envelope's `details.kind` names it (`paths_busy`,
+  `review_changed`, `settings_conflict`), facts about it are sibling keys of
+  `details`, and the UI reads them through `src/lib/conflictKind.ts`, never
+  from the message. `paths_busy` means earlier model or path work still held
+  the paths and nothing was changed, so an armed confirmation stays armed.
 - **C-9 UI details.** Error banner
   `bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3`;
   section label `text-xs uppercase tracking-wider text-zinc-500`; page title
