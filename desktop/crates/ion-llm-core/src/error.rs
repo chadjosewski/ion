@@ -31,6 +31,15 @@ pub enum ErrorCode {
     Internal,
 }
 
+/// A conflict the UI acts on by its kind rather than its message. It travels
+/// as `details.kind`; any facts about it are sibling keys of `details`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    /// Earlier model or path work still holds the path locks.
+    PathsBusy,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Failure {
     pub code: ErrorCode,
@@ -82,6 +91,39 @@ impl IonError {
     }
     pub fn internal(message: String) -> Self {
         Self::classified(ErrorCode::Internal, message, false)
+    }
+
+    /// A retryable conflict of `kind`, with `facts` as further `details` keys.
+    pub fn typed_conflict(
+        kind: ConflictKind,
+        message: String,
+        facts: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        let mut details = facts;
+        details.insert(
+            "kind".into(),
+            serde_json::to_value(kind).expect("a conflict kind serializes"),
+        );
+        Self::conflict(message).with_details(details)
+    }
+
+    /// Earlier model or path work still holds the path locks: nothing was
+    /// changed, and the same request can be sent again.
+    pub fn paths_busy() -> Self {
+        Self::typed_conflict(
+            ConflictKind::PathsBusy,
+            "ion is still finishing an earlier model or path change, so nothing was changed. Try again in a moment; if this keeps happening, restart ion.".into(),
+            serde_json::Map::new(),
+        )
+    }
+
+    /// The kind of a typed conflict, if this is one.
+    pub fn conflict_kind(&self) -> Option<ConflictKind> {
+        let Self::Failure(failure) = self else {
+            return None;
+        };
+        let kind = failure.details.as_ref()?.get("kind")?;
+        serde_json::from_value(kind.clone()).ok()
     }
 
     pub fn io(path: &std::path::Path, source: std::io::Error) -> Self {
@@ -195,6 +237,27 @@ mod tests {
             serde_json::json!({"path": path.to_string_lossy()})
         );
         assert!(value["error"].get("request_id").is_none());
+    }
+
+    #[test]
+    fn a_busy_path_change_is_a_retryable_conflict_of_kind_paths_busy() {
+        let busy = IonError::paths_busy();
+        assert_eq!(busy.conflict_kind(), Some(ConflictKind::PathsBusy));
+        let value = serde_json::to_value(&busy).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+        assert_eq!(
+            value["error"]["details"],
+            serde_json::json!({"kind": "paths_busy"})
+        );
+        let facts = serde_json::Map::from_iter([("changed".into(), serde_json::json!(["usage"]))]);
+        let typed = IonError::typed_conflict(ConflictKind::PathsBusy, "x".into(), facts);
+        assert_eq!(
+            serde_json::to_value(&typed).unwrap()["error"]["details"],
+            serde_json::json!({"kind": "paths_busy", "changed": ["usage"]})
+        );
+        assert_eq!(IonError::conflict("x".into()).conflict_kind(), None);
+        assert_eq!(IonError::Cancelled.conflict_kind(), None);
     }
 
     #[test]

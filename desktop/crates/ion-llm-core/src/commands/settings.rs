@@ -795,7 +795,10 @@ fn settings_location(root: &DataRoot) -> IonResult<(PathBuf, Option<PathSettings
     Ok((path, configured))
 }
 
-fn load_settings_internal(root: &DataRoot) -> IonResult<Settings> {
+/// Reads Settings without the storage mutex or the settings lock. Every
+/// lock-free read of Settings goes through here: one that must not wait
+/// behind another storage user, or that already holds the mutex.
+pub(crate) fn load_settings_internal(root: &DataRoot) -> IonResult<Settings> {
     let (path, configured) = settings_location(root)?;
     load_settings_at(&path, configured.as_ref())
 }
