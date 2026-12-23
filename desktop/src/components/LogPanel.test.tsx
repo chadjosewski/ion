@@ -32,15 +32,35 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-/** The open log's body, 1000 px of lines in a box `height` px high. */
-async function open(height: number): Promise<{ body: HTMLElement; setHeight(px: number, report?: boolean): void }> {
+/** The open log's body, 1000 px (or `content`) of lines in a box `height` px high. While `hide` has
+ *  it hidden it has no layout box: its heights and offset read 0 and offset writes are lost, but the
+ *  offset it had comes back when it shows again, as a browser keeps it. */
+async function open(height: number): Promise<{
+  body: HTMLElement;
+  setHeight(px: number, report?: boolean): void;
+  setContent(px: number): void;
+  hide(hidden: boolean): void;
+}> {
   useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
   await act(async () => root.render(<LogPanel collapsed={false} onToggle={() => {}} autostart={false} />));
   const body = container.querySelector<HTMLElement>(".scroll-shown")!;
   let now = height;
-  Object.defineProperty(body, "scrollHeight", { configurable: true, value: 1000 });
-  Object.defineProperty(body, "clientHeight", { configurable: true, get: () => now });
-  return { body, setHeight: (px, report = true) => { now = px; if (report) resized.forEach((observer) => observer()); } };
+  let content = 1000;
+  let hidden = false;
+  let top = 0;
+  Object.defineProperty(body, "scrollHeight", { configurable: true, get: () => (hidden ? 0 : content) });
+  Object.defineProperty(body, "clientHeight", { configurable: true, get: () => (hidden ? 0 : now) });
+  Object.defineProperty(body, "scrollTop", {
+    configurable: true,
+    get: () => (hidden ? 0 : top),
+    set: (value: number) => { if (!hidden) top = value; },
+  });
+  return {
+    body,
+    setHeight: (px, report = true) => { now = px; if (report) resized.forEach((observer) => observer()); },
+    setContent: (px) => { content = px; },
+    hide: (value) => { hidden = value; },
+  };
 }
 const scrollTo = (body: HTMLElement, top: number) => act(async () => {
   body.scrollTop = top;
