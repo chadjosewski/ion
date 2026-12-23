@@ -105,6 +105,7 @@ export default function App() {
     }));
     unlisteners.push(events.onStarted(applyState));
     unlisteners.push(events.onReady(applyState));
+    unlisteners.push(events.onReadiness(applyState));
     unlisteners.push(events.onStopping(applyState));
     unlisteners.push(events.onExited((evt) => { if (!disposed) applyServerExit(evt); }));
 

@@ -12,6 +12,7 @@ import {
   type DecisionAction,
   type LaunchCheck,
   type PlanFile,
+  type ReadinessGap,
   type ServerConfig,
   type ServerPhase,
   type SignInServer,
@@ -37,7 +38,7 @@ import { Tabs } from "../ui/Tabs";
 import { actLabel, questionText } from "../../lib/autostartQuestion";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
-import { errorText } from "../../lib/errorText";
+import { errorCode, errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
@@ -50,12 +51,12 @@ import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
-import { formatEndpoint, NO_START_OUTCOME, serverDisplay, serverEnded, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
+import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, serverEnded, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
-import { exitView, StartProgress, startStage } from "./StartProgress";
+import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
 
 // The model path helpers live with Home's model; their callers import them from here too.
 export { autoStartName, fileName };
@@ -72,6 +73,9 @@ export interface RunningServer {
   keyStatus: CopyKeyStatus | null;
   /** ion's own server's phase; null for a server ion's slot does not hold, which is running. */
   phase: ServerPhase | null;
+  /** Why ion no longer knows whether ion's own starting server is ready, when its readiness checks
+   *  ended without an answer; absent or null otherwise. Such a server is not ready. */
+  readiness?: ReadinessGap | null;
 }
 
 /** The server panel's tabs. */
@@ -154,6 +158,11 @@ export interface TopCardViewProps {
   lastStartRefusal?: Decision | null;
   onStart(): void;
   onStop(): void;
+  /** Checks ion's own starting server again once its readiness is unknown; without it the card
+   *  offers no Retry. */
+  onRetry?(): void;
+  /** A Retry is under way: Retry waits. */
+  retrying?: boolean;
   onRecheck(): void;
   onAction(action: DecisionAction): void;
   onStartPrevious(): void;
@@ -508,7 +517,7 @@ export interface Notice {
  *  Start and the saves wait (an invalid value), a launch policy's stop, what is under way, the offer
  *  of the previous configuration, the start's steps, and the notes. */
 export const NOTICE_RANK = {
-  bind: 0, unsaved: 0, delete: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, key: 8, stopped: 9, tight: 10, admitted: 11,
+  bind: 0, unsaved: 0, delete: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, readiness: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, key: 8, stopped: 9, tight: 10, admitted: 11,
 } as const;
 
 /** What a tab or a picker option holding an invalid value says. */
@@ -847,7 +856,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
  *  its fields, Fit check and Live content in tabs. */
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
-    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onAnotherPort, onMeasure,
+    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRetry, retrying = false, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onAnotherPort, onMeasure,
     canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
     chatShown = 0, chatSeen, onChat, onNeed } = props;
   const short = useShortWindow();
@@ -911,6 +920,8 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
+    // Checks that ended without an answer leave nothing under way: no spinner, and Retry beside Stop.
+    const unknown = phase === "starting" && running?.readiness != null;
     const keyText = ready && running.owner !== "external" && running.keyStatus ? KEY_TEXT[running.keyStatus.status] : null;
     // MLX's chat client connection: with tabs, its details are one of Fit check's panels, after the
     // decisions and the restart preview, which a click shows, so the one line above the tabs is its
@@ -940,7 +951,11 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
       <section ref={hasTabs ? undefined : tabless} aria-label="Running server" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-3 short:gap-1 short:px-2 short:py-1.5">
         <div className="flex shrink-0 items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
-            {phase === "starting" || phase === "stopping" ? (
+            {unknown ? (
+              <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-orange-400 font-semibold">
+                <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400" />{READINESS_UNKNOWN}
+              </div>
+            ) : phase === "starting" || phase === "stopping" ? (
               <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-orange-400 font-semibold">
                 <Spinner />{phase === "starting" ? "Starting" : "Stopping"}
               </div>
@@ -966,6 +981,9 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <div className="flex min-w-0 max-w-[70%] flex-wrap items-start justify-end gap-2 short:gap-1">
             {ready && <ChatButtons running={running} onCopyKey={onCopyKey} onChatError={onChatError} busy={busy} />}
             {chatInHeader && <MlxChatButton controls={CHAT_PANEL_ID} onClick={showChat} />}
+            {unknown && onRetry && (
+              <button type="button" onClick={onRetry} disabled={busy || retrying} className={SECONDARY_BUTTON}>Retry</button>
+            )}
             {owner !== "external" && (
               <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
             )}
@@ -1023,7 +1041,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3 short:gap-1 short:px-2 short:py-1.5">
       {running && (
         <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-1 short:py-0 text-xs">
-          <span className="text-cyan-300 min-w-0 truncate" title={`Running: ${running.model} · ${running.endpoint}`}>{`Running: ${running.model} · ${running.endpoint}`}</span>
+          {(() => {
+            const text = `${running.phase === "starting" && running.readiness != null ? READINESS_UNKNOWN : "Running"}: ${running.model} · ${running.endpoint}`;
+            return <span className={`${running.phase === "starting" && running.readiness != null ? "text-orange-300" : "text-cyan-300"} min-w-0 truncate`} title={text}>{text}</span>;
+          })()}
           <div className="flex shrink-0 items-center gap-3">
             <button type="button" onClick={onClearSelection} className={`${LINK_BUTTON} whitespace-nowrap`}>Back to the running server</button>
             {running.owner !== "external" && (
@@ -1385,7 +1406,8 @@ export function TopCardContainer(props: {
       model = status?.model_id ?? "A server ion does not manage";
     }
     const phase = owner === "managed" ? server.phase : null;
-    return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null, phase };
+    const readiness = owner === "managed" ? readinessUnknown(server) : null;
+    return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null, phase, readiness };
   })();
 
   /** After a start: the selection clears so the card shows Running, and the preset store, which
@@ -1600,6 +1622,33 @@ export function TopCardContainer(props: {
     }
   };
 
+  // Retry checks ion's own server again once its readiness is unknown: the same process, so it never
+  // starts one. A refusal (its readiness is no longer unknown) is a note, kept only while the server
+  // reports the same checks; any other failure an error.
+  const [retrying, setRetrying] = useState(false);
+  const [retryNote, setRetryNote] = useState<{ id: number; attempt: number; text: string } | null>(null);
+  const retryingNow = useRef(false);
+  const handleRetry = async () => {
+    const st = useAppStore.getState();
+    if (retryingNow.current || st.serverBusy || readinessUnknown(st.server) === null) return;
+    const id = st.server.id;
+    const attempt = st.server.readiness?.attempt ?? 1;
+    retryingNow.current = true;
+    setRetrying(true);
+    setRetryNote(null);
+    setError(null);
+    try {
+      await api.recheckServerReadiness(id);
+    } catch (e) {
+      const text = errorText(e, "ion could not check the server again.");
+      if (errorCode(e) === "conflict") setRetryNote({ id, attempt, text });
+      else setError(text);
+    } finally {
+      retryingNow.current = false;
+      setRetrying(false);
+    }
+  };
+
   // A copy can wait up to ten seconds for the clipboard; clicks meanwhile start no second copy.
   const copyingKey = useRef(false);
   const handleCopyKey = async () => {
@@ -1772,7 +1821,8 @@ export function TopCardContainer(props: {
   const requestedTab = props.tab ?? ownTab;
   const onTab = props.onTab ?? setOwnTab;
   const requestsShown = owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready";
-  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
+  const unknownGap = readinessUnknown(server);
+  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id, unknownGap !== null);
   const progress = stage !== null && stage !== "ready" ? <StartProgress stage={stage} /> : null;
   // Live: on the running card, its start progress, serving diagnostics and request values; on a
   // configuration card, the running server's request values while ion's own server runs. None:
@@ -1895,6 +1945,12 @@ export function TopCardContainer(props: {
   if (saveRefused) notices.push({ id: "save-refused", rank: NOTICE_RANK.error, label: "Not saved", text: refusal!.decision.headline ? `Not saved: ${refusal!.decision.headline}` : "Not saved: a launch policy refused it.", tone: "text-rose-400", role: "alert" });
   if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
   if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });
+  if (card.kind === "running" && owner === "managed" && unknownGap !== null) {
+    notices.push({ id: "readiness", rank: NOTICE_RANK.readiness, label: "Readiness", text: READINESS_TEXT[unknownGap], tone: "text-orange-300", role: "status" });
+  }
+  if (retryNote !== null && retryNote.id === server.id && retryNote.attempt === (server.readiness?.attempt ?? 1) && server.phase === "starting") {
+    notices.push({ id: "retry", rank: NOTICE_RANK.error, label: "Retry", text: retryNote.text, tone: "text-orange-300", role: "status" });
+  }
   if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });
   if (defaultNote) notices.push(defaultSavedNotice(defaultNote.note));
   if (exitShown?.kind === "stopped") notices.push({ id: "stopped", rank: NOTICE_RANK.stopped, label: "Stopped", text: "Stopped.", tone: "text-zinc-400" });
@@ -1953,6 +2009,8 @@ export function TopCardContainer(props: {
       lastStartRefusal={lastStartRefusal}
       onStart={() => void handleStart()}
       onStop={() => void handleStop()}
+      onRetry={() => void handleRetry()}
+      retrying={retrying}
       onRecheck={handleRecheck}
       onAction={(action) => void handleAction(action)}
       onStartPrevious={() => void startPrevious()}

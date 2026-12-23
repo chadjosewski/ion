@@ -45,6 +45,17 @@ for (const file of ["../src/lib/chatConnection.ts", "../src/components/MlxChatCo
 assert.match(readFileSync(new URL("../src/components/MlxChatConnection.tsx", import.meta.url), "utf8"), /Check the running server on Home, then refresh these details\./);
 assert.equal(mlxConnectionState({ ...stopped, config }, { ...response, running: false }).target, null, "old config and failed poll are not an active connection");
 assert.match(mlxConnectionState({ ...ready, phase: "starting" }, response).message, /model is loading/);
+// Readiness checks that ended without an answer: not ready, and the message says what to do.
+{
+  const unknown = mlxConnectionState({ ...ready, phase: "starting", readiness: { attempt: 1, unknown: "deadline" } }, response);
+  assert.doesNotMatch(unknown.message, /model is loading/);
+  assert.match(unknown.message, /Retry or Stop on Home/);
+  assert.match(mlxConnectionState({ ...ready, phase: "starting", readiness: { attempt: 2, unknown: null } }, response).message, /model is loading/,
+    "a Retry's checks are under way");
+  assert.equal(connectionModelId(target, response, { ...ready, phase: "starting", readiness: { attempt: 1, unknown: "deadline" } }), null);
+  assert.notEqual(connectionSnapshotKey({ ...ready, phase: "starting" }, response),
+    connectionSnapshotKey({ ...ready, phase: "starting", readiness: { attempt: 1, unknown: "deadline" } }, response));
+}
 assert.match(mlxConnectionState({ ...ready, phase: "stopping" }, response).message, /server is stopping/);
 assert.equal(mlxConnectionState(ready, { ...response, endpoint: "localhost:9000" }).target.baseUrl, target.baseUrl, "retained running config wins over a mismatched poll");
 assert.equal(mlxConnectionState({ ...ready, config: null }, response).unavailable, true);

@@ -23,6 +23,9 @@ pub enum IonEvent {
     ServerStarted(ServerState),
     /// `server://ready`: the engine's readiness endpoint answered.
     ServerReady(ServerState),
+    /// `server://readiness`: a Starting server's readiness checks ended
+    /// without an answer, or a Retry began them again.
+    ServerReadiness(ServerState),
     /// `server://stopping`: a stop began, or gave up.
     ServerStopping(ServerState),
     /// `server://exited`: the server process was reaped.
@@ -47,6 +50,7 @@ impl IonEvent {
             IonEvent::ServerLogCleared(_) => "server://log-cleared",
             IonEvent::ServerStarted(_) => "server://started",
             IonEvent::ServerReady(_) => "server://ready",
+            IonEvent::ServerReadiness(_) => "server://readiness",
             IonEvent::ServerStopping(_) => "server://stopping",
             IonEvent::ServerExited(_) => "server://exited",
             IonEvent::DownloadStarted(_) => "download://started",
@@ -67,6 +71,7 @@ impl Serialize for IonEvent {
             IonEvent::ServerLogCleared(payload) => payload.serialize(serializer),
             IonEvent::ServerStarted(payload)
             | IonEvent::ServerReady(payload)
+            | IonEvent::ServerReadiness(payload)
             | IonEvent::ServerStopping(payload) => payload.serialize(serializer),
             IonEvent::ServerExited(payload) => payload.serialize(serializer),
             IonEvent::DownloadStarted(payload) => payload.serialize(serializer),

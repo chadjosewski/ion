@@ -14,7 +14,11 @@
     },
     {
       "event": "server://ready",
-      "emitter": "commands::server::spawn_readiness_probe"
+      "emitter": "commands::server::run_readiness_probe"
+    },
+    {
+      "event": "server://readiness",
+      "emitter": "commands::server::emit_readiness"
     },
     {
       "event": "server://stopping",

@@ -17,6 +17,7 @@ import logBacklogElement from "../../golden/events/server-log.backlog-element.js
 import logEventNull from "../../golden/events/server-log.id-null.json";
 import logEventNumber from "../../golden/events/server-log.id-number.json";
 import serverReady from "../../golden/events/server-ready.json";
+import serverReadiness from "../../golden/events/server-readiness.json";
 import serverStarted from "../../golden/events/server-started.json";
 import serverStateStopped from "../../golden/events/server-state.stopped.json";
 import serverStopping from "../../golden/events/server-stopping.json";
@@ -32,6 +33,7 @@ const goldens: Record<keyof typeof literals, unknown> = {
   logCleared,
   serverStarted,
   serverReady,
+  serverReadiness,
   serverStopping,
   serverStateStopped,
   serverExited,

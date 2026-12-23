@@ -46,6 +46,14 @@
       "returns": "IonResult<()>"
     },
     {
+      "name": "recheck_server_readiness",
+      "async": true,
+      "args": [
+        "server_id"
+      ],
+      "returns": "IonResult<()>"
+    },
+    {
       "name": "check_launch",
       "async": true,
       "args": [

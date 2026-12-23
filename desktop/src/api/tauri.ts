@@ -73,6 +73,18 @@ export interface AutostartServer {
 
 export type ServerPhase = "stopped" | "starting" | "ready" | "stopping";
 
+/** Why ion no longer knows whether a starting server is ready: its readiness checks ran for their
+ *  whole time limit, could not be sent, or got an answer that ion could not confirm came from the process it
+ *  started. */
+export type ReadinessGap = "deadline" | "client_unavailable" | "not_confirmed";
+
+/** A starting server's readiness checks: 1 for a start's own, one more per Retry; `unknown` once
+ *  they ended without an answer. */
+export interface ReadinessCheck {
+  attempt: number;
+  unknown: ReadinessGap | null;
+}
+
 /** Lifecycle of the server ion manages (get_server_state and server://* events). */
 export interface ServerState {
   /** The current server, or the last one once it has exited (0 before the first start). */
@@ -86,6 +98,9 @@ export interface ServerState {
   launch?: LaunchRecord;
   /** Why a launch policy stopped this server, also once it has exited. */
   stop_reason?: StopReason | null;
+  /** While starting: a Retry's checks, or checks that ended without an answer. Left out for a
+   *  start's first checks and in every other phase. */
+  readiness?: ReadinessCheck;
 }
 
 /** Engine launch options shared by ServerConfig and Preset. */
@@ -721,6 +736,11 @@ export const api = {
 
   stopServer: (serverId?: number) => invoke<void>("stop_server", { serverId }),
 
+  /** Checks again whether the starting server `serverId` is ready, after its readiness checks ended
+   *  without an answer; the same process is checked and nothing starts. Refused unless its
+   *  readiness is unknown. */
+  recheckServerReadiness: (serverId: number) => invoke<void>("recheck_server_readiness", { serverId }),
+
   /** Models that can be loaded (for pickers). */
   listModels: () =>
     invoke<LocalModel[]>("list_models").then((all) => all.filter((m) => !m.incomplete)),
@@ -873,6 +893,10 @@ export const events = {
 
   onReady: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
     listen<ServerState>("server://ready", (e) => handler(e.payload)),
+
+  /** A starting server's readiness checks ended without an answer, or a Retry began them again. */
+  onReadiness: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
+    listen<ServerState>("server://readiness", (e) => handler(e.payload)),
 
   onStopping: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
     listen<ServerState>("server://stopping", (e) => handler(e.payload)),

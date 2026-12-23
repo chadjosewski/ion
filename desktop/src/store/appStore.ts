@@ -8,6 +8,7 @@ import type {
   LocalModel,
   PlatformInfo,
   Preset,
+  ReadinessGap,
   ServerConfig,
   ServerPhase,
   ServerState,
@@ -115,12 +116,25 @@ const PHASE_ORDER: Record<ServerPhase, number> = {
   stopped: 3,
 };
 
-/** Server ids only grow and a server's phases only move forward, so an
- *  update older than what we hold is a late event from a previous server
- *  (or a stale resync) and is ignored. */
+/** Where a starting server's readiness checks are: each attempt's checks, then their end without an
+ *  answer, in the order they happen. A start's first checks carry no `readiness`. */
+function readinessRank(s: ServerState): number {
+  return s.readiness ? s.readiness.attempt * 2 + (s.readiness.unknown ? 1 : 0) : 2;
+}
+
+/** Server ids only grow, a server's phases only move forward, and while it starts its readiness
+ *  checks only move forward too, so an update older than what we hold is a late event from a
+ *  previous server (or a stale resync) and is ignored. */
 function isStale(next: ServerState, cur: ServerState): boolean {
   if (next.id !== cur.id) return next.id < cur.id;
-  return PHASE_ORDER[next.phase] < PHASE_ORDER[cur.phase];
+  if (next.phase !== cur.phase) return PHASE_ORDER[next.phase] < PHASE_ORDER[cur.phase];
+  return next.phase === "starting" && readinessRank(next) < readinessRank(cur);
+}
+
+/** Why ion no longer knows whether ion's own starting server is ready, or null: it is not starting,
+ *  or its readiness checks are still under way. Such a server is not ready. */
+export function readinessUnknown(server: ServerState): ReadinessGap | null {
+  return server.phase === "starting" ? server.readiness?.unknown ?? null : null;
 }
 
 /** Whether server `id` has ended, as far as `server` tells: it is stopped, or a later one is known. */

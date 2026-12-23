@@ -54,6 +54,15 @@ pub async fn stop_server(
 }
 
 #[tauri::command]
+pub async fn recheck_server_readiness(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: u64,
+) -> IonResult<()> {
+    server::recheck_server_readiness(state.inner().clone(), sink(&app), server_id).await
+}
+
+#[tauri::command]
 pub async fn check_launch(
     state: State<'_, AppState>,
     config: ServerConfig,

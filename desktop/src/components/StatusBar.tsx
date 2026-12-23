@@ -2,12 +2,12 @@ import type { JSX } from "react";
 import type { ServerState, ServerStatus } from "../api/tauri";
 import { useShortWindow } from "../lib/shortWindow";
 import { launchContext } from "../lib/rowState";
-import { formatEndpoint, useAppStore } from "../store/appStore";
+import { formatEndpoint, readinessUnknown, useAppStore } from "../store/appStore";
 import { HardwareLine } from "./HardwareLine";
 import { FullText } from "./ui/FullText";
 import { fileName } from "./home/TopCard";
 
-export type StatusTone = "stopped" | "busy" | "running" | "external";
+export type StatusTone = "stopped" | "busy" | "unknown" | "running" | "external";
 
 /** What the bar says about the server. It reads only the server state and the status poll, so it
  *  names the running server whatever row Home has selected. */
@@ -19,6 +19,8 @@ export function statusSummary(
   if (server.phase !== "stopped") {
     const model = server.config ? fileName(server.config.model_path) : "";
     if (server.phase === "stopping") return { tone: "busy", text: server.stop_error === null ? "Stopping…" : `Stop not confirmed · ${model}` };
+    // Readiness checks that ended without an answer leave nothing under way: no pulse.
+    if (readinessUnknown(server) !== null) return { tone: "unknown", text: `Readiness unknown · ${model}` };
     if (server.phase === "starting") return { tone: "busy", text: `Starting · ${model}` };
     // ion's own server names its configured endpoint; the status poll can still hold an older one.
     const endpoint = server.config ? formatEndpoint(server.config.host, server.config.port) : status?.endpoint ?? "";
@@ -36,12 +38,14 @@ export function statusSummary(
 const DOT: Record<StatusTone, string> = {
   stopped: "w-2.5 h-2.5 rounded-full bg-zinc-700",
   busy: "w-2.5 h-2.5 rounded-full bg-orange-400 animate-pulse",
+  unknown: "w-2.5 h-2.5 rounded-full bg-orange-400",
   running: "pulse-dot",
   external: "w-2.5 h-2.5 rounded-full bg-sky-400",
 };
 const TEXT: Record<StatusTone, string> = {
   stopped: "text-zinc-500",
   busy: "text-orange-400",
+  unknown: "text-orange-400",
   running: "text-cyan-400",
   external: "text-sky-400",
 };

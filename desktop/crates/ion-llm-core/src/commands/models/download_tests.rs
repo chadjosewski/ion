@@ -826,6 +826,7 @@ pub(super) async fn serve_model(home: &Home, model: Option<&Path>) {
         stop_requested: false,
         stop_reason: None,
         exited: tokio::sync::watch::channel(false).1,
+        readiness: Default::default(),
     });
     home.state.server.lock().await.current = handle;
 }

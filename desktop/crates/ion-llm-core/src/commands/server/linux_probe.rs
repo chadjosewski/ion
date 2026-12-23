@@ -359,6 +359,7 @@ mod tests {
                 stop_requested: false,
                 stop_reason: None,
                 exited: receiver,
+                readiness: Default::default(),
                 launch: None,
                 model_files: Vec::new(),
                 config: ServerConfig {

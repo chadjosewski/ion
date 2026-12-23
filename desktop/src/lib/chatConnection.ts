@@ -1,5 +1,5 @@
 import type { ServerState, ServerStatus } from "../api/tauri";
-import { formatEndpoint } from "../store/appStore";
+import { formatEndpoint, readinessUnknown } from "../store/appStore";
 import { isLoopbackHost } from "./bindGuard";
 
 export interface ConnectionTarget {
@@ -35,6 +35,8 @@ export function mlxConnectionState(server: ServerState, status: ServerStatus | n
     ? "Connection details are unavailable. Check the host and port in Home's Options."
     : phase === "stopped"
       ? "Choose a model on Home and start the server. Connection details appear here once it starts."
+      : readinessUnknown(server) !== null
+        ? "ion stopped checking whether the model is ready. Choose Retry or Stop on Home before connecting a client."
       : phase === "starting"
         ? "The model is loading. Wait for the server to be ready before connecting a client."
         : phase === "stopping"
@@ -55,7 +57,7 @@ export function connectionModelId(target: ConnectionTarget, status: ServerStatus
 
 export function connectionSnapshotKey(server: ServerState, status: ServerStatus | null, statusEpoch = 0): string {
   const connection = mlxConnectionState(server, status);
-  return JSON.stringify([server.id, server.phase, connection.phase, connection.target?.baseUrl, status?.model_id, statusEpoch]);
+  return JSON.stringify([server.id, server.phase, readinessUnknown(server), connection.phase, connection.target?.baseUrl, status?.model_id, statusEpoch]);
 }
 
 export async function copyConnectionValue(value: string, clipboard?: Pick<Clipboard, "writeText">) {
