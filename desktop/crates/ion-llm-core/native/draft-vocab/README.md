@@ -36,5 +36,9 @@ the runtime DLL allowlist. These are reviewed build inputs: never regenerate
 expected hashes from whichever arbitrary binary is selected at runtime.
 
 The build script compiles only for x86_64-pc-windows-msvc, using the already locked
-cc version. Other targets do not compile/link this bridge. No inference libraries
-are linked statically or loaded during desktop startup by this bridge.
+cc version. Other targets do not compile/link this bridge. It links the C++
+standard library statically (/MT), so no executable imports MSVCP140.dll; every
+executable that links the bridge uses the static C startup and VC runtime with the
+dynamic Universal CRT, and `desktop/scripts/check-windows-imports.mjs` checks the
+imports. No inference libraries are linked statically or loaded during desktop
+startup by this bridge.
