@@ -111,6 +111,9 @@ pub(super) enum Fault {
     Oversize { extra: usize, declared: bool },
     /// A Range is answered with the whole file.
     IgnoreRange,
+    /// A Range is answered with the whole file and this many bytes too
+    /// many, with no length.
+    IgnoreRangeOversize(usize),
 }
 
 #[derive(Clone)]
@@ -273,7 +276,7 @@ fn file_answer(file: &HubFile, range: &str) -> Answer {
     let mut length = Some(total);
     let mut stall = false;
     let from = match file.fault {
-        Some(Fault::IgnoreRange) => 0,
+        Some(Fault::IgnoreRange | Fault::IgnoreRangeOversize(_)) => 0,
         _ => range
             .strip_prefix("bytes=")
             .and_then(|r| r.strip_suffix('-'))
@@ -294,6 +297,10 @@ fn file_answer(file: &HubFile, range: &str) -> Answer {
         Some(Fault::Oversize { extra, declared }) => {
             body.extend(vec![b'!'; extra]);
             length = declared.then_some(body.len());
+        }
+        Some(Fault::IgnoreRangeOversize(extra)) => {
+            body.extend(vec![b'!'; extra]);
+            length = None;
         }
         Some(Fault::IgnoreRange) | None => {}
     }
