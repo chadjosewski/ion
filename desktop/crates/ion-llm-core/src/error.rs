@@ -297,7 +297,9 @@ mod tests {
         let value = serde_json::to_value(&changed).unwrap();
         assert_eq!(value["error"]["code"], "conflict");
         assert_eq!(value["error"]["retryable"], true);
-        assert!(value["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+        assert!(value["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()));
         assert_eq!(
             value["error"]["details"],
             serde_json::json!({"kind": "review_changed", "changed": ["usage"]})

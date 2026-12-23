@@ -972,7 +972,11 @@ impl ModelUsage {
             lines.push(format!(
                 "preset \"{}\"{} loads it",
                 preset.name,
-                if preset.is_default { " (the default)" } else { "" }
+                if preset.is_default {
+                    " (the default)"
+                } else {
+                    ""
+                }
             ));
         }
         if self.settings_extra_args {
@@ -1069,7 +1073,8 @@ fn usage_with(
 
     // Every start gets these, though a preset's own option can replace one.
     // Settings that cannot be read stop a start, which says so; not this.
-    let settings_extra_args = extra_args_name(settings.and_then(|s| s.extra_args).as_deref(), target);
+    let settings_extra_args =
+        extra_args_name(settings.and_then(|s| s.extra_args).as_deref(), target);
 
     let bound = crate::commands::settings::autostart_bound_preset_id(root)?;
     let autostart = autostart_references_model(bound.as_deref(), &store, target)
@@ -4107,10 +4112,14 @@ mod tests {
             size_bytes: 1,
         })];
         let sneaky = models.join("../outside/victim.gguf");
-        assert!(
-            delete_plan::delete_listed_model(&models, &sneaky.to_string_lossy(), &listed, "", false)
-                .is_err()
-        );
+        assert!(delete_plan::delete_listed_model(
+            &models,
+            &sneaky.to_string_lossy(),
+            &listed,
+            "",
+            false
+        )
+        .is_err());
         assert!(root.path().join("outside/victim.gguf").exists());
     }
 
@@ -4244,7 +4253,11 @@ mod tests {
     /// The parts a `review_changed` conflict names, or a failure for any other error.
     fn review_changes(error: &IonError) -> serde_json::Value {
         use crate::error::ConflictKind;
-        assert_eq!(error.conflict_kind(), Some(ConflictKind::ReviewChanged), "{error:?}");
+        assert_eq!(
+            error.conflict_kind(),
+            Some(ConflictKind::ReviewChanged),
+            "{error:?}"
+        );
         serde_json::to_value(error).unwrap()["error"]["details"]["changed"].clone()
     }
 
@@ -4305,16 +4318,23 @@ mod tests {
             let reviewed = preview(&root, &path);
             let settings = root.config_dir().unwrap().join("settings.json");
             let extra = format!("-md '{path}'");
-            fs::write(&settings, serde_json::json!({ "extra_args": extra }).to_string()).unwrap();
+            fs::write(
+                &settings,
+                serde_json::json!({ "extra_args": extra }).to_string(),
+            )
+            .unwrap();
             let outcome = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review));
             let kept = model.exists();
             let again = preview(&root, &path);
             let _ = done.send((outcome, kept, again));
         });
-        let (outcome, kept, again) = result
-            .recv_timeout(Duration::from_secs(60))
-            .expect("the plan and the delete read Settings without waiting on the storage mutex they hold");
-        assert_eq!(review_changes(&outcome.unwrap_err()), serde_json::json!(["usage"]));
+        let (outcome, kept, again) = result.recv_timeout(Duration::from_secs(60)).expect(
+            "the plan and the delete read Settings without waiting on the storage mutex they hold",
+        );
+        assert_eq!(
+            review_changes(&outcome.unwrap_err()),
+            serde_json::json!(["usage"])
+        );
         assert!(kept);
         assert!(again.usage.settings_extra_args);
         assert!(again.usage.presets.is_empty());
@@ -4373,7 +4393,10 @@ mod tests {
         write_preset(&root, "p", "coding-32k", &path, None);
         write_file(&model, 48);
         let error = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review)).unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["files", "usage"]));
+        assert_eq!(
+            review_changes(&error),
+            serde_json::json!(["files", "usage"])
+        );
         assert!(model.exists());
     }
 

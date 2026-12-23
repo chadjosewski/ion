@@ -586,7 +586,11 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         };
         let dir = data_dir(root).unwrap();
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("autostart.json"), serde_json::to_vec(&binding).unwrap()).unwrap();
+        fs::write(
+            dir.join("autostart.json"),
+            serde_json::to_vec(&binding).unwrap(),
+        )
+        .unwrap();
     }
 
     /// The presets ion's record and its saved definition name, and whether

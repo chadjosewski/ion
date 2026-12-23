@@ -21,7 +21,8 @@ use super::{
     switch::{drop_records, is_own_file, moved_out_files, stranded_files, OLD},
     verify::git_blob_id,
     verify::hex,
-    Loaded, Manifest, ModelEntry, ModelUsage, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
+    Loaded, Manifest, ModelEntry, ModelUsage, CLEANUP_DEPTH, METADATA_MAX_BYTES,
+    PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};

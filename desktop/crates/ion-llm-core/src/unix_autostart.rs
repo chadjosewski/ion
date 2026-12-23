@@ -1487,14 +1487,14 @@ mod runtime {
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use runtime::plant_binding;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::{
     bound_preset_id, install, legacy_text, rebind, record, status, stop, uninstall,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::{native_restarts, serving};
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) use runtime::plant_binding;
 
 #[cfg(test)]
 mod tests {

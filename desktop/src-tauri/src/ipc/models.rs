@@ -21,7 +21,14 @@ pub async fn delete_model(
     include_optional: bool,
     review: Option<String>,
 ) -> IonResult<()> {
-    models::delete_model(state.inner().clone(), path, plan_id, include_optional, review).await
+    models::delete_model(
+        state.inner().clone(),
+        path,
+        plan_id,
+        include_optional,
+        review,
+    )
+    .await
 }
 
 #[tauri::command]
