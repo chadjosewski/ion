@@ -140,6 +140,24 @@ it("shows a refused Retry inline, with no window.confirm", async () => {
   expect(note!.innerHTML).not.toContain("rose-");
   expect(confirm).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
+  // the note answers that Retry only: newer checks that end unknown again do not keep it
+  await send("server://readiness", { ...starting, readiness: { attempt: 2, unknown: null } });
+  await send("server://readiness", { ...starting, readiness: { attempt: 2, unknown: "deadline" } });
+  expect(container.textContent).toContain("Readiness unknown · a.gguf");
+  expect(container.textContent).not.toContain("not waiting for a Retry");
+});
+
+it("shows a Retry that fails for another reason as an error, not a note", async () => {
+  vi.spyOn(api, "recheckServerReadiness").mockRejectedValue({
+    error: { code: "internal", message: "The server slot could not be read.", retryable: false },
+  });
+  await open();
+  await act(async () => button("Retry")!.click());
+  await flush();
+  expect(container.textContent).toContain("The server slot could not be read.");
+  const notices = [...container.querySelectorAll("[data-notice]")];
+  expect(notices.some((n) => n.textContent?.startsWith("Retry"))).toBe(false);
+  expect(container.innerHTML).toMatch(/rose-[^"]*"[^>]*>[^<]*The server slot could not be read\./);
 });
 
 it("keeps the newest readiness checks of a starting server", () => {

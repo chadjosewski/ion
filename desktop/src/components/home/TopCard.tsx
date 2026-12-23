@@ -1043,7 +1043,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-1 short:py-0 text-xs">
           {(() => {
             const text = `${running.phase === "starting" && running.readiness != null ? READINESS_UNKNOWN : "Running"}: ${running.model} · ${running.endpoint}`;
-            return <span className="text-cyan-300 min-w-0 truncate" title={text}>{text}</span>;
+            return <span className={`${running.phase === "starting" && running.readiness != null ? "text-orange-300" : "text-cyan-300"} min-w-0 truncate`} title={text}>{text}</span>;
           })()}
           <div className="flex shrink-0 items-center gap-3">
             <button type="button" onClick={onClearSelection} className={`${LINK_BUTTON} whitespace-nowrap`}>Back to the running server</button>
@@ -1623,14 +1623,16 @@ export function TopCardContainer(props: {
   };
 
   // Retry checks ion's own server again once its readiness is unknown: the same process, so it never
-  // starts one. A refusal (its readiness is no longer unknown) is a note; any other failure an error.
+  // starts one. A refusal (its readiness is no longer unknown) is a note, kept only while the server
+  // reports the same checks; any other failure an error.
   const [retrying, setRetrying] = useState(false);
-  const [retryNote, setRetryNote] = useState<{ id: number; text: string } | null>(null);
+  const [retryNote, setRetryNote] = useState<{ id: number; attempt: number; text: string } | null>(null);
   const retryingNow = useRef(false);
   const handleRetry = async () => {
     const st = useAppStore.getState();
     if (retryingNow.current || st.serverBusy || readinessUnknown(st.server) === null) return;
     const id = st.server.id;
+    const attempt = st.server.readiness?.attempt ?? 1;
     retryingNow.current = true;
     setRetrying(true);
     setRetryNote(null);
@@ -1639,7 +1641,7 @@ export function TopCardContainer(props: {
       await api.recheckServerReadiness(id);
     } catch (e) {
       const text = errorText(e, "ion could not check the server again.");
-      if (errorCode(e) === "conflict") setRetryNote({ id, text });
+      if (errorCode(e) === "conflict") setRetryNote({ id, attempt, text });
       else setError(text);
     } finally {
       retryingNow.current = false;
@@ -1946,7 +1948,7 @@ export function TopCardContainer(props: {
   if (card.kind === "running" && owner === "managed" && unknownGap !== null) {
     notices.push({ id: "readiness", rank: NOTICE_RANK.readiness, label: "Readiness", text: READINESS_TEXT[unknownGap], tone: "text-orange-300", role: "status" });
   }
-  if (retryNote !== null && retryNote.id === server.id && server.phase === "starting") {
+  if (retryNote !== null && retryNote.id === server.id && retryNote.attempt === (server.readiness?.attempt ?? 1) && server.phase === "starting") {
     notices.push({ id: "retry", rank: NOTICE_RANK.error, label: "Retry", text: retryNote.text, tone: "text-orange-300", role: "status" });
   }
   if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });

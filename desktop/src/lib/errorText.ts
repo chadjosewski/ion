@@ -1,3 +1,5 @@
+import type { IonErrorCode } from "../api/tauri";
+
 /** The user-facing message from an IPC envelope, native Error or legacy string.
  * Diagnostic details are not display text; unknown values use the caller's fallback. */
 export function formatError(e: unknown, fallback: string): string {
@@ -16,10 +18,10 @@ export function formatError(e: unknown, fallback: string): string {
 }
 
 /** The code of an IPC error envelope, or null for any other value. */
-export function errorCode(e: unknown): string | null {
+export function errorCode(e: unknown): IonErrorCode | null {
   if (!e || typeof e !== "object" || Array.isArray(e) || !("error" in e)) return null;
   const error = e.error;
-  return error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : null;
+  return error && typeof error === "object" && "code" in error && typeof error.code === "string" ? (error.code as IonErrorCode) : null;
 }
 
 /** Compatibility name for callers migrated before structured IPC errors. */

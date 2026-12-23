@@ -233,7 +233,8 @@ assert.match(html({ card: runningCard, running: { ...running, phase: "stopping" 
   assert.match(unknown, /<button[^>]*>Retry<\/button><button[^>]*>Stop<\/button>/);
   assert.match(html({ card: runningCard, running: { ...running, phase: "starting", readiness: "deadline" }, onRetry() {}, retrying: true }), /<button[^>]*disabled=""[^>]*>Retry</, "Retry waits while one runs");
   assert.doesNotMatch(html({ card: runningCard, running: { ...running, phase: "starting" }, onRetry() {} }), />Retry</, "no Retry while checks run");
-  assert.match(html({ running: { ...running, phase: "starting", readiness: "deadline" } }), /Readiness unknown: a\.gguf · 127\.0\.0\.1:8080/, "the strip above another card says so");
+  assert.match(html({ running: { ...running, phase: "starting", readiness: "deadline" } }), /class="text-orange-300[^"]*"[^>]*>Readiness unknown: a\.gguf · 127\.0\.0\.1:8080/, "the strip above another card says so, in orange");
+  assert.match(html({ running: { ...running, phase: "ready" } }), /class="text-cyan-300[^"]*"[^>]*>Running: a\.gguf/, "a running server's strip stays cyan");
 }
 assert.match(html({ card: runningCard, running: { ...running, phase: "ready" } }), />Running<[\s\S]*Open chat/);
 assert.match(html({ card: runningCard, running: { ...running, owner: "sign_in", phase: null } }), />Running<[\s\S]*Open chat/, "a server outside the slot is running");
