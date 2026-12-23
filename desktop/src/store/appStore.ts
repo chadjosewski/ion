@@ -3,6 +3,7 @@ import { emptyServingDiagnostics, updateServingDiagnostics, type ServingDiagnost
 import type {
   CatalogEntry,
   Decision,
+  DownloadSnapshot,
   ExitEvent,
   IonDefaults,
   LocalModel,
@@ -72,6 +73,11 @@ export interface DownloadState {
   /** What to know about files ion left in the model folder. */
   note?: string;
   error?: string;
+  /** Read from get_download_state rather than started here (this window was reloaded during it):
+   *  no download_model answer will end it, only its events or a later read. */
+  adopted?: boolean;
+  /** cancel_download was called for it, as get_download_state reported. */
+  cancel_requested?: boolean;
 }
 
 /** What the UI shows: ion's own server phase, its auto-start job's server,
@@ -200,6 +206,10 @@ interface AppState {
   download: DownloadState | null;
   setDownload: (d: DownloadState | null) => void;
   patchDownload: (requestId: string | null, patch: Partial<Omit<DownloadState, "request_id">>) => void;
+  /** Show the running download get_download_state reported, unless this window shows another that is
+   *  still running: a download started here keeps its place. The same download only takes the newer
+   *  progress, and a result already shown is never reopened. */
+  adoptDownload: (snapshot: DownloadSnapshot | null) => void;
 
   // Presets
   presets: Preset[];
@@ -314,6 +324,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...patch,
         ...(patch.status === "finished" || patch.status === "cancelled" ? { error: undefined } : {}),
       } };
+    }),
+  adoptDownload: (snapshot) =>
+    set((s) => {
+      if (!snapshot?.request_id) return s;
+      const { kind: _kind, request_id, ...progress } = snapshot;
+      if (s.download?.request_id === request_id) {
+        if (s.download.status !== "downloading") return s;
+        return { download: { ...s.download, ...progress, cancel_requested: s.download.cancel_requested || progress.cancel_requested } };
+      }
+      if (s.download?.status === "downloading") return s;
+      return { download: { request_id, ...progress, status: "downloading", adopted: true } };
     }),
 
   presets: [],

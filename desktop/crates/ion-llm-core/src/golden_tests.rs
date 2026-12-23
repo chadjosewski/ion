@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use crate::commands::models::{
     download_cancelled_payload, download_started_payload, DownloadErrorEvent, DownloadFinished,
-    DownloadOutcome, DownloadProgress, WholeRepoPlan,
+    DownloadKind, DownloadOutcome, DownloadProgress, DownloadSnapshot, DownloadStage,
+    WholeRepoPlan,
 };
 use crate::commands::server::{
     stop_server, ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus,
@@ -412,6 +413,33 @@ fn download_cancelled() {
         &download_cancelled_payload("example/repo", Some("request-1")),
         golden!("download-cancelled.json"),
         golden!("download-cancelled.min.json"),
+    );
+}
+
+fn download_snapshot() -> DownloadSnapshot {
+    DownloadSnapshot {
+        request_id: Some("request-1".into()),
+        repo_id: "example/repo".into(),
+        kind: DownloadKind::Quant,
+        stage: DownloadStage::Transferring,
+        current_file: "example-Q4_K_M.gguf".into(),
+        file_index: 1,
+        total_files: 2,
+        bytes_done: 1024,
+        bytes_total: 2048,
+        overall_bytes_done: 1024,
+        overall_bytes_total: 4096,
+        cancel_requested: false,
+    }
+}
+
+/// `get_download_state`'s answer while a download runs.
+#[test]
+fn download_state() {
+    check(
+        &download_snapshot(),
+        golden!("download-state.json"),
+        golden!("download-state.min.json"),
     );
 }
 

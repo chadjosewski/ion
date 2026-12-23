@@ -217,6 +217,12 @@
       "returns": "bool"
     },
     {
+      "name": "get_download_state",
+      "async": false,
+      "args": [],
+      "returns": "Option<DownloadSnapshot>"
+    },
+    {
       "name": "run_doctor_checks",
       "async": true,
       "args": [],

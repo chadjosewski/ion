@@ -43,6 +43,19 @@ Preserve unrelated local changes.
   no split set with a shard missing; MLX starts no model folder without a
   `config.json` or a weight file, or in the middle of a switch. Neither check
   reads the files.
+- A download runs in the backend and outlives a reload of the window. Its
+  registration keeps its state, which `get_download_state` reports; a
+  terminal event ends that state before it leaves. Once its listeners are
+  in, the window reads the state and adopts a running download it did not
+  start (`adoptDownload` in `store/appStore.ts`), so progress and **Cancel
+  download** come back, and Cancel names only that request. Events that
+  arrive during a read follow its answer. Whether a download ends with an
+  event is never inferred from its request: the window reads again when an
+  event names a download it does not show, and slowly while an adopted
+  download is still preparing or is no longer reported, or while the
+  backend reports another download than the one shown. A failed read is
+  tried again slowly until one has answered, and later while an adopted
+  download is shown.
 
 ## Layout: no page scrolls
 

@@ -142,6 +142,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::models::check_hf_auth,
             ipc::models::download_model,
             ipc::models::cancel_download,
+            ipc::models::get_download_state,
             ipc::doctor::run_doctor_checks,
             ipc::presets::list_presets,
             ipc::presets::create_preset,

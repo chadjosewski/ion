@@ -199,9 +199,110 @@ assert.equal(new Set(eventNames.values()).size, eventNames.size, "two IonEvent v
 
 // Emit sites: event name and emitting function. Every `.emit(` must be one
 // of: a sink's `.emit(IonEvent::Variant(`; the downloads `progress.emit(`
-// helper, whose own body is a sink emit; or the Tauri sink itself, which
-// sends every event under its name. No other code emits Tauri events: a
-// string-named `.emit("…"` or any `.emit_to(` fails.
+// helper, whose own body is a sink emit; a listed wrapping sink passing on,
+// unchanged, the event its own `emit` was given, so the code that built the
+// event stays its emitter; or the Tauri sink itself, which sends every event
+// under its name. No other code emits Tauri events: a string-named
+// `.emit("…"` or any `.emit_to(` fails.
+
+// The wrapping sinks: the file, the type of the `impl EventSink for` block,
+// and the field whose sink gets the event. Its `fn emit(&self, event: IonEvent)`
+// makes exactly one `<receiver>.emit(event)` call and otherwise only borrows
+// `event` as `&event`: any other use of the name, a binding included, fails.
+const FORWARDING_SINKS = [
+  { file: "crates/ion-llm-core/src/commands/models.rs", type: "FollowingSink", receiver: "self.inner" },
+];
+/** The index of the `}` closing the `{` at `open`; strings and character literals are skipped. */
+function blockEnd(text, open) {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i += text[i] === "\\" ? 2 : 1);
+    } else if (ch === "'" && text[i + 2] === "'") {
+      i += 2;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}" && --depth === 0) {
+      return i;
+    }
+  }
+  return text.length;
+}
+
+/** The `.emit(` at `index` in file `rel` is a listed sink passing on the event its own `emit` was given. */
+function forwardsItsEvent(rel, text, index) {
+  for (const { file, type, receiver } of FORWARDING_SINKS) {
+    if (rel !== file) continue;
+    const impls = new RegExp(String.raw`^impl(?:<[^>\n]*>)?\s+EventSink\s+for\s+${type}\b[^{\n]*\{`, "gm");
+    for (const impl of text.matchAll(impls)) {
+      const implOpen = impl.index + impl[0].length - 1;
+      const implClose = blockEnd(text, implOpen);
+      const header = /\bfn\s+emit\s*\(\s*&self\s*,\s*event\s*:\s*IonEvent\s*\)\s*\{/g;
+      header.lastIndex = implOpen;
+      const fn = header.exec(text);
+      if (!fn || fn.index > implClose) continue;
+      const open = fn.index + fn[0].length - 1;
+      const close = blockEnd(text, open);
+      if (index < open || index > close) continue;
+      const call = `${receiver}.emit(event)`;
+      const at = index - receiver.length;
+      if (text.slice(at, at + call.length) !== call || /[\w.$]/.test(text[at - 1])) return false;
+      const body = text.slice(open + 1, close);
+      const rest = body.slice(0, at - open - 1) + body.slice(at - open - 1 + call.length);
+      return !/\bmacro_rules!/.test(body) && !/\bevent\b/.test(rest.replace(/&event\b/g, ""));
+    }
+  }
+  return false;
+}
+
+// The rule's own cases: the forwarding sink passes, and nothing shaped like it
+// elsewhere, or a sink that sends another event, does.
+{
+  const file = FORWARDING_SINKS[0].file;
+  /** How many `.emit(` calls in `source`, read as file `rel`, the rule accepts. */
+  const accepted = (source, rel = file) => {
+    const text = stripComments(source);
+    return [...text.matchAll(/\.emit\(/g)].filter((m) => forwardsItsEvent(rel, text, m.index)).length;
+  };
+  const sink = (body) => `impl EventSink for FollowingSink<'_> {\n    fn emit(&self, event: IonEvent) {\n${body}\n    }\n}\n`;
+  const forwarding = sink("        {\n            let mut active = self.registry.lock().unwrap();\n            download.follow(&event);\n        }\n        self.inner.emit(event);");
+  assert.equal(accepted(forwarding), 1, "the forwarding sink passes");
+  assert.equal(accepted(forwarding, "crates/ion-llm-core/src/commands/server.rs"), 0, "only in its listed file");
+  assert.equal(accepted(forwarding.replace("FollowingSink", "OtherSink")), 0, "only the listed type");
+  const sends = {
+    "a new event bound to event": "        let event = IonEvent::DownloadFinished(make());\n        self.inner.emit(event);",
+    "a mutable rebinding": "        let mut event = event;\n        event = IonEvent::DownloadCancelled(make());\n        self.inner.emit(event);",
+    "a pattern binding": "        if let Some(event) = other() {\n            self.inner.emit(event);\n        }",
+    "a closure parameter": "        let send = |event| self.inner.emit(event);\n        send(make());",
+    "a match arm": "        match make() {\n            event => self.inner.emit(event),\n        }",
+    "a pattern in a match arm": "        match made() {\n            Some(event) => self.inner.emit(event),\n            None => {}\n        }",
+    "a guarded match arm": "        match made() {\n            event if ready() => self.inner.emit(event),\n            _ => {}\n        }",
+    "a tuple pattern": "        match made() {\n            (event, _) => self.inner.emit(event),\n        }",
+    "a second forward": "        self.inner.emit(event);\n        self.inner.emit(event);",
+    "a loop variable": "        for event in made() {\n            self.inner.emit(event);\n        }",
+    "another receiver": "        self.other.emit(event);",
+    "a receiver ending in inner": "        self.not_inner.emit(event);",
+    "a macro arm": "        macro_rules! send { ($s:expr) => { $s.emit(event) }; }\n        self.inner.emit(event);",
+  };
+  for (const [name, body] of Object.entries(sends)) assert.equal(accepted(sink(body)), 0, `the rule refuses ${name}`);
+  const after = {
+    "an unsafe fn": "unsafe fn sneaky(inner: &dyn EventSink, event: IonEvent) {\n    inner.emit(event);\n}\n",
+    "a pub(crate) unsafe fn": "pub(crate) unsafe fn sneaky(inner: &dyn EventSink, event: IonEvent) {\n    inner.emit(event);\n}\n",
+    "an extern \"C\" fn": "extern \"C\" fn sneaky(inner: &dyn EventSink, event: IonEvent) {\n    inner.emit(event);\n}\n",
+    "a const fn": "const fn sneaky(inner: &dyn EventSink, event: IonEvent) {\n    inner.emit(event);\n}\n",
+    "a closure in a const item": "const F: fn(&dyn EventSink, IonEvent) = |inner, event| {\n    inner.emit(event);\n};\n",
+    "a closure in a static item": "static F: fn(&dyn EventSink, IonEvent) = |inner, event| {\n    inner.emit(event);\n};\n",
+    "a macro_rules! arm": "macro_rules! send {\n    ($s:expr) => {\n        $s.emit(event)\n    };\n}\n",
+    "a self.inner forward in another impl": "impl Other {\n    fn emit(&self, event: IonEvent) {\n        self.inner.emit(event);\n    }\n}\n",
+  };
+  const elsewhere = "impl Other {\n    fn emit(&self, event: IonEvent) {\n        self.inner.emit(event);\n    }\n}\n";
+  assert.equal(accepted(sink("        let _ = self;") + elsewhere), 0, "the rule refuses a forward outside the sink's emit");
+  for (const [name, code] of Object.entries(after)) {
+    assert.equal(accepted(forwarding + code), 1, `the rule refuses ${name} after the forwarding sink`);
+  }
+}
+
 const sites = [];
 for (const { rel, module, text } of files) {
   const lines = text.split("\n");
@@ -223,6 +324,7 @@ for (const { rel, module, text } of files) {
   for (const m of text.matchAll(/\.emit\(/g)) {
     const known = found.some(([index]) => index === m.index)
       || /\bprogress$/.test(text.slice(0, m.index))
+      || forwardsItsEvent(rel, text, m.index)
       || tauriSink;
     const line = text.slice(0, m.index).split("\n").length;
     assert.ok(known, `${rel}:${line}: an .emit( call that does not send an IonEvent through a sink`);

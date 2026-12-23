@@ -7,6 +7,7 @@ import type {
   DownloadFinished,
   DownloadOutcome,
   DownloadProgress,
+  DownloadSnapshot,
   DownloadStarted,
   ExitEvent,
   IonErrorEnvelope,
@@ -251,6 +252,22 @@ export const downloadOutcomeConfirmAll: DownloadOutcome = {
 };
 export const downloadOutcomeConfirmAllChanged: DownloadOutcome = { ...downloadOutcomeConfirmAll, changed: true };
 export const downloadOutcomeCancelled: DownloadOutcome = { status: "cancelled" };
+
+/** get_download_state while a download runs */
+export const downloadState: DownloadSnapshot = {
+  request_id: "request-1",
+  repo_id: "example/repo",
+  kind: "quant",
+  stage: "transferring",
+  current_file: "example-Q4_K_M.gguf",
+  file_index: 1,
+  total_files: 2,
+  bytes_done: 1024,
+  bytes_total: 2048,
+  overall_bytes_done: 1024,
+  overall_bytes_total: 4096,
+  cancel_requested: false,
+};
 
 /** stop_server with a server id that is no longer current */
 export const staleStopError: IonErrorEnvelope = {

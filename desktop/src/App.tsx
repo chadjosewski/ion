@@ -20,6 +20,8 @@ export default function App() {
   const applyServerState = useAppStore((s) => s.applyServerState);
   const applyServerExit = useAppStore((s) => s.applyServerExit);
   const patchDownload = useAppStore((s) => s.patchDownload);
+  const adoptDownload = useAppStore((s) => s.adoptDownload);
+  const setDownload = useAppStore((s) => s.setDownload);
   const platform = useAppStore((s) => s.platform);
   const setPlatform = useAppStore((s) => s.setPlatform);
   const platformError = useAppStore((s) => s.platformError);
@@ -135,74 +137,123 @@ export default function App() {
     };
   }, [appendLog, clearLogs, applyServerState, applyServerExit, setServerConfig]);
 
-  // Subscribe to download events
+  // Subscribe to download events. A download runs in the backend and outlives a reload of this
+  // window, so the window asks get_download_state for it once the listeners are in, and adopts one it
+  // did not start: its progress and Cancel download come back. Events that arrive while a read is in
+  // flight wait and follow its answer in order, so an end event that overtakes a stale answer still
+  // ends the download. An event of a download this window does not show asks for another read, and
+  // so does an adopted download that may end with no event (still preparing, or no longer reported),
+  // slowly, until it has ended. A failed read is tried again at the next poll while the window may
+  // be missing a download: before any read has answered, or while an adopted one runs.
   useEffect(() => {
+    const POLL_MS = 1500;
+    const READ_GAP_MS = 1000;
     let disposed = false;
     const unlisteners: Array<Promise<() => void>> = [];
+    // Events waiting for the read in flight; null while none is.
+    let held: Array<() => void> | null = [];
+    let answered = false;
+    let lastRead = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // The adopted download the last read no longer reported. It ends at the next read that still
+    // does not report it, unless its end event comes first.
+    let gone: string | null = null;
 
-    unlisteners.push(
-      events.onDownloadStarted((evt) => {
-        if (disposed) return;
-        patchDownload(evt.request_id, {
-          repo_id: evt.repo_id,
-          total_files: evt.total_files,
-          overall_bytes_total: evt.overall_bytes_total,
-          status: "downloading",
-          stage: "transferring",
+    const schedule = (delay: number) => {
+      if (disposed || timer !== null) return;
+      timer = setTimeout(read, Math.max(0, delay));
+    };
+    // Held events are replayed only after their read, so this never runs while a read is in flight.
+    const want = () => schedule(lastRead + READ_GAP_MS - Date.now());
+    const apply = (requestId: string | null, patch: Parameters<typeof patchDownload>[1]) => {
+      if (requestId !== null && useAppStore.getState().download?.request_id !== requestId) want();
+      else patchDownload(requestId, patch);
+    };
+    const deliver = (requestId: string | null, patch: Parameters<typeof patchDownload>[1]) => {
+      if (disposed) return;
+      if (held) held.push(() => apply(requestId, patch));
+      else apply(requestId, patch);
+    };
+    function read() {
+      timer = null;
+      if (disposed) return;
+      held ??= [];
+      api.getDownloadState()
+        .then((snapshot) => {
+          if (!disposed) adoptDownload(snapshot);
+          return snapshot;
+        }, (e: unknown) => {
+          if (!disposed) setDownloadError(formatError(e, "Quit and reopen ion to reconnect."));
+          return undefined;
+        })
+        .then((snapshot) => {
+          const waiting = held ?? [];
+          held = null;
+          lastRead = Date.now();
+          if (disposed) return;
+          waiting.forEach((replay) => replay());
+          if (snapshot === undefined) {
+            const current = useAppStore.getState().download;
+            if (!answered || gone !== null || (current?.adopted && current.status === "downloading")) schedule(POLL_MS);
+            return;
+          }
+          answered = true;
+          let shown = useAppStore.getState().download;
+          const ended = shown?.adopted && shown.status === "downloading" && snapshot?.request_id !== shown.request_id;
+          if (ended && gone === shown!.request_id) {
+            gone = null;
+            setDownload(null);
+            adoptDownload(snapshot);
+            shown = useAppStore.getState().download;
+          } else {
+            gone = ended ? shown!.request_id : null;
+          }
+          const running = shown?.status === "downloading";
+          const watch = gone !== null
+            || (running && shown!.adopted && shown!.stage === "preparing")
+            || (!!snapshot?.request_id && snapshot.request_id !== shown?.request_id);
+          if (watch) schedule(POLL_MS);
         });
-      })
-    );
+    }
 
-    unlisteners.push(
-      events.onDownloadProgress((evt) => {
-        if (disposed) return;
-        patchDownload(evt.request_id, {
-          stage: "transferring",
-          current_file: evt.current_file,
-          file_index: evt.file_index,
-          total_files: evt.total_files,
-          bytes_done: evt.bytes_done,
-          bytes_total: evt.bytes_total,
-          overall_bytes_done: evt.overall_bytes_done,
-          overall_bytes_total: evt.overall_bytes_total,
-        });
-      })
-    );
+    unlisteners.push(events.onDownloadStarted((evt) => deliver(evt.request_id, {
+      repo_id: evt.repo_id,
+      total_files: evt.total_files,
+      overall_bytes_total: evt.overall_bytes_total,
+      status: "downloading",
+      stage: "transferring",
+    })));
+    unlisteners.push(events.onDownloadProgress((evt) => deliver(evt.request_id, {
+      stage: "transferring",
+      current_file: evt.current_file,
+      file_index: evt.file_index,
+      total_files: evt.total_files,
+      bytes_done: evt.bytes_done,
+      bytes_total: evt.bytes_total,
+      overall_bytes_done: evt.overall_bytes_done,
+      overall_bytes_total: evt.overall_bytes_total,
+    })));
+    unlisteners.push(events.onDownloadFinished((evt) =>
+      deliver(evt.request_id, { status: "finished", already_present: evt.already_present, note: evt.note })));
+    unlisteners.push(events.onDownloadError((evt) => deliver(evt.request_id, { status: "error", error: evt.message })));
+    unlisteners.push(events.onDownloadCancelled((evt) => deliver(evt.request_id, { status: "cancelled" })));
 
-    unlisteners.push(
-      events.onDownloadFinished((evt) => {
-        if (disposed) return;
-        patchDownload(evt.request_id, { status: "finished", already_present: evt.already_present, note: evt.note });
+    Promise.all(unlisteners)
+      .catch((e) => {
+        if (!disposed) setDownloadError(formatError(e, "Quit and reopen ion to reconnect."));
       })
-    );
-
-    unlisteners.push(
-      events.onDownloadError((evt) => {
-        if (disposed) return;
-        patchDownload(evt.request_id, { status: "error", error: evt.message });
-      })
-    );
-
-    unlisteners.push(
-      events.onDownloadCancelled((evt) => {
-        if (disposed) return;
-        patchDownload(evt.request_id, { status: "cancelled" });
-      })
-    );
-
-    Promise.all(unlisteners).catch((e) => {
-      if (!disposed) setDownloadError(formatError(e, "Quit and reopen ion to reconnect."));
-    });
+      .finally(read);
 
     return () => {
       disposed = true;
+      if (timer !== null) clearTimeout(timer);
       unlisteners.forEach((p) => {
         void p.then((unlisten) => unlisten()).catch(() => {
           // Setup already reports registration failures. This effect is disposed.
         });
       });
     };
-  }, [patchDownload]);
+  }, [patchDownload, adoptDownload, setDownload]);
 
   // Nothing OS- or engine-specific renders until the platform is known.
   if (!platform && !platformError) {

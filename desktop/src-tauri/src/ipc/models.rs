@@ -3,7 +3,7 @@
 use tauri::{AppHandle, State};
 
 use crate::commands::models::{
-    self, CatalogEntry, DeletePlan, DownloadOutcome, ModelEntry, WholeRepoPlan,
+    self, CatalogEntry, DeletePlan, DownloadOutcome, DownloadSnapshot, ModelEntry, WholeRepoPlan,
 };
 use crate::tauri_sink::sink;
 use crate::{AppState, IonResult};
@@ -68,4 +68,11 @@ pub async fn download_model(
 #[tauri::command]
 pub fn cancel_download(request_id: Option<String>) -> bool {
     models::cancel_download(request_id)
+}
+
+/// The running download and its progress, so a reloaded window can show it
+/// and cancel it.
+#[tauri::command]
+pub fn get_download_state() -> Option<DownloadSnapshot> {
+    models::download_state()
 }
