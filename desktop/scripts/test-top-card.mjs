@@ -425,6 +425,7 @@ assert.equal(startStage("stopping", "starting", true), "starting");
 assert.equal(startStage("starting", "starting"), "loading", "the new server reports itself");
 assert.equal(startStage("starting", null, false, true), "unknown", "checks that ended without an answer");
 assert.equal(startStage("starting", "starting", false, false), "loading");
+assert.equal(startStage("starting", "checking", true, true), "checking", "a switch away from a server whose readiness is unknown shows the switch");
 {
   const { StartProgress } = await load("src/components/home/StartProgress.tsx");
   const unknownSteps = renderToStaticMarkup(createElement(StartProgress, { stage: "unknown" }));
@@ -434,8 +435,9 @@ assert.equal(startStage("starting", "starting", false, false), "loading");
   assert.match(unknownSteps, /text-zinc-600[^>]*><span aria-hidden="true">·<\/span><span>Ready/);
   assert.match(renderToStaticMarkup(createElement(StartProgress, { stage: "loading" })), /animate-pulse[^>]*><\/span><span>Loading model/);
 }
-// the container's half: the replaced server's id is passed to the stage, only a new server under way
-// ends the Start's steps, the replaced server's exit does not, and the steps move on after the stop
+// the container's half: the replaced server's id is recorded (switch-steps.test.tsx shows it reaching the
+// stage), only a new server under way ends the Start's steps, the replaced server's exit does not, and
+// the steps move on after the stop
 const cardSource = read("../src/components/home/TopCard.tsx");
 assert.match(cardSource, /replacedId\.current = runningId;/);
 assert.match(cardSource, /if \(server\.phase === "stopped" \|\| server\.id === seenServer\.current\) return;\s*seenServer\.current = server\.id;\s*setRequest\(null\);/);

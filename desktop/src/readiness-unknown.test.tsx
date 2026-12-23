@@ -5,11 +5,20 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { api, events, type ServerState } from "./api/tauri";
+import { LogWindow } from "./pages/LogWindow";
+import { api, type ServerState } from "./api/tauri";
 import { useAppStore } from "./store/appStore";
 
+// Handlers by event name, as Tauri delivers them: a test sends an event by its name, so the name in
+// tauri.ts and the subscriptions in App and the log window are under test.
+const listeners = vi.hoisted(() => new Map<string, ((event: { payload: unknown }) => void)[]>());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    listeners.set(name, [...(listeners.get(name) ?? []), handler]);
+    return () => listeners.set(name, (listeners.get(name) ?? []).filter((h) => h !== handler));
+  },
+}));
 vi.mock("./pages/Doctor", () => ({ Doctor: () => <p>Doctor page</p> }));
 vi.mock("./pages/Settings", () => ({ Settings: () => <p>Settings page</p> }));
 
@@ -21,12 +30,11 @@ const unknown: ServerState = { ...starting, readiness: { attempt: 1, unknown: "d
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
-let stateHandlers: ((state: ServerState) => void)[];
 const previous = useAppStore.getState();
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  stateHandlers = [];
+  listeners.clear();
   vi.spyOn(api, "getPlatformInfo").mockResolvedValue({ os: "windows", engine: "llamacpp" });
   vi.spyOn(api, "getServerState").mockResolvedValue(unknown);
   vi.spyOn(api, "serverLog").mockResolvedValue([]);
@@ -39,9 +47,6 @@ beforeEach(() => {
   vi.spyOn(api, "signInServer").mockResolvedValue(null);
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
-  for (const on of ["onReadiness", "onReady"] as const) {
-    vi.spyOn(events, on).mockImplementation(async (handler) => { stateHandlers.push(handler); return () => {}; });
-  }
   useAppStore.setState({ page: "home", serverBusy: false, pathsBusy: false });
   container = document.createElement("div");
   document.body.append(container);
@@ -57,7 +62,7 @@ afterEach(async () => {
 
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const button = (text: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === text);
-const send = (state: ServerState) => act(async () => stateHandlers.forEach((handler) => handler(state)));
+const send = (name: string, state: ServerState) => act(async () => (listeners.get(name) ?? []).forEach((handler) => handler({ payload: state })));
 
 async function open() {
   await act(async () => root.render(<App />));
@@ -84,12 +89,32 @@ it("shows unknown readiness with Retry and Stop, and Retry checks the same serve
   await flush();
 
   // The Retry's checks run, then the server answers.
-  await send({ ...starting, readiness: { attempt: 2, unknown: null } });
+  await send("server://readiness", { ...starting, readiness: { attempt: 2, unknown: null } });
   expect(container.textContent).toContain("Starting · a.gguf");
   expect(button("Retry")).toBeUndefined();
-  await send({ ...starting, phase: "ready" });
+  await send("server://ready", { ...starting, phase: "ready" });
   expect(container.textContent).toContain("Running · a.gguf");
   expect(start).not.toHaveBeenCalled();
+});
+
+it("shows unknown readiness when server://readiness reaches an open window", async () => {
+  vi.mocked(api.getServerState).mockResolvedValue(starting);
+  await open();
+  expect(container.textContent).toContain("Loading model");
+  await send("server://readiness", unknown);
+  expect(container.textContent).toContain("Readiness unknown · a.gguf");
+  expect(container.textContent).not.toContain("Loading model");
+  expect(button("Retry")).toBeDefined();
+});
+
+it("keeps the log window's server state on server://readiness", async () => {
+  vi.mocked(api.getServerState).mockResolvedValue(starting);
+  await act(async () => root.render(<LogWindow />));
+  await flush();
+  await flush();
+  expect(useAppStore.getState().server.readiness ?? null).toBeNull();
+  await send("server://readiness", unknown);
+  expect(useAppStore.getState().server.readiness).toEqual({ attempt: 1, unknown: "deadline" });
 });
 
 it("stops a server whose readiness is unknown", async () => {
