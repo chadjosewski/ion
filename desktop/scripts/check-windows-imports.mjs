@@ -1,12 +1,16 @@
 // Checks that a Windows executable loads no Visual C++ redistributable DLL, so
 // ion starts on a PC without the Visual C++ runtime. It reads the PE import and
 // delay-import tables itself, with no external tools, and fails on any import
-// of a Visual C++ redistributable or debug-only runtime DLL: msvcp*.dll,
-// vcruntime*.dll, concrt*.dll, vccorlib*.dll, vcomp*.dll, vcamp*.dll, mfc*.dll,
-// the versioned msvcr<NN>*.dll and ucrtbased.dll. The Universal CRT
-// (api-ms-win-crt-*.dll, ucrtbase.dll) and msvcrt.dll ship with Windows 10 and
-// 11 and are allowed. CI runs it on the release ion-llm.exe; release.yml on the exe that
-// goes into the NSIS installer.
+// of a Visual C++ redistributable or debug-only runtime DLL: msvcp, msvcr,
+// vcruntime, concrt, vccorlib, vcomp, vcamp, mfc and mfcm followed by a version
+// number (msvcp140.dll, vcruntime140_1d.dll, mfc140u.dll), and ucrtbased.dll.
+// The Universal CRT (api-ms-win-crt-*.dll, ucrtbase.dll), msvcrt.dll,
+// msvcp_win.dll and Media Foundation (mfplat.dll, mfcore.dll), which ship with
+// Windows 10 and 11, are allowed. A few versioned names Windows also keeps for
+// old programs and the .NET Framework (msvcp60.dll, mfc42.dll,
+// msvcp110_win.dll, *_clr0400.dll) are refused too; ion has no use for them.
+// CI runs it on the release ion-llm.exe; release.yml on the exe that goes into
+// the NSIS installer.
 //
 // Run from anywhere: node desktop/scripts/check-windows-imports.mjs <exe>...
 // It prints each executable's imports, then each problem, and exits 1 on any.
@@ -14,8 +18,13 @@ import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // The Visual C++ redistributable's DLLs and the debug-only runtime, by name.
-// msvcr needs a version number: msvcrt.dll is part of Windows.
-export const REDISTRIBUTABLE = /^((msvcp|vcruntime|concrt|vccorlib|vcomp|vcamp|mfc).*|msvcr\d.*|ucrtbased)\.dll$/i;
+// Each family needs its version number: Windows itself has msvcrt.dll,
+// msvcp_win.dll and Media Foundation's mf*.dll.
+export const REDISTRIBUTABLE = /^((msvcp|msvcr|vcruntime|concrt|vccorlib|vcomp|vcamp|mfc|mfcm)\d.*|ucrtbased)\.dll$/i;
+
+// Why a matching import fails.
+export const NOT_IN_WINDOWS =
+  "which Windows does not include; only the Visual C++ runtime or developer tools install it";
 
 const IMPORT_DIRECTORY = 1;
 const DELAY_IMPORT_DIRECTORY = 13;
@@ -89,7 +98,7 @@ export function importProblems(image) {
   }
   const problems = names
     .filter((dll) => REDISTRIBUTABLE.test(dll))
-    .map((dll) => `imports ${dll}, which only the Visual C++ runtime installs`);
+    .map((dll) => `imports ${dll}, ${NOT_IN_WINDOWS}`);
   // Every Windows executable imports kernel32; a table without it was misread.
   if (!names.some((dll) => dll.toLowerCase() === "kernel32.dll")) {
     problems.push(`no import of kernel32.dll among ${names.length} imports; the table was misread`);

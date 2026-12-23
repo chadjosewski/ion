@@ -8,7 +8,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { importedDlls, importProblems } from "./check-windows-imports.mjs";
+import { importedDlls, importProblems, NOT_IN_WINDOWS } from "./check-windows-imports.mjs";
 
 const script = fileURLToPath(new URL("check-windows-imports.mjs", import.meta.url));
 
@@ -67,18 +67,21 @@ const ucrt = ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-c
 // The Universal CRT and system DLLs pass, and every name is read.
 assert.deepEqual(importedDlls(image({ imports: ucrt })), ucrt);
 assert.deepEqual(importProblems(image({ imports: ucrt })).problems, []);
-for (const dll of ["ucrtbase.dll", "UCRTBASE.DLL", "api-ms-win-crt-stdio-l1-1-0.dll", "msvcrt.dll"]) {
+for (const dll of [
+  "ucrtbase.dll", "UCRTBASE.DLL", "api-ms-win-crt-stdio-l1-1-0.dll", "msvcrt.dll", "msvcp_win.dll",
+  "mfplat.dll", "mf.dll", "mfreadwrite.dll", "mfcore.dll", "MFCaptureEngine.dll", "mfcsubs.dll",
+]) {
   assert.deepEqual(importProblems(image({ imports: ["kernel32.dll", dll] })).problems, [], dll);
 }
 
 // Each redistributable or debug runtime DLL fails, in any case and with any suffix.
 for (const dll of [
-  "MSVCP140.dll", "msvcp140_1.dll", "msvcp140d.dll", "VCRUNTIME140.dll", "vcruntime140_1.dll", "concrt140.dll",
-  "vccorlib140.dll", "vcomp140.dll", "VCOMP140D.DLL", "msvcr120.dll", "msvcr100d.dll", "MSVCR90.dll", "mfc140u.dll",
-  "mfcm140.dll", "vcamp140.dll", "ucrtbased.dll",
+  "MSVCP140.dll", "msvcp140_1.dll", "msvcp140d.dll", "VCRUNTIME140.dll", "vcruntime140_1.dll", "vcruntime140d.dll",
+  "concrt140.dll", "vccorlib140.dll", "vcomp140.dll", "VCOMP140D.DLL", "msvcr120.dll", "msvcr100d.dll", "MSVCR90.dll",
+  "mfc140u.dll", "mfcm140.dll", "vcamp140.dll", "ucrtbased.dll",
 ]) {
   const { problems } = importProblems(image({ imports: [...ucrt, dll] }));
-  assert.deepEqual(problems, [`imports ${dll}, which only the Visual C++ runtime installs`], dll);
+  assert.deepEqual(problems, [`imports ${dll}, ${NOT_IN_WINDOWS}`], dll);
 }
 
 // Delay-loaded imports count too, in both descriptor formats.
