@@ -52,7 +52,10 @@ Preserve unrelated local changes.
   arrive during a read follow its answer. Whether a download ends with an
   event is never inferred from its request: the window reads again when an
   event names a download it does not show, and slowly while an adopted
-  download is still preparing or is no longer reported.
+  download is still preparing or is no longer reported, or while the
+  backend reports another download than the one shown. A failed read is
+  tried again slowly until one has answered, and later while an adopted
+  download is shown.
 
 ## Layout: no page scrolls
 
