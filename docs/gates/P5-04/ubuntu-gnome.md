@@ -20,16 +20,18 @@ Result: **pass / fail** (circle one). A failed row is a fail; note why.
 | --- | --- | --- | --- |
 | Terminal | Download `ion-llm_<version>_amd64.deb` and `SHA256SUMS.txt` from the draft; `sha256sum --ignore-missing -c SHA256SUMS.txt` | `<file>: OK`; first 12 characters of the digest on that file's `SHA256SUMS.txt` line: ______ | |
 | Terminal | `sudo apt install ./ion-llm_<version>_amd64.deb` | Only the `sudo` password prompt; apt finishes without errors | |
+| Files, on a machine without ion | Open the `.deb`, which opens App Center, and install it there. This row checks only App Center's first install; the terminal row above is the install this run uses | **Install** is clickable and asks for the password; ion then appears in Activities | |
 | Activities | Search for ion and start it | ion's window opens on Home | |
 | ion | Open **Doctor**; work through failing rows | No failing row left, or each one listed with what was done; screenshot file name: ______ | |
-| Terminal | During one model download (**+ Download**), `lsof -i -a -p <pid of ion-llm>` (CHK-hosts) | Only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
+| Terminal | During one model download (**+ Download**), `lsof -i -n -P -a -p "$(pgrep -d, -x ion-llm)"` (CHK-hosts); with `-n` every host shows as an IP address, CDN hosts too; name each with `host <address>` | Only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
 | ion | Select the downloaded small model, **Start server**; send the request in [Check and start](../../install.md#check-and-start-2) | A non-empty `choices[0].message.content`: ______ | |
 | ion | Save a preset, set it as the auto-start default, **Settings → Auto-start on login → Install** | Settings shows the service installed | |
 | Terminal | `systemctl --user is-enabled ion-llm.service` | `enabled` | |
 | GNOME | Sign out and in; then in a terminal `systemctl --user is-active ion-llm.service` and the same request | `active`; a non-empty completion | |
 | ion | **Settings → Auto-start on login → Remove**; quit ion | The service is gone; the engine stops | |
 | Terminal | `sudo apt remove "$(dpkg -S /usr/bin/ion-llm \| cut -d: -f1)"`; `command -v ion-llm` | The package is removed; no output | |
-| Terminal | `ls -A ~/.config/com.ion-llm.app ~/.local/share/com.ion-llm.app ~/.local/state/com.ion-llm.app/logs`; `test -e ~/.config/systemd/user/ion-llm.service; echo $?` | ion's data stays, `engine.key` among it ([what remains](../../install.md#uninstall-2)); `1` for the unit; contents: ______ | |
+| Terminal | `ls -A ~/.config/com.ion-llm.app ~/.local/share/com.ion-llm.app ~/.local/state/com.ion-llm.app/logs ~/.local/share/io.github.cjosewski.ion-llm ~/.cache/io.github.cjosewski.ion-llm`; `test -e ~/.config/systemd/user/ion-llm.service; echo $?` | ion's data and the web data stay, `engine.key` among them ([what remains](../../install.md#uninstall-2)); `1` for the unit; contents: ______ | |
+| Terminal | Look at the engine build, the models folder and `~/.cache/huggingface/token` | All untouched | |
 
 ## Notes
 

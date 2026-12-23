@@ -72,6 +72,8 @@ All notable changes to ion are recorded here. The format follows
   `appmenu:minimize,maximize,close`. GTK's title bar also follows the system's
   light or dark style; the page inside the window stays dark.
 - Building ion from source needs Rust 1.92 or newer.
+- The install guide explains why Ubuntu's App Center can show a greyed
+  **Installed** button for ion's deb, and how to install or upgrade anyway.
 
 ### Fixed
 
