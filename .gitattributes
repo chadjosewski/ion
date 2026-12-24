@@ -16,3 +16,5 @@ desktop/src-tauri/linux/*.desktop text eol=lf
 ion.code-workspace text eol=crlf
 # The v0.1.0 MLX bootstrap is matched byte for byte against running engines.
 desktop/crates/ion-llm-core/src/process/macos_parent_watch_v0_1_0.py text eol=lf
+# The v0.2.0 MLX bootstrap is matched byte for byte against running engines.
+desktop/crates/ion-llm-core/src/process/macos_parent_watch_v0_2_0.py text eol=lf
