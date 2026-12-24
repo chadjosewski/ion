@@ -18,6 +18,13 @@ export function bindText(action: "start" | "save", host: string, port: number): 
     + "Other machines may reach this endpoint where the network permits it. Requests require the engine API key.";
 }
 
+/** Said in place of a save's confirmation when its answer came too late to ask on the row `row` it was
+ *  made on: the preset `name` was not saved, why, and what to do. `asDefault`: Set as auto-start default. */
+export function bindNotSavedText(name: string, host: string, port: number, row: string, asDefault = false): string {
+  return `Not saved: saving "${name}" with network access (${formatEndpoint(host, port)}) needs your confirmation. `
+    + `Select ${row} and ${asDefault ? "set it as the auto-start default" : "save it"} again.`;
+}
+
 /** The confirmation's buttons, one line high: they sit beside its text (`bindText`) in the server
  *  panel's notice slot. */
 export function BindActions({ action, busy, onConfirm, onCancel }: { action: "start" | "save"; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
