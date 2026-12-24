@@ -2,11 +2,16 @@
 
 Windows now has a preset launcher, a current-user Task Scheduler integration,
 and an NSIS installer configuration. These describe implemented behavior.
-The installed launcher has passed authenticated serving and forced-exit cleanup
-with both qualification models. Unelevated silent install, uninstall and reinstall
-preserved the existing configuration and engine files. Interactive task controls,
-real sign-out/sign-in, loaded-window close, release-console observation and the
-optional uninstall data-deletion case remain pending, as does macOS regression.
+As of the Windows Core checkpoint (November 2026), the installed launcher had
+passed authenticated serving and forced-exit cleanup with both qualification
+models, and unelevated silent install, uninstall and reinstall preserved the
+existing configuration and engine files. The release smoke tests
+([P5-04 checklists](gates/P5-04/README.md)) now cover install, upgrade,
+sign-in, quit and uninstall; the [README status table](../README.md#status)
+says which release each smoke test last passed on. What remains unverified,
+among it the task controls, release-console observation and the uninstall
+data-deletion case, is listed in
+[outstanding native checks](platform-parity.md#outstanding-native-checks).
 A successful build or task registration does not complete those checks.
 
 ## Install and enable autostart
@@ -218,8 +223,11 @@ Settings also says when the task and ion's record do not fit:
   deletes ion's record, so a later install of ion does not bring it back.
 
 However the launcher stops, its engine belongs to ion's Windows Job Object.
-Release acceptance must still establish the engine, listener and GPU-memory
-outcomes for the packaged build. The desktop window is a separate process and
+As of November 2026, release acceptance still had to establish
+the engine, listener and GPU-memory outcomes for the packaged build; the
+outcome still open is in
+[outstanding native checks](platform-parity.md#outstanding-native-checks).
+The desktop window is a separate process and
 is not the lifetime owner of a task-launched engine.
 
 ## Logs and data locations
@@ -324,6 +332,7 @@ it. After installing into another folder, the installer does not restore it;
 remove and install autostart again in Settings so the task runs the new
 executable. Installer packaging does not migrate the existing runtime paths or
 include model files; reopen the installed app to check the selected paths.
-The upgrade, uninstall and real sign-in walkthroughs still require native
-acceptance evidence ([P5-04 checklists](gates/P5-04/)); this guide does not
-claim those checks have passed.
+The upgrade, uninstall and real sign-in walkthroughs are rows of the
+[P5-04 workstation checklist](gates/P5-04/windows-workstation.md), run for each
+release; the [README status table](../README.md#status) says which release
+each smoke test last passed on. This guide does not record their results.

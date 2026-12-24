@@ -14,7 +14,7 @@ legacy `mac/` shell interface.
 The November 8 frontend build, five regression scripts and 187 Rust tests passed.
 The earlier installed-app observations remain separately attributed to November 7;
 native validation of the newer context display and broader platform acceptance
-remain pending.
+remained pending (as of that date).
 
 ## 2026-04-08: Initial Build Session
 
@@ -307,6 +307,9 @@ drift warning and tells the user to remove + reinstall. Cleaner than re-writing 
 plist on every default-preset change.
 
 ### Phase progress (Herd)
+
+Phase progress as of 2026-04-11. The Linux port has since shipped (see the
+[README status table](../README.md#status)).
 
 | Phase | Feature | Status |
 |---|---|---|
