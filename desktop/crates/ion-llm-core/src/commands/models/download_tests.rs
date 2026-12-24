@@ -1420,3 +1420,285 @@ async fn the_snapshot_ends_before_a_terminal_event_leaves() {
     assert_eq!(snapshot_of(downloads), None);
     assert!(downloads.lock().unwrap().is_none());
 }
+
+/// The names of the events since the last call.
+fn events(sink: &RecordingSink) -> Vec<&'static str> {
+    sink.take().iter().map(|event| event.name()).collect()
+}
+
+/// The files, and nothing else, in the models folder of `home`.
+fn in_models(home: &Home) -> Vec<std::ffi::OsString> {
+    let entries = fs::read_dir(home.dir.path().join("models")).unwrap();
+    entries.map(|entry| entry.unwrap().file_name()).collect()
+}
+
+#[tokio::test]
+async fn a_path_that_leaves_the_folder_is_refused_before_anything_is_written() {
+    let mut unsafe_paths = vec![
+        "../evil-Q4_K_M.gguf",
+        "sub/../../evil-Q4_K_M.gguf",
+        "/evil-Q4_K_M.gguf",
+    ];
+    if cfg!(windows) {
+        // Elsewhere these are plain names.
+        unsafe_paths.extend([
+            r"C:\evil-Q4_K_M.gguf",
+            "C:evil-Q4_K_M.gguf",
+            r"..\evil-Q4_K_M.gguf",
+        ]);
+    }
+    for path in unsafe_paths {
+        let (hub, home) = (Hub::start().await, Home::new("dl-unsafe"));
+        put_whole_repo(&hub);
+        hub.put("config.json", b"{}");
+        hub.put("model.safetensors", b"w");
+        hub.put(path, b"evil");
+        let sink = RecordingSink::default();
+        for result in [
+            home.download(&hub, &sink).await,
+            home.download_all(&hub, &sink, None).await,
+            home.download_mlx(&hub, &sink).await,
+        ] {
+            let error = error_json(result.unwrap_err());
+            assert_eq!(error["code"], "upstream.unavailable", "{path}");
+            assert_eq!(
+                error["message"],
+                "Hugging Face lists an unsafe file path in owner/repo. Choose another repository.",
+                "{path}"
+            );
+        }
+        assert!(in_models(&home).is_empty(), "{path}");
+        assert!(events(&sink).is_empty(), "{path}");
+        assert!(hub.take_fetched().is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn files_named_as_ions_own_records_are_never_fetched() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-own-names"));
+    put_whole_repo(&hub);
+    for own in [
+        ".ion-llm-download.json",
+        ".ion-llm-download.json.tmp",
+        ".ion-llm-update.json",
+        ".ion-llm-update.json.tmp",
+        ".ion-llm-update-done.json",
+        ".ion-llm-update-clean.json",
+    ] {
+        hub.put(own, b"{\"files\": {\"theirs\": \"1\"}}");
+    }
+    let sink = RecordingSink::default();
+    // The review does not count them either.
+    let (plan, _) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+    assert_eq!((plan.total_files, plan.total_bytes), (3, 80_005));
+
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(hub.take_fetched(), [MODEL, "README.md"]);
+    let started = started(&sink);
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].total_files, 2);
+    let names: Vec<_> = tree(&home).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, [MANIFEST, MODEL, "README.md"]);
+    let recorded: Vec<_> = manifest(&home).files.into_keys().collect();
+    assert_eq!(recorded, [MODEL, "README.md"]);
+}
+
+#[tokio::test]
+async fn sizes_too_large_to_add_up_are_refused_before_anything_is_written() {
+    // All of it is still to be fetched.
+    let (hub, home) = (Hub::start().await, Home::new("dl-overflow"));
+    let huge = |body: &[u8]| {
+        let mut listing = stored(body);
+        listing["size"] = u64::MAX.into();
+        listing
+    };
+    hub.put(MODEL, b"weights");
+    hub.put_listed("Huge-Q4_K_M.gguf", b"huge", huge(b"huge"));
+    let sink = RecordingSink::default();
+    for result in [
+        home.download(&hub, &sink).await,
+        home.download_all(&hub, &sink, None).await,
+    ] {
+        assert_eq!(
+            result.unwrap_err().detail(),
+            "The repository's remaining download size is too large to verify. Choose a smaller download."
+        );
+    }
+    assert!(in_models(&home).is_empty());
+
+    // The huge file is in place, edited by the user, so the rest would fit
+    // and only the total is too large.
+    let (hub, home) = (Hub::start().await, Home::new("dl-overflow-total"));
+    hub.put(MODEL, b"weights");
+    let listing = huge(b"about");
+    let recorded = serde_json::json!({
+        "files": { "README.md": listing["oid"], "Model-Q2_K.gguf.part": "gone from the repo" },
+        "checked": { "README.md": { "size": 5, "modified_ns": 0 } },
+    });
+    hub.put_listed("README.md", b"about", listing);
+    installed(
+        &home,
+        &[
+            ("README.md", b"my own notes"),
+            ("Model-Q2_K.gguf.part", b"started"),
+        ],
+        Some(&recorded.to_string()),
+    );
+    let before = tree(&home);
+    let error = home.download_all(&hub, &sink, None).await.unwrap_err();
+    let error = error_json(error);
+    assert_eq!(error["code"], "upstream.unavailable");
+    assert_eq!(
+        error["message"],
+        "The repository's total download size is too large to verify. Choose a smaller download."
+    );
+    assert_eq!(tree(&home), before);
+    assert!(events(&sink).is_empty());
+    assert!(hub.take_fetched().is_empty());
+}
+
+/// `download_model` of the files of `REPO` tagged `quant`, or of all of them,
+/// from the stub Hub as request `r1`, with `available` bytes free.
+async fn requested(
+    hub: &Hub,
+    home: &Home,
+    downloads: &'static Mutex<Option<ActiveDownload>>,
+    sink: &Arc<RecordingSink>,
+    quant: Option<&str>,
+    available: fn(&Path) -> IonResult<u64>,
+) -> IonResult<DownloadOutcome> {
+    let source = Source {
+        hub: &hub.origin,
+        token: || Ok(None),
+        whole_folder: false,
+        available,
+        downloads,
+    };
+    let request = DownloadRequest {
+        repo_id: REPO.into(),
+        quant: quant.map(str::to_owned),
+        confirm_all: None,
+        request_id: Some("r1".into()),
+        plan: None,
+    };
+    let sink: Arc<dyn EventSink> = sink.clone();
+    download_from(&source, home.state.clone(), sink, request).await
+}
+
+#[tokio::test]
+async fn a_quant_no_weight_carries_is_reported_and_downloads_nothing() {
+    static DOWNLOADS_HERE: Mutex<Option<ActiveDownload>> = Mutex::new(None);
+    let (hub, home) = (Hub::start().await, Home::new("dl-no-match"));
+    put_whole_repo(&hub);
+    hub.put("Model-UD-Q5_K_XL.gguf", b"dynamic");
+    // Metadata and projectors are no match.
+    hub.put("notes-Q9_9.md", b"about");
+    hub.put("mmproj-Q9_9.gguf", b"projector");
+    let sink = Arc::new(RecordingSink::default());
+    for (quant, hint) in [
+        (
+            "Q5_K_XL",
+            "Unsloth Dynamic files need the prefix: try UD-Q5_K_XL",
+        ),
+        (
+            "Q9_9",
+            "Check the available quants on the Hugging Face model page.",
+        ),
+    ] {
+        let room = |_: &Path| Ok(u64::MAX / 2);
+        let result = requested(&hub, &home, &DOWNLOADS_HERE, &sink, Some(quant), room).await;
+        let message = format!("No .gguf files matching {quant} in owner/repo. {hint}");
+        let error = error_json(result.unwrap_err());
+        assert_eq!(error["code"], "not_found");
+        assert_eq!(error["message"], message);
+        match &sink.take()[..] {
+            [IonEvent::DownloadError(sent)] => {
+                assert_eq!(sent.request_id.as_deref(), Some("r1"));
+                assert_eq!(sent.repo_id, REPO);
+                assert_eq!(sent.message, message);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(hub.take_fetched().is_empty());
+    assert!(in_models(&home).is_empty());
+}
+
+#[tokio::test]
+async fn a_review_deletes_no_partial_download() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-review-parts"));
+    put_whole_repo(&hub);
+    let recorded = serde_json::json!({ "files": { "Model-Q2_K.gguf.part": "gone from the repo" }});
+    installed(
+        &home,
+        &[("Model-Q2_K.gguf.part", b"started")],
+        Some(&recorded.to_string()),
+    );
+    let before = tree(&home);
+    let sink = RecordingSink::default();
+    let (plan, _) = asked(home.download_all(&hub, &sink, None).await.unwrap());
+    assert_eq!(tree(&home), before);
+    assert!(events(&sink).is_empty());
+
+    // The confirmed download deletes it: nothing can continue it.
+    home.download_all(&hub, &sink, Some(&plan)).await.unwrap();
+    assert!(!exists(&home, "Model-Q2_K.gguf.part"));
+}
+
+#[tokio::test]
+async fn a_review_needs_room_for_the_download() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-review-room"));
+    put_whole_repo(&hub);
+    let (sink, cancel) = (RecordingSink::default(), Arc::new(AtomicBool::new(false)));
+    let review = async |available: fn(&Path) -> IonResult<u64>| {
+        let env = Env {
+            available,
+            ..home.env(&hub)
+        };
+        do_download(&env, &sink, REPO, None, None, None, &cancel).await
+    };
+    // The files hold 80,005 bytes.
+    for available in [(|_| Ok(0)) as fn(&Path) -> IonResult<u64>, |_| {
+        Ok(DISK_HEADROOM + 80_004)
+    }] {
+        let error = review(available).await.unwrap_err().detail();
+        assert!(error.starts_with("Not enough disk space"), "{error}");
+    }
+    let (plan, changed) = asked(review(|_| Ok(DISK_HEADROOM + 80_005)).await.unwrap());
+    assert_eq!((plan.total_bytes, changed), (80_005, false));
+    assert!(events(&sink).is_empty());
+    assert!(hub.take_fetched().is_empty());
+    assert!(in_models(&home).is_empty());
+}
+
+/// The disk is asked for its room last before the folder is created, or
+/// before the plan is reported for review.
+#[tokio::test]
+async fn a_cancel_before_the_folder_is_created_leaves_none() {
+    static DOWNLOADS_HERE: Mutex<Option<ActiveDownload>> = Mutex::new(None);
+    fn cancelled_meanwhile(_: &Path) -> IonResult<u64> {
+        assert!(request_cancel(&DOWNLOADS_HERE, Some("r1")));
+        Ok(u64::MAX / 2)
+    }
+    let (hub, home) = (Hub::start().await, Home::new("dl-cancel-early"));
+    put_whole_repo(&hub);
+    let sink = Arc::new(RecordingSink::default());
+    for quant in [Some("Q4_K_M"), None] {
+        let available = cancelled_meanwhile;
+        let outcome = requested(&hub, &home, &DOWNLOADS_HERE, &sink, quant, available).await;
+        assert!(
+            matches!(outcome, Ok(DownloadOutcome::Cancelled)),
+            "{quant:?}: {outcome:?}"
+        );
+        match &sink.take()[..] {
+            [IonEvent::DownloadCancelled(sent)] => {
+                assert_eq!(sent.request_id.as_deref(), Some("r1"));
+                assert_eq!(sent.repo_id, REPO);
+            }
+            other => panic!("{quant:?}: {other:?}"),
+        }
+        assert!(in_models(&home).is_empty(), "{quant:?}");
+        assert!(DOWNLOADS_HERE.lock().unwrap().is_none(), "{quant:?}");
+    }
+    assert!(hub.take_fetched().is_empty());
+}

@@ -1,4 +1,3 @@
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +8,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::events::{EventSink, IonEvent};
@@ -24,11 +22,18 @@ pub(crate) mod model_files;
 use model_files::{is_part_of, loaded_files};
 
 mod checked;
+mod download_plan;
+mod hf_api;
 pub(crate) mod mlx_folder;
 mod switch;
+mod transfer;
 mod verify;
 use checked::CheckedDownload;
+pub use download_plan::WholeRepoPlan;
+use download_plan::*;
+use hf_api::*;
 pub(crate) use switch::{settle_model, settle_model_by};
+use transfer::*;
 use verify::FileStep;
 
 // ========================================================================
@@ -88,27 +93,6 @@ pub struct CatalogEntry {
     pub context_length: Option<u64>,
     /// GGUF quant tags offered for this repo (first is the default). Empty for MLX.
     pub quants: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct HfTreeEntry {
-    #[serde(rename = "type")]
-    entry_type: String,
-    path: String,
-    size: Option<u64>,
-    /// Git blob id. For a file stored in LFS it is the id of the pointer,
-    /// which names the content's sha256, so it changes with the content.
-    oid: Option<String>,
-    lfs: Option<HfLfs>,
-    /// Set for a file in Xet storage, whose oid is a pointer's too.
-    #[serde(rename = "xetHash")]
-    xet_hash: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct HfLfs {
-    /// The content's sha256.
-    oid: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -186,68 +170,6 @@ pub enum DownloadOutcome {
     Cancelled,
 }
 
-/// A whole-repo download as the user reviewed it: the commit `main` pointed
-/// at, the files and bytes it fetches, and `plan_id`, a hash that binds the
-/// destination and every file's identity. The confirming call sends it back
-/// unchanged, and the download goes ahead only while it still matches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WholeRepoPlan {
-    pub total_files: usize,
-    pub total_bytes: u64,
-    pub revision: String,
-    pub plan_id: String,
-}
-
-/// The plan a call confirms: the reviewed `plan`, only with `confirm_all`
-/// set. `confirm_all` alone confirms nothing.
-fn confirmed_plan(
-    confirm_all: Option<bool>,
-    plan: Option<&WholeRepoPlan>,
-) -> Option<&WholeRepoPlan> {
-    plan.filter(|_| confirm_all == Some(true))
-}
-
-/// A SHA-1, in hex, over the repo, the folder it lands in, the commit and,
-/// in path order, every file it fetches with its local path, size, oid and
-/// listed hash.
-fn whole_repo_plan_id(repo_id: &str, target: &Path, commit: &str, files: &[PlannedFile]) -> String {
-    use sha1::{Digest as _, Sha1};
-    let mut hash = Sha1::new();
-    let text = |hash: &mut Sha1, text: &str| {
-        hash.update(text.as_bytes());
-        hash.update([0]);
-    };
-    text(&mut hash, repo_id);
-    text(&mut hash, &target.to_string_lossy());
-    text(&mut hash, commit);
-    let mut sorted: Vec<&PlannedFile> = files.iter().collect();
-    sorted.sort_by(|a, b| a.repo_path.cmp(b.repo_path));
-    for file in sorted {
-        text(&mut hash, file.repo_path);
-        text(&mut hash, &file.local.to_string_lossy());
-        match file.size {
-            Some(size) => {
-                hash.update([1]);
-                hash.update(size.to_le_bytes());
-            }
-            None => hash.update([0]),
-        }
-        text(&mut hash, file.oid.unwrap_or_default());
-        match &file.digest {
-            Some(verify::Digest::Sha256(sha)) => {
-                hash.update([1]);
-                text(&mut hash, sha);
-            }
-            Some(verify::Digest::GitBlob(blob)) => {
-                hash.update([2]);
-                text(&mut hash, blob);
-            }
-            None => hash.update([0]),
-        }
-    }
-    verify::hex(&hash.finalize())
-}
-
 // ========================================================================
 // Helpers
 // ========================================================================
@@ -264,13 +186,6 @@ const MAX_SHARDS: u32 = 99_999;
 /// How many folder levels inside an ion download folder a delete looks at
 /// before it keeps that folder.
 const CLEANUP_DEPTH: u32 = 4;
-
-/// Free space a download must leave on the disk.
-const DISK_HEADROOM: u64 = 1_000_000_000;
-
-/// Reading the mounts can hang on a stuck network or FUSE mount; the space
-/// check is skipped then.
-const DISK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The manifest in a folder ion's downloads write into (see `Manifest`), and
 /// the temporary file it is saved through.
@@ -740,52 +655,10 @@ fn resolve_models_dir(
     Ok(dir)
 }
 
-/// One part of a repo id as Hugging Face allows it: 1-96 ASCII letters,
-/// digits, '-', '_' or '.', starting and ending with a letter, digit or '_'.
-fn is_hf_name_part(part: &str) -> bool {
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let bytes = part.as_bytes();
-    match (bytes.first(), bytes.last()) {
-        (Some(&first), Some(&last)) => {
-            bytes.len() <= 96
-                && word(first)
-                && word(last)
-                && bytes.iter().all(|&b| word(b) || b == b'-' || b == b'.')
-        }
-        _ => false,
-    }
-}
-
-/// Accept only `owner/name` repo ids that follow Hugging Face's rules (as
-/// huggingface_hub's validate_repo_id checks them): no '--' or '..', no
-/// '.git' suffix. This keeps a repo id from naming any path outside its
-/// `owner__name` folder, e.g. through '..' or a Windows backslash.
-pub(crate) fn validate_repo_id(repo_id: &str) -> IonResult<()> {
-    let valid = repo_id
-        .split_once('/')
-        .is_some_and(|(owner, name)| is_hf_name_part(owner) && is_hf_name_part(name))
-        && !repo_id.contains("--")
-        && !repo_id.contains("..")
-        && !repo_id.ends_with(".git");
-    if valid {
-        Ok(())
-    } else {
-        Err(IonError::validation(format!(
-            "Invalid repo id {repo_id:?}. Use owner/name with letters, digits, '-', '_' and '.' \
-             (each part starting and ending with a letter or digit, no '..')."
-        )))
-    }
-}
-
 /// True for a folder name ion's downloads create: `owner__name`.
 fn is_ion_repo_dir(name: &str) -> bool {
     name.split_once("__")
         .is_some_and(|(owner, repo)| validate_repo_id(&format!("{owner}/{repo}")).is_ok())
-}
-
-fn target_dir_for(models_dir: &Path, repo_id: &str) -> IonResult<PathBuf> {
-    validate_repo_id(repo_id)?;
-    Ok(models_dir.join(repo_id.replace('/', "__")))
 }
 
 /// One shard of a split GGUF set: `<base>-00002-of-00003.gguf`.
@@ -816,32 +689,6 @@ pub(crate) fn split_shard(file_name: &str) -> Option<SplitShard<'_>> {
         return None;
     }
     Some(SplitShard { base, index, total })
-}
-
-/// True if `quant` appears in `path` as a whole token (case-insensitive), so
-/// "Q4_K" does not match "Q4_K_M" and "Q4_0" does not match "IQ4_0". A plain
-/// tag skips Unsloth Dynamic files: "Q4_K_M" leaves "UD-Q4_K_M" alone, which
-/// only "UD-Q4_K_M" selects.
-fn matches_quant(path: &str, quant: &str) -> bool {
-    let hay = path.to_ascii_lowercase();
-    let needle = quant.to_ascii_lowercase();
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    hay.match_indices(&needle).any(|(i, _)| {
-        let before = &hay[..i];
-        let before_ok = before.chars().next_back().is_none_or(|c| !is_word(c));
-        let after_ok = hay[i + needle.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| !is_word(c));
-        before_ok && after_ok && !ends_with_ud_prefix(before)
-    })
-}
-
-/// True if lowercase text ends in an Unsloth Dynamic "ud-" token.
-fn ends_with_ud_prefix(before: &str) -> bool {
-    before
-        .strip_suffix("ud-")
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 /// A weight file or a partial download of one, by name.
@@ -881,49 +728,6 @@ fn is_imatrix(file_name_lower: &str) -> bool {
 /// and is never loaded as one.
 pub(crate) fn is_projector(file_name: &str) -> bool {
     file_name.to_ascii_lowercase().starts_with("mmproj")
-}
-
-/// Whether a quant-filtered download fetches this repo file: a .gguf tagged
-/// with the quant (vision projectors excluded), or small metadata other than
-/// imatrix data.
-fn wanted_with_quant(path: &str, size: Option<u64>, quant: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let file = lower.rsplit('/').next().unwrap_or(&lower);
-    if lower.ends_with(".gguf") {
-        !is_projector(file) && matches_quant(path, quant)
-    } else {
-        is_small_metadata(&lower, size.unwrap_or(0)) && !is_imatrix(file)
-    }
-}
-
-/// The repo files a download fetches: all of them, or with `quant` only the
-/// matching weights and their small metadata.
-fn select_files<'a>(tree: &'a [HfTreeEntry], quant: Option<&str>) -> Vec<&'a HfTreeEntry> {
-    tree.iter()
-        .filter(|e| e.entry_type == "file")
-        .filter(|e| match quant {
-            None => true,
-            Some(q) => wanted_with_quant(&e.path, e.size, q),
-        })
-        .collect()
-}
-
-/// "No .gguf files matching Q4_K_XL in …", pointing at the Unsloth Dynamic
-/// tag when only "UD-Q4_K_XL" files carry it.
-fn no_match_message(tree: &[HfTreeEntry], repo_id: &str, quant: &str) -> String {
-    let msg = format!("No .gguf files matching {quant} in {repo_id}");
-    if !quant.to_ascii_lowercase().starts_with("ud-") {
-        let ud = format!("UD-{quant}");
-        let has_ud = tree.iter().any(|e| {
-            e.entry_type == "file"
-                && e.path.to_ascii_lowercase().ends_with(".gguf")
-                && matches_quant(&e.path, &ud)
-        });
-        if has_ud {
-            return format!("{msg}. Unsloth Dynamic files need the prefix: try {ud}");
-        }
-    }
-    format!("{msg}. Check the available quants on the Hugging Face model page.")
 }
 
 /// `target/<repo path>`, or None when the repo path could point outside
@@ -1694,108 +1498,6 @@ fn request_cancel(registry: &Mutex<Option<ActiveDownload>>, request_id: Option<&
     false
 }
 
-/// `Cancelled` once `cancel_download` has been called.
-fn check_cancel(cancel: &AtomicBool) -> IonResult<()> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(IonError::Cancelled);
-    }
-    Ok(())
-}
-
-/// How often a download waiting on the network checks its own cancel flag.
-const CANCEL_POLL: Duration = Duration::from_millis(500);
-
-/// The next chunk of `stream`, or None at its end or once cancelled; a stalled
-/// stream still sees the cancel within `CANCEL_POLL`.
-async fn next_chunk<S: futures_util::Stream + Unpin>(
-    stream: &mut S,
-    cancel: &AtomicBool,
-) -> Option<S::Item> {
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            return None;
-        }
-        if let Ok(next) = tokio::time::timeout(CANCEL_POLL, stream.next()).await {
-            return next;
-        }
-    }
-}
-
-/// Cancel only network futures. Disk writes still finish/flush before the
-/// activity guard is released, so path changes cannot race pending writes.
-async fn cancellable_network<T>(
-    cancel: &AtomicBool,
-    work: impl std::future::Future<Output = IonResult<T>>,
-) -> IonResult<T> {
-    check_cancel(cancel)?;
-    tokio::select! {
-        result = work => result,
-        _ = async {
-            while !cancel.load(Ordering::Acquire) {
-                tokio::time::sleep(CANCEL_POLL).await;
-            }
-        } => Err(IonError::Cancelled),
-    }
-}
-
-async fn write_download_stream<S, C, E>(
-    stream: &mut S,
-    out: &mut tokio::fs::File,
-    path: &Path,
-    cancel: &AtomicBool,
-    mut remaining: Option<u64>,
-    mut advanced: impl FnMut(&[u8]),
-) -> IonResult<()>
-where
-    S: futures_util::Stream<Item = Result<C, E>> + Unpin,
-    C: AsRef<[u8]>,
-{
-    let mut stream_result = Ok(());
-    while let Some(chunk) = next_chunk(stream, cancel).await {
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(_) => {
-                stream_result = Err(IonError::upstream(format!(
-                    "The Hugging Face download to {} was interrupted. Check your connection and retry.", path.display()
-                ), true));
-                break;
-            }
-        };
-        if let Some(budget) = remaining {
-            let Some(left) = budget.checked_sub(chunk.as_ref().len() as u64) else {
-                stream_result = Err(IonError::upstream(
-                    "The response exceeds its admitted download size. Retry the download to refresh repository metadata.".into(),
-                    true,
-                ));
-                break;
-            };
-            remaining = Some(left);
-        }
-        if let Err(e) = out.write_all(chunk.as_ref()).await {
-            stream_result = Err(IonError::io(path, e));
-            break;
-        }
-        advanced(chunk.as_ref());
-    }
-    // Finish queued filesystem work even on a network/write error before
-    // releasing the download admission and exposing these bytes to a resume.
-    out.flush().await.map_err(|e| IonError::io(path, e))?;
-    out.sync_all().await.map_err(|e| IonError::io(path, e))?;
-    stream_result?;
-    check_cancel(cancel)
-}
-
-/// One file of a download: its path in the repo, where it goes, and its size
-/// and oid from the repo tree.
-struct PlannedFile<'a> {
-    repo_path: &'a str,
-    local: PathBuf,
-    size: Option<u64>,
-    oid: Option<&'a str>,
-    /// The hash the repo lists for its content.
-    digest: Option<verify::Digest>,
-}
-
 /// Download progress across all files, reported as `download://progress`.
 struct Progress<'a> {
     sink: &'a dyn EventSink,
@@ -1822,8 +1524,6 @@ impl Progress<'_> {
     }
 }
 
-const HUGGING_FACE: &str = "https://huggingface.co";
-
 /// What a download works with besides its request.
 struct Env<'a> {
     state: &'a AppState,
@@ -1835,16 +1535,6 @@ struct Env<'a> {
     whole_folder: bool,
     /// The free bytes on a folder's disk.
     available: fn(&Path) -> IonResult<u64>,
-}
-
-/// A client for Hugging Face. A test's stub server is never behind a proxy.
-fn hf_client() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder();
-    if cfg!(test) {
-        builder.no_proxy()
-    } else {
-        builder
-    }
 }
 
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
@@ -1911,30 +1601,11 @@ async fn do_download(
     // 2. Pick the files and where they go
     let selected = select_files(&tree, quant);
     if let Some(q) = quant {
-        if !selected
-            .iter()
-            .any(|f| f.path.to_ascii_lowercase().ends_with(".gguf"))
-        {
+        if !quant_selects_gguf(&selected) {
             return Err(IonError::not_found(no_match_message(&tree, repo_id, q)));
         }
     }
-    let mut files = Vec::with_capacity(selected.len());
-    for entry in selected {
-        // ion's own file names in the folder; no model repo has them.
-        if switch::is_own_file(entry.path.as_ref()) {
-            continue;
-        }
-        let local = local_path_for(&target, &entry.path).ok_or_else(|| {
-            IonError::upstream(format!("Hugging Face lists an unsafe file path in {repo_id}. Choose another repository."), false)
-        })?;
-        files.push(PlannedFile {
-            repo_path: &entry.path,
-            local,
-            size: entry.size,
-            oid: entry.oid.as_deref(),
-            digest: verify::Digest::of(entry),
-        });
-    }
+    let mut files = planned_files(&selected, &target, repo_id)?;
     // The repo folder may itself link to another drive.
     let lands_on = if target.is_dir() { &target } else { &models };
     let mut notes = Vec::new();
@@ -1981,23 +1652,15 @@ async fn do_download(
     let needed = bytes_still_needed(&files, &steps)?;
     all_files_present(&steps)?;
     let total_files = files.len();
-    let overall_total = files.iter().try_fold(0u64, |total, file| {
-        total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
-            IonError::upstream("The repository's total download size is too large to verify. Choose a smaller download.".into(), false)
-        })
-    })?;
+    let overall_total = overall_total(&files)?;
     if !env.whole_folder && quant.is_none() {
-        let now = WholeRepoPlan {
-            total_files,
-            total_bytes: overall_total,
-            plan_id: whole_repo_plan_id(repo_id, &target, &download.commit, &files),
-            revision: download.commit.clone(),
-        };
-        if confirm != Some(&now) {
+        let commit = &download.commit;
+        let review = review_decision(repo_id, &target, commit, &files, overall_total, confirm);
+        if let Some(plan) = review {
             ensure_disk_space(lands_on, needed, env.available).await?;
             check_cancel(cancel)?;
             return Ok(DownloadOutcome::ConfirmAll {
-                plan: now,
+                plan,
                 changed: confirm.is_some(),
             });
         }
@@ -2030,7 +1693,7 @@ async fn do_download(
     let mut already_present = all_files_present(&steps)?;
     let units = match env.whole_folder {
         true => vec![mlx_folder::unit(&files)],
-        false => checked::units(&files),
+        false => download_plan::units(&files),
     };
     // A cancel counts while something is still to be fetched.
     for unit in units {
@@ -2097,563 +1760,6 @@ pub(crate) fn download_started_payload(
     }
 }
 
-fn create_download_target(target: &Path) -> IonResult<()> {
-    // The selected root must still exist after metadata requests. Creating
-    // only this direct child never recreates a missing configured models root.
-    match fs::create_dir(target) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && target.is_dir() => Ok(()),
-        Err(error) => Err(IonError::io(target, error)),
-    }
-}
-
-/// GET a Hugging Face API URL; the statuses a repo answers with become clear
-/// errors. `what` names the call in the others.
-async fn hf_api_get(
-    client: &reqwest::Client,
-    token: Option<&str>,
-    url: &str,
-    repo_id: &str,
-    what: &str,
-) -> IonResult<reqwest::Response> {
-    let resp = with_hf_auth(client.get(url), token)
-        .send()
-        .await
-        .map_err(|_| {
-            IonError::upstream(
-                format!("The Hugging Face {what} request failed. Check your connection and retry."),
-                true,
-            )
-        })?;
-    if !resp.status().is_success() {
-        return Err(hf_refusal(client, url, resp, token, repo_id).await);
-    }
-    Ok(resp)
-}
-
-/// Every file of the repo at `revision`. The Hub lists a large repo in pages,
-/// and a page that cannot be read fails the whole listing.
-async fn list_tree(
-    client: &reqwest::Client,
-    hub: &str,
-    token: Option<&str>,
-    repo_id: &str,
-    revision: &str,
-) -> IonResult<Vec<HfTreeEntry>> {
-    let unreadable = || {
-        IonError::upstream(
-            "The Hugging Face file listing could not be read. Retry the download.".into(),
-            true,
-        )
-    };
-    let mut tree = Vec::new();
-    let mut next = Some(format!(
-        "{hub}/api/models/{repo_id}/tree/{revision}?recursive=true"
-    ));
-    while let Some(url) = next {
-        let page = hf_api_get(client, token, &url, repo_id, "tree listing").await?;
-        next = next_page(page.headers());
-        // The token goes to no other server.
-        if next
-            .as_ref()
-            .is_some_and(|url| !url.starts_with(&format!("{hub}/")))
-        {
-            return Err(unreadable());
-        }
-        let entries: Vec<HfTreeEntry> = page.json().await.map_err(|_| unreadable())?;
-        tree.extend(entries);
-    }
-    Ok(tree)
-}
-
-/// More than any repo's weight index holds.
-const INDEX_MAX_BYTES: usize = 100_000_000;
-
-fn index_unreadable(repo_id: &str) -> IonError {
-    IonError::upstream(
-        format!("The weight index of {repo_id} could not be read from Hugging Face. Check your connection and retry the download."),
-        true,
-    )
-}
-
-/// The content of the repo's `mlx_folder::INDEX` at `commit`.
-async fn weight_index(
-    client: &reqwest::Client,
-    hub: &str,
-    token: Option<&str>,
-    repo_id: &str,
-    commit: &str,
-) -> IonResult<Vec<u8>> {
-    let url = format!("{hub}/{repo_id}/resolve/{commit}/{}", mlx_folder::INDEX);
-    let mut resp = hf_api_get(client, token, &url, repo_id, "weight index").await?;
-    let mut index = Vec::new();
-    let unreadable = |_| index_unreadable(repo_id);
-    while let Some(chunk) = resp.chunk().await.map_err(unreadable)? {
-        if index.len() + chunk.len() > INDEX_MAX_BYTES {
-            return Err(index_unreadable(repo_id));
-        }
-        index.extend_from_slice(&chunk);
-    }
-    Ok(index)
-}
-
-/// The URL a `Link` header names as `rel="next"`.
-fn next_page(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    let links = headers.get(reqwest::header::LINK)?.to_str().ok()?;
-    links.split(',').find_map(|link| {
-        let (url, rel) = link.trim().strip_prefix('<')?.split_once('>')?;
-        rel.contains("rel=\"next\"").then(|| url.to_string())
-    })
-}
-
-/// The commit `main` points at now. A download takes the tree and every file
-/// from it, so a resumed `.part` never mixes two uploads of a file
-/// that was replaced under the same name.
-async fn main_commit(
-    client: &reqwest::Client,
-    hub: &str,
-    token: Option<&str>,
-    repo_id: &str,
-) -> IonResult<String> {
-    let url = format!("{hub}/api/models/{repo_id}/revision/main?expand%5B%5D=sha");
-    let info: serde_json::Value = hf_api_get(client, token, &url, repo_id, "revision lookup")
-        .await?
-        .json()
-        .await
-        .map_err(|_| {
-            IonError::upstream(
-                "The Hugging Face revision details could not be read. Retry the download.".into(),
-                true,
-            )
-        })?;
-    info.get("sha")
-        .and_then(|sha| sha.as_str())
-        .filter(|sha| is_commit_id(sha))
-        .map(String::from)
-        .ok_or_else(|| {
-            IonError::upstream(
-                format!(
-                    "Hugging Face names no commit for {repo_id}. Check the model page and retry."
-                ),
-                true,
-            )
-        })
-}
-
-/// A full git commit id: 40 lowercase hex digits.
-fn is_commit_id(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// No files need fetching or publishing.
-fn all_files_present(steps: &[FileStep]) -> IonResult<bool> {
-    if steps.is_empty() {
-        return Err(IonError::not_found("The repository lists no downloadable files. Check the repository ID and try another model.".into()));
-    }
-    let in_place = |step: &FileStep| matches!(step, FileStep::Done | FileStep::Edited);
-    Ok(steps.iter().all(in_place))
-}
-
-/// Payload bytes still to write for either engine. Unknown sizes cannot
-/// masquerade as no work; refuse them before any target or file is created.
-fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> IonResult<u64> {
-    if files.len() != steps.len() {
-        return Err(IonError::internal(
-            "The download plan is incomplete. Retry the download.".into(),
-        ));
-    }
-    files.iter().zip(steps).try_fold(0u64, |total, (file, step)| {
-        let needed = match step {
-            FileStep::Done
-            | FileStep::Edited
-            | FileStep::Check
-            | FileStep::Staged
-            | FileStep::CheckPart => 0,
-            FileStep::Resume(_) | FileStep::Fetch => {
-                let size = file.size.ok_or_else(|| IonError::upstream(format!(
-                    "Hugging Face did not report the size of {}. Cannot verify disk space; retry after the repository provides file sizes.",
-                    file.repo_path
-                ), false))?;
-                let have = match step { FileStep::Resume(have) => *have, _ => 0 };
-                size.checked_sub(have).ok_or_else(|| IonError::internal(
-                    "The partial download exceeds its planned size. Retry the download.".into()
-                ))?
-            }
-        };
-        total.checked_add(needed).ok_or_else(|| IonError::upstream(
-            "The repository's remaining download size is too large to verify. Choose a smaller download.".into(), false,
-        ))
-    })
-}
-
-/// GET a repo file for a `.part` that holds `have` bytes of it. Returns the
-/// response and the offset its body starts at: `have` for a 206 whose
-/// Content-Range starts there, else 0, the whole file. A 206 for any other
-/// range is not trusted, nor is a 416: then the whole file is asked for.
-async fn open_from(
-    client: &reqwest::Client,
-    url: &str,
-    token: Option<&str>,
-    have: u64,
-    repo_path: &str,
-) -> IonResult<(reqwest::Response, u64)> {
-    if have > 0 {
-        let resp = request_from(client, url, token, have).await?;
-        match resp.status() {
-            reqwest::StatusCode::PARTIAL_CONTENT => {
-                let start = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_RANGE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(content_range_start);
-                if start == Some(have) {
-                    return Ok((resp, have));
-                }
-            }
-            reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {}
-            // The range was ignored (the whole file follows) or refused.
-            _ => {
-                return whole_file(client, url, resp, repo_path, token)
-                    .await
-                    .map(|resp| (resp, 0))
-            }
-        }
-    }
-    let resp = request_from(client, url, token, 0).await?;
-    whole_file(client, url, resp, repo_path, token)
-        .await
-        .map(|resp| (resp, 0))
-}
-
-/// `resp` if it carries a whole file: a 2xx other than 206. `url` is the
-/// request's, for `hf_refusal`.
-async fn whole_file(
-    client: &reqwest::Client,
-    url: &str,
-    resp: reqwest::Response,
-    repo_path: &str,
-    token: Option<&str>,
-) -> IonResult<reqwest::Response> {
-    let status = resp.status();
-    if status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
-        return Ok(resp);
-    }
-    Err(hf_refusal(client, url, resp, token, repo_path).await)
-}
-
-/// GET a repo file, from byte `from` on when that is above zero.
-async fn request_from(
-    client: &reqwest::Client,
-    url: &str,
-    token: Option<&str>,
-    from: u64,
-) -> IonResult<reqwest::Response> {
-    let mut req = with_hf_auth(client.get(url), token);
-    if from > 0 {
-        req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
-    }
-    req.send().await.map_err(|_| {
-        IonError::upstream(
-            "A Hugging Face file request failed. Check your connection and retry the download."
-                .into(),
-            true,
-        )
-    })
-}
-
-fn with_hf_auth(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
-    match token {
-        Some(token) => request.bearer_auth(token),
-        None => request,
-    }
-}
-
-/// How long a refused request waits for `/api/whoami-v2`. Short in tests, so
-/// the case of a Hub that never answers stays quick, but well above
-/// `CANCEL_POLL`, so a cancel during the wait is seen before it ends.
-const HF_WHOAMI_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(1500)
-} else {
-    Duration::from_secs(10)
-};
-
-/// The error for an unsuccessful Hugging Face `response` to a GET of `url`.
-/// Since at least 2026-12-12 the Hub answers a missing repo and a refused
-/// token alike: 401, no `X-Error-Code`, "Invalid username or password.". So a
-/// request that sent a token and got such a 401 asks `/api/whoami-v2` once,
-/// with the same token, on the host `url` names; the token goes to no other
-/// host. A 401 there means the token was refused; any other answer, or none,
-/// leaves the mapping as it was.
-async fn hf_refusal(
-    client: &reqwest::Client,
-    url: &str,
-    response: reqwest::Response,
-    token: Option<&str>,
-    resource: &str,
-) -> IonError {
-    let headers = response.headers();
-    let ambiguous = response.status() == reqwest::StatusCode::UNAUTHORIZED
-        && known_hf_code(headers).is_none()
-        && !says_invalid_credentials(headers);
-    let token_refused = match token {
-        Some(token) if ambiguous => hf_whoami_refuses(client, url, token).await,
-        _ => false,
-    };
-    hf_response_error(&response, token.is_some(), token_refused, resource)
-}
-
-/// Whether `/api/whoami-v2` on `url`'s host answers 401 to `token`. A failed
-/// or slow request is no answer: false.
-async fn hf_whoami_refuses(client: &reqwest::Client, url: &str, token: &str) -> bool {
-    let Ok(mut whoami) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    whoami.set_path("/api/whoami-v2");
-    whoami.set_query(None);
-    whoami.set_fragment(None);
-    with_hf_auth(client.get(whoami), Some(token))
-        .timeout(HF_WHOAMI_TIMEOUT)
-        .send()
-        .await
-        .is_ok_and(|resp| resp.status() == reqwest::StatusCode::UNAUTHORIZED)
-}
-
-/// The `X-Error-Code` values ion maps, if `headers` carry one.
-fn known_hf_code(headers: &reqwest::header::HeaderMap) -> Option<&str> {
-    match headers
-        .get("x-error-code")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(code @ ("GatedRepo" | "RepoNotFound" | "RevisionNotFound" | "EntryNotFound")) => {
-            Some(code)
-        }
-        _ => None,
-    }
-}
-
-/// The message the Hub gave a refused token before 2026-12-12.
-fn says_invalid_credentials(headers: &reqwest::header::HeaderMap) -> bool {
-    headers
-        .get("x-error-message")
-        .is_some_and(|value| value.as_bytes() == b"Invalid credentials in Authorization header")
-}
-
-/// `token_refused`: `/api/whoami-v2` refused the request's token.
-fn hf_response_error(
-    response: &reqwest::Response,
-    authenticated: bool,
-    token_refused: bool,
-    resource: &str,
-) -> IonError {
-    use reqwest::StatusCode;
-
-    let status = response.status();
-    let headers = response.headers();
-    let error_code = headers.get("x-error-code");
-    let known_code = known_hf_code(headers);
-    let credentials_refused = || token_refused || says_invalid_credentials(headers);
-    let not_found = || {
-        IonError::not_found(format!(
-        "Hugging Face could not find {resource}: it may be missing, private or gated. Check the repository ID and your access in Settings."
-    ))
-    };
-    let error = match (known_code, status) {
-        (Some("GatedRepo"), _) if authenticated => IonError::dependency(format!(
-            "Access to {resource} is gated. Request access or accept the license on the Hugging Face model page, then retry."
-        )),
-        (Some("GatedRepo"), _) => IonError::dependency(format!(
-            "Access to {resource} is gated. Sign in on the Hugging Face model page, request access, and save your token in Settings."
-        )),
-        (Some("RepoNotFound"), _) => not_found(),
-        (Some("RevisionNotFound" | "EntryNotFound"), _) => IonError::not_found(format!(
-            "Hugging Face could not find the requested revision or file for {resource}. Check the model page and retry the download."
-        )),
-        (_, StatusCode::UNAUTHORIZED) if credentials_refused() => IonError::dependency(
-            "The Hugging Face token was refused. Sign in again and update the token in Settings or its environment variable.".into()
-        ),
-        (_, StatusCode::UNAUTHORIZED) if error_code.is_none() => not_found(),
-        (_, StatusCode::NOT_FOUND) => not_found(),
-        (_, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) => IonError::upstream(format!(
-            "Hugging Face denied access to {resource}. Check repository access and token permissions in Settings."
-        ), false),
-        _ => IonError::upstream(
-            format!("Hugging Face returned status {} for {resource}. Retry the download or check the model page.", status.as_u16()),
-            status.is_server_error() || matches!(status, StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS | StatusCode::PARTIAL_CONTENT),
-        ),
-    };
-    let mut details = serde_json::Map::new();
-    details.insert("upstream_status".into(), status.as_u16().into());
-    if let Some(code) = known_code {
-        details.insert("hf_error_code".into(), code.into());
-    }
-    error.with_details(details)
-}
-
-/// First byte of a partial response: "bytes 1000-1999/2000" → 1000.
-fn content_range_start(value: &str) -> Option<u64> {
-    value
-        .strip_prefix("bytes ")?
-        .split('-')
-        .next()?
-        .trim()
-        .parse()
-        .ok()
-}
-
-/// Refuse a download that would not fit, with DISK_HEADROOM to spare, on the
-/// filesystem holding `dir`. Query the destination itself, including mounted
-/// network folders; an unknown capacity or timed-out probe cannot admit a write.
-async fn ensure_disk_space(
-    dir: &Path,
-    needed: u64,
-    available: fn(&Path) -> IonResult<u64>,
-) -> IonResult<()> {
-    // Even zero payload bytes can create folders or update a manifest.
-    // Always verify the destination and leave the shared metadata headroom.
-    checked_disk_space(dir.to_path_buf(), needed, DISK_PROBE_TIMEOUT, available).await
-}
-
-async fn checked_disk_space(
-    dir: PathBuf,
-    needed: u64,
-    timeout: Duration,
-    probe: impl FnOnce(&Path) -> IonResult<u64> + Send + 'static,
-) -> IonResult<()> {
-    let checked_dir = dir.clone();
-    let probe = tokio::task::spawn_blocking(move || {
-        let available = probe(&checked_dir)?;
-        check_room(needed, available, &checked_dir)
-    });
-    tokio::time::timeout(timeout, probe)
-        .await
-        .map_err(|_| {
-            IonError::internal(format!(
-                "The disk-space check for {} timed out. Check the folder and retry the download.",
-                dir.display()
-            ))
-        })?
-        .map_err(|_| {
-            IonError::internal(format!(
-                "The disk-space check for {} stopped. Restart ion and retry the download.",
-                dir.display()
-            ))
-        })?
-}
-
-fn available_space(dir: &Path) -> IonResult<u64> {
-    #[cfg(windows)]
-    {
-        windows_available_space(dir)
-    }
-    #[cfg(unix)]
-    {
-        unix_available_space(dir)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        Err(IonError::internal(format!("Cannot verify free space for {} on this platform. Use a supported platform to download the model.", dir.display())))
-    }
-}
-
-#[cfg(windows)]
-fn windows_available_space(dir: &Path) -> IonResult<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    // Canonicalization follows folder junctions and preserves the extended
-    // Windows prefix. Both filesystem calls run only in a blocking worker.
-    let canonical = fs::canonicalize(dir).map_err(|e| IonError::io(dir, e))?;
-    let mut wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
-    if wide.contains(&0) {
-        return Err(IonError::validation(format!(
-            "The models folder {} contains a NUL character. Select a valid folder in Settings.",
-            dir.display()
-        )));
-    }
-    if wide.last() != Some(&92) {
-        wide.push(92);
-    }
-    wide.push(0);
-    let mut available = 0u64;
-    // SAFETY: wide is a terminated UTF-16 directory; output is a valid u64.
-    if unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut available,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(IonError::io(dir, io::Error::last_os_error()));
-    }
-    Ok(available)
-}
-
-#[cfg(unix)]
-// statvfs field widths differ across Unix targets (macOS f_bavail is 32-bit), so
-// a cast one target needs is a same-type cast on another.
-#[allow(clippy::unnecessary_cast)]
-fn unix_available_space(dir: &Path) -> IonResult<u64> {
-    use std::os::fd::AsRawFd;
-
-    // Keep the actual directory open through the query. This handles tmpfs,
-    // NFS/CIFS and paths reached through links without a guessed parent mount.
-    let directory = fs::File::open(dir).map_err(|e| IonError::io(dir, e))?;
-    if !directory
-        .metadata()
-        .map_err(|e| IonError::io(dir, e))?
-        .is_dir()
-    {
-        return Err(IonError::internal(format!(
-            "The models folder {} is not a directory. Choose a folder in Settings.",
-            dir.display()
-        )));
-    }
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
-    // SAFETY: directory owns a live descriptor; stats points to a zeroed,
-    // correctly sized statvfs that is read only after the successful call.
-    if unsafe { libc::fstatvfs(directory.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
-        return Err(IonError::io(dir, io::Error::last_os_error()));
-    }
-    let stats = unsafe { stats.assume_init() };
-    available_block_bytes(stats.f_bavail as u64, stats.f_frsize as u64).ok_or_else(|| {
-        IonError::internal(format!("The filesystem reported an invalid available-space value for {}. Check the folder and retry before downloading.", dir.display()))
-    })
-}
-
-#[cfg(any(unix, test))]
-fn available_block_bytes(blocks: u64, fragment_size: u64) -> Option<u64> {
-    // f_bavail excludes blocks reserved from ordinary users. Do not substitute
-    // f_bfree, a filesystem total or saturating arithmetic for unavailable data.
-    blocks
-        .checked_mul(fragment_size)
-        .filter(|_| fragment_size != 0)
-}
-
-fn check_room(needed: u64, available: u64, mount: &Path) -> IonResult<()> {
-    if needed
-        .checked_add(DISK_HEADROOM)
-        .is_some_and(|total| total <= available)
-    {
-        return Ok(());
-    }
-    Err(IonError::internal(format!(
-        "Not enough disk space: the download needs {} more (plus {} to spare), but {} has only {} free. Free space or choose another models folder in Settings.",
-        format_gb(needed),
-        format_gb(DISK_HEADROOM),
-        mount.display(),
-        format_gb(available)
-    )))
-}
-
-/// Bytes in decimal GB, the unit Hugging Face lists sizes in.
-fn format_gb(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / 1e9)
-}
-
 /// Throwaway folders for tests that touch the filesystem.
 #[cfg(test)]
 pub(crate) mod test_dirs {
@@ -2715,6 +1821,7 @@ mod tests {
     use super::*;
     use crate::events::RecordingSink;
     use std::time::Instant;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn download_cancelled_payload_bytes_are_pinned() {
