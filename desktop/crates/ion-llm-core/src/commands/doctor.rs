@@ -443,6 +443,9 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
 fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckResult>) {
     let gb = |b: u64| b / 1024 / 1024 / 1024;
 
+    // A GPU ion for Linux does not support, before the rows that assume AMD.
+    checks.extend(linux::gpu_support_check(info.gpu_notice.as_deref()));
+
     // GPU via /sys/class/drm
     let gpu_detail = match &info.gpu_name {
         Some(name) => {
@@ -1148,6 +1151,26 @@ mod linux {
     use super::{unavailable_settings_check, CheckResult, CheckStatus};
     use crate::commands::settings::AutostartStatus;
     use crate::commands::system::vulkan::VulkanProbe;
+
+    // --------------------------------------------------------------------
+    // GPU support
+    // --------------------------------------------------------------------
+
+    /// A warning row when the hardware report carries a GPU notice: the GPU is not supported, though
+    /// a Vulkan build may still run on it.
+    pub fn gpu_support_check(notice: Option<&str>) -> Option<CheckResult> {
+        notice.map(|notice| CheckResult {
+            id: "gpu_support".into(),
+            label: "GPU support".into(),
+            status: CheckStatus::Warn,
+            detail: notice.into(),
+            hint: Some(
+                "ion for Linux is tested only on AMD GPUs through Vulkan. NVIDIA support on \
+                 Linux is planned; a Vulkan build of llama.cpp may run, but ion does not test it."
+                    .into(),
+            ),
+        })
+    }
 
     // --------------------------------------------------------------------
     // TTM limit (kernel parameter ttm.pages_limit)
@@ -2199,6 +2222,23 @@ mod tests {
     }
 
     #[test]
+    fn gpu_support_row_warns_only_with_a_notice() {
+        assert!(gpu_support_check(None).is_none());
+        let notice = "NVIDIA GPUs are not supported on Linux yet; ion for Linux supports AMD GPUs";
+        let row = gpu_support_check(Some(notice)).expect("a notice gives a row");
+        assert_eq!(row.id, "gpu_support");
+        assert_eq!(row.label, "GPU support");
+        assert_eq!(row.status, CheckStatus::Warn);
+        assert_eq!(row.detail, notice);
+        let hint = row.hint.expect("the row says what ion tests");
+        assert!(hint.contains("AMD GPUs through Vulkan"), "{hint}");
+        assert!(
+            !hint.contains("vLLM") && !hint.contains("will not work"),
+            "{hint}"
+        );
+    }
+
+    #[test]
     fn ttm_check_gives_the_grubby_command() {
         let target = 120 * 262_144;
         let low = ttm_check(TtmVerdict::Low {
@@ -2562,6 +2602,7 @@ mod tests {
             system_memory_gb: 31,
             gpu_carveout_gb: Some(96),
             memory_pressure: system::MemoryPressure::Normal,
+            gpu_notice: None,
         };
         assert_eq!(
             memory_label_and_detail(&info),
