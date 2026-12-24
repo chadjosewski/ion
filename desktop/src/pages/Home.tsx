@@ -383,6 +383,7 @@ export function Home(): JSX.Element {
   const [pendingSelect, setPendingSelect] = useState<(Leave & { from: string }) | null>(null);
   const pendingRef = useRef(pendingSelect);
   pendingRef.current = pendingSelect;
+  const panelBox = useRef<HTMLDivElement>(null);
   // The delete the models pane asks the server panel to confirm, and a row menu's Set as auto-start
   // default for the panel to run once it shows that row.
   const [deletion, setDeletion] = useState<DeleteConfirmation | null>(null);
@@ -572,15 +573,30 @@ export function Home(): JSX.Element {
     if (!waits) setDefaultRequest((r) => ({ rowId: id, n: (r?.n ?? 0) + 1 }));
   };
   // A preset just made from the panel's configuration is selected once Home holds it, on the tab
-  // the panel showed: the edits now live there, so nothing is left unsaved. A row chosen meanwhile stays.
-  const onCreated = (id: string) => {
+  // the panel showed: the edits now live there, so nothing is left unsaved. A row other than `from`,
+  // the one the save was made on, shown once the preset is saved or once it is read back stays, and so
+  // does the panel when a click waits at either moment: it goes to its own row.
+  const onCreated = (id: string, from: string) => {
     const shownTab = tab;
-    const from = cardRow(cardRef.current);
+    const elsewhere = () => cardRow(cardRef.current) !== from || pendingRef.current !== null;
+    const left = elsewhere();
     void reload().then((read) => {
-      if (!read?.presets.some((p) => p.id === id) || cardRow(cardRef.current) !== from) return;
+      if (left || !read?.presets.some((p) => p.id === id) || elsewhere()) return;
       go({ id: `setup:${id}` });
       setPanelTab({ panel: `config:setup:${id}`, tab: shownTab });
     });
+  };
+
+  /** The waiting click goes on by itself, its edits saved. The panel is made anew for the clicked row,
+   *  so keyboard focus in it (on the question, as a rule) goes to that row. */
+  const onEditsSaved = () => {
+    const to = pendingRef.current;
+    if (!to) return;
+    const focused = panelBox.current?.contains(document.activeElement) === true;
+    go(to);
+    if (!focused || to.id === null) return;
+    const row = [...document.querySelectorAll<HTMLElement>("[data-row-id]")].find((el) => el.dataset.rowId === to.id);
+    row?.querySelector<HTMLButtonElement>("button[aria-pressed]")?.focus();
   };
 
   // A waiting click shows only while the row it waits on is shown and still has unsaved changes.
@@ -661,7 +677,7 @@ export function Home(): JSX.Element {
                   </div>
                 )}
                 {/* The row's content stays mounted under the form: its drafts and a Start under way keep. */}
-                <div hidden={panelMode === "download"} className="h-full min-h-0">
+                <div hidden={panelMode === "download"} ref={panelBox} className="h-full min-h-0">
                   <TopCardContainer
                     card={card}
                     queue={queue}
@@ -679,6 +695,7 @@ export function Home(): JSX.Element {
                     leaving={pendingShown ? {
                       onProceed: () => { const to = pendingRef.current; if (to) go(to); },
                       onCancel: () => setPendingSelect(null),
+                      onEditsSaved,
                     } : null}
                     onServersChanged={() => void readSignIn()}
                     deletion={deletion}

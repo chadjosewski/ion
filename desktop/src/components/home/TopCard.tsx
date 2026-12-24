@@ -18,7 +18,7 @@ import {
   type SignInServer,
   type StopReason,
 } from "../../api/tauri";
-import { BindActions, bindText, NonLoopbackWarning } from "../BindConfirmation";
+import { BindActions, bindNotSavedText, bindText, NonLoopbackWarning } from "../BindConfirmation";
 import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel, stopSource } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
@@ -1155,12 +1155,14 @@ export function TopCardContainer(props: {
   /** Back to the running server, which Home asks about first when changes are unsaved; without it,
    *  `onClearSelection`, which is also how a start clears the selection. */
   onBack?(): void;
-  /** Save as new… or Save as preset… made the preset `id` from the panel's configuration: Home reads
-   *  the presets again and selects it. Without it, `onSaved`. */
-  onCreated?(id: string): void;
+  /** Save as new… or Save as preset… made the preset `id` from the configuration of `from`, the row
+   *  the panel showed at the click: Home reads the presets again and selects the new one if the panel
+   *  still shows that row and no click waits. Without it, `onSaved`. */
+  onCreated?(id: string, from: string): void;
   /** A click on another row waits on the unsaved changes: the panel asks to save them first
-   *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). */
-  leaving?: { onProceed(): void; onCancel(): void } | null;
+   *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). A save already
+   *  under way at the click answers the question by itself (`onEditsSaved`). */
+  leaving?: { onProceed(): void; onCancel(): void; onEditsSaved(): void } | null;
   /** The delete the models pane asks the panel to confirm, on the notice slot. */
   deletion?: DeleteConfirmation | null;
   /** Told whether a question of the card's own (the bind confirmation) waits on a click, whenever
@@ -1269,15 +1271,36 @@ export function TopCardContainer(props: {
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   const [stopNote, setStopNote] = useState<string | null>(null);
-  const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
+  // `follows`: it was set for a click that waited, and goes on with it to the clicked row.
+  const [defaultNote, setDefaultNote] = useState<{ note: string | null; follows?: boolean } | null>(null);
   // A decision action whose Settings write met another writer's change to a field it sets: the
   // fields still to choose for, and those whose other value is kept.
   const [settingsConflictState, setSettingsConflict] = useState<{ action: DecisionAction; open: FieldConflict[]; theirs: string[] } | null>(null);
   // The note of a new default belongs to the row it was set on.
   // A pending Settings conflict belongs to the row it was met on: Use mine must not apply that
   // row's action to another one.
-  useEffect(() => { setDefaultNote(null); setSettingsConflict(null); }, [rowId]);
+  useEffect(() => { setDefaultNote((n) => (n?.follows ? { note: n.note } : null)); setSettingsConflict(null); }, [rowId]);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  // A save made on the row `from` whose bind confirmation came when it could no longer be asked there:
+  // said on whichever row shows, until the user has been back on that row (`back`) and left it, or
+  // saves, starts or stops anything.
+  const [notSaved, setNotSaved] = useState<{ text: string; from: string; back: boolean } | null>(null);
+  useEffect(() => {
+    setNotSaved((n) => (n === null ? null : n.from === rowId ? { ...n, back: true } : n.back ? null : n));
+  }, [rowId]);
+  useEffect(() => { if (saving || serverBusy) setNotSaved(null); }, [saving, serverBusy]);
+  // The configuration `key` of the row `rowId`, which a preset just saved holds, until the presets are
+  // read again. A click that waits on those edits, from during the save or since, goes on: nothing is
+  // lost. An edit made since is in no preset, so it is asked about.
+  const [savedEdits, setSavedEdits] = useState<{ rowId: string; key: string; asDefault: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (savedEdits === null || leaving === null || savedEdits.rowId !== rowId || savedEdits.key !== currentKey) return;
+    setSavedEdits(null);
+    if (savedEdits.asDefault) setDefaultNote((n) => n && { ...n, follows: true });
+    leaving.onEditsSaved();
+  }, [savedEdits, leaving, rowId, currentKey]);
+  const presetsRead = useAppStore((s) => s.presets);
+  useEffect(() => { setSavedEdits(null); }, [presetsRead]);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
   // next answer for "top" arrives.
   const [giveUp, setGiveUp] = useState<GiveUp | null>(null);
@@ -1671,7 +1694,9 @@ export function TopCardContainer(props: {
   };
 
   /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
-   *  default, set); false when it waits on a bind confirmation, was refused or failed. */
+   *  default, set); false when it waits on a bind confirmation, was refused or failed. A confirmation
+   *  the panel can no longer ask, as it shows another row or configuration, is not kept for later: the
+   *  panel says that nothing was saved. */
   const writePreset = async (target: SaveTarget, confirmed = false): Promise<boolean> => {
     if (current === null || rowId === null) return false;
     const st = useAppStore.getState();
@@ -1696,7 +1721,13 @@ export function TopCardContainer(props: {
         ? await api.updatePreset(id!, name, config.model_path, config.host, config.port, config, confirmed)
         : await api.createPreset(name, config.model_path, config.host, config.port, config, confirmed);
       if (isBindConfirmation(outcome)) {
-        setConfirmation({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
+        const now = useAppStore.getState();
+        if (rowRef.current === rowId && currentRef.current !== null && stableKey(currentRef.current) === configKey
+          && !now.pathsBusy && now.pathsRevision === st.pathsRevision) {
+          setConfirmation({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
+        } else {
+          setNotSaved({ text: bindNotSavedText(name, config.host, config.port, setupName ?? fileName(config.model_path), target.asDefault), from: rowId, back: false });
+        }
         return false;
       }
       if (isRefused(outcome)) {
@@ -1721,10 +1752,12 @@ export function TopCardContainer(props: {
           return false;
         }
       }
-      // A new preset holds the panel's configuration: the panel moves to it, unless a click waits.
-      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id);
+      // A new preset holds the configuration of the row it was saved from (`rowId`, as at the click):
+      // the panel moves to it while it shows that row, unless a click waits.
+      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id, rowId);
       else onSaved();
       if (target.proceed) props.leaving?.onProceed();
+      else setSavedEdits({ rowId, key: configKey, asDefault: target.asDefault === true });
       return true;
     } catch (e) {
       setError(errorText(e, "ion could not save this preset."));
@@ -1927,6 +1960,7 @@ export function TopCardContainer(props: {
   if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
   // A save a launch policy refused: its panel is in Fit check, which the notice line opens.
   if (saveRefused) notices.push({ id: "save-refused", rank: NOTICE_RANK.error, label: "Not saved", text: refusal!.decision.headline ? `Not saved: ${refusal!.decision.headline}` : "Not saved: a launch policy refused it.", tone: "text-rose-400", role: "alert" });
+  if (notSaved) notices.push({ id: "not-saved", rank: NOTICE_RANK.error, label: "Not saved", text: notSaved.text, tone: "text-rose-400", role: "alert" });
   if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
   if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });
   if (card.kind === "running" && owner === "managed" && unknownGap !== null) {
