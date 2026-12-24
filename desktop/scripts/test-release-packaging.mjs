@@ -38,6 +38,18 @@ assert.deepEqual(
 const windows = json("tauri.windows.conf.json");
 assert.deepEqual(windows.bundle.targets, ["nsis"]);
 assert.equal(windows.bundle.windows.nsis.installMode, "currentUser");
+// The setup file and the uninstaller carry the app's own icon. Without these
+// keys NSIS shows its stock icons, and the uninstaller does not follow the
+// installer's icon; the bundler fails if the path does not resolve.
+const nsisIcon = windows.bundle.windows.nsis.installerIcon;
+assert.equal(nsisIcon, "icons/icon.ico", "the setup file carries the ion icon");
+assert.equal(windows.bundle.windows.nsis.uninstallerIcon, nsisIcon, "the uninstaller carries the same icon");
+assert.ok(base.bundle.icon.includes(nsisIcon), "the NSIS icon is one of the app's icons");
+const ico = readFileSync(join(tauriDir, nsisIcon));
+assert.ok(
+  ico.length >= 6 && ico.readUInt16LE(0) === 0 && ico.readUInt16LE(2) === 1 && ico.readUInt16LE(4) >= 1,
+  "the NSIS icon is an .ico file",
+);
 const hooksPath = join(tauriDir, windows.bundle.windows.nsis.installerHooks);
 assert.ok(existsSync(hooksPath), "the NSIS hooks file exists");
 const macos = json("tauri.macos.conf.json");

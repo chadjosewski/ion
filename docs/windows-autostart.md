@@ -11,7 +11,8 @@ A successful build or task registration does not complete those checks.
 
 ## Install and enable autostart
 
-The Windows bundle uses NSIS with `installMode: currentUser`. Install ion for
+The Windows bundle uses NSIS with `installMode: currentUser`, and its setup file
+and uninstaller carry the ion icon (`icons/icon.ico`). Install ion for
 the account that will serve models, then open the installed copy. Its task
 records the absolute path of the executable that creates it, so installing a
 task from a development build binds it to that development executable.

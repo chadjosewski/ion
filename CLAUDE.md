@@ -3,12 +3,12 @@
 A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Model size, context capacity and offload settings depend on the machine's RAM and GPU memory; the Linux unified-memory tuning is not a Windows hardware assumption.
 
 **Current development surface:**
-- **ion** — the primary Tauri 2 desktop app at `desktop/`, with Home, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are carried onto the Windows branch; see [Linux feature parity](docs/linux-feature-parity.md) for scope, source history, user workflows and remaining work.
+- **ion** — the primary Tauri 2 desktop app at `desktop/`, with Home, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are part of `main`; see [Linux feature parity](docs/linux-feature-parity.md) for scope, source history, user workflows and remaining work.
 - **Legacy shell TUIs** in `mac/`, `Linux-AMD/`, `Windows-Nvidia/` — historical reference, described in [Legacy shell TUIs](docs/legacy-shell-tuis.md). macOS and Linux retain their own workflows; the Windows batch implementation has known dispatch failures and is not the Windows desktop implementation.
 
 When extending local-LLM management features, default to **ion (`desktop/`)** unless the user is explicitly working on a shell script.
 
-Read [AGENTS.md](AGENTS.md), [ion desktop conventions](docs/conventions.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS configuration are implemented; their release, real sign-in and installer acceptance checks are not yet complete. Legacy shell notes in [Legacy shell TUIs](docs/legacy-shell-tuis.md) do not establish their completion.
+Read [AGENTS.md](AGENTS.md), [ion desktop conventions](docs/conventions.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS installer ship in the Windows release; the README's status table says which Windows smoke tests ([P5-04 checklists](docs/gates/P5-04/)) each release passed, and [Windows autostart and installation](docs/windows-autostart.md) lists what remains unverified. Legacy shell notes in [Legacy shell TUIs](docs/legacy-shell-tuis.md) do not establish their completion.
 
 ## Tech Stack
 
@@ -17,12 +17,12 @@ Read [AGENTS.md](AGENTS.md), [ion desktop conventions](docs/conventions.md), [Wi
 | App framework | Tauri 2 | Native window shell with Rust backend |
 | Backend language | Rust (edition 2021) | Orchestration, subprocess management, HF downloads |
 | Frontend language | TypeScript + React 19 | UI components and state |
-| Styling | Tailwind CSS v4 (`@tailwindcss/vite`) | Utility-first styling with sky/cyan/orange palette |
+| Styling | Tailwind CSS v4 (`@tailwindcss/vite`) | Utility-first styling: zinc neutrals, sky/cyan/orange accents, rose only for destructive and error states |
 | State | Zustand v5 | App store (page, serverConfig, models, logs, presets, download) |
 | Subprocess mgmt | `tokio::process::Command`, platform process helpers | Supervises MLX or llama.cpp; Windows engines use Job Object containment |
 | HF downloads | `reqwest` streaming + `futures-util` | Shared Settings token, optional auth for public repos, one pinned commit, content checks, resume, cancellation and progress events |
 | Hardware detect | `sysinfo`, platform probes, Windows NVIDIA CSV/CIM | CPU/system RAM and separate discrete GPU capacity; bounded cached NVIDIA probe, names-only CIM fallback |
-| IPC events | Tauri `emit()` | `server://log`, `server://log-cleared { through }`, `server://started`, `server://exited`, `download://*` |
+| IPC events | Tauri `emit()` | `server://log`, `server://log-cleared { through }`, `server://started`, `server://ready`, `server://readiness`, `server://stopping`, `server://exited`, `download://*` |
 
 ## Project Structure
 
@@ -51,9 +51,10 @@ ion/
 │   │   │   └── src/
 │   │   │       ├── lib.rs, error.rs, state.rs, events.rs
 │   │   │       ├── launch_policy/ # Launch policy extension surface: slots, decisions, admission
+│   │   │       ├── engine/       # InferenceEngine: llama.cpp and MLX launch, arguments, options
 │   │   │       ├── launcher.rs   # Shared --serve-preset dispatch before Tauri
 │   │   │       ├── task.rs       # Per-user Windows Task Scheduler ownership and controls
-│   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy, open_url
+│   │   │       └── commands/     # system, server, server_log, models, model_memory, doctor, presets, settings, chat_key, policy, open_url
 │   │   └── ion-llm-daemon/       # Headless server shell (refuses `serve` before MS-4)
 │   └── src-tauri/                # Tauri desktop package (ion-llm)
 │       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, ion-llm-core, tokio; gtk on Linux
@@ -63,7 +64,7 @@ ion/
 │       ├── tauri.linux.conf.json # deb and rpm targets
 │       ├── windows/hooks.nsh     # NSIS hooks: end, delete and restore the sign-in task
 │       ├── capabilities/default.json
-│       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
+│       ├── icons/                # ion icon: icon-source.svg, the other sizes generated from it by tauri icon
 │       ├── tests/reexports.rs    # The desktop reexports name ion-llm-core's single definitions
 │       └── src/
 │           ├── main.rs, lib.rs   # Composition root: run, run_with
@@ -90,13 +91,13 @@ Default locations, relocation and the Hugging Face token are in [Settings, paths
 ## Development Guidelines
 
 - **Shell TUIs (`mac/`, `Linux-AMD/`, `Windows-Nvidia/`):** legacy, read-only reference that gets no new work. Their platform READMEs and [Legacy shell TUIs](docs/legacy-shell-tuis.md) describe them. Carry nothing over from `Windows-Nvidia/*.bat`: `call common.bat :label` never reaches the label.
-- **ion desktop (`desktop/`):** follow `AGENTS.md` and the current desktop code. Key rules: sky/cyan/orange palette only, inline delete confirmation (never `window.confirm`), an additional confirmation for named model references, inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based). Active model use and downloads are backend deletion blockers, not dismissible warnings.
+- **ion desktop (`desktop/`):** follow `AGENTS.md` and the current desktop code. Key rules: zinc neutrals with sky/cyan/orange, and rose only for destructive or error states (docs/conventions.md), inline delete confirmation (never `window.confirm`), an additional confirmation for named model references, inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based). Active model use and downloads are backend deletion blockers, not dismissible warnings.
 
 ## Testing Strategy
 
 ion desktop changes are checked with `cargo test --locked --workspace` and
 `npm run build` in `desktop/`, the Cargo workspace root. `npm test` in `desktop/` runs every
-`scripts/test-*.mjs` frontend check.
+`scripts/test-*.mjs` frontend check, then the vitest suites (`*.test.ts` and `*.test.tsx` under `src/` and `tests/`).
 `desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
 with conformance launch policy providers, in debug and release builds; run it
 after changing the launcher or launch policy code (it takes several minutes).
