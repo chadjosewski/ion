@@ -1,6 +1,9 @@
 # Desktop platform parity
 
-Historical record through v0.1.0. For current status see the
+The dated checkpoints and plans below (November 2026, before the first
+release) are a historical record. [Native startup and migration](#native-startup-and-migration)
+and [Readiness Retry on Linux and macOS](#readiness-retry-on-linux-and-macos)
+describe current behavior. For current status see the
 [README status table](../README.md#status) and the
 [outstanding native checks](#outstanding-native-checks) at the end of this page.
 
@@ -333,9 +336,10 @@ smoke test last passed on. Usability items keep their own native checks in
 | Re-bind unloads a loaded LaunchAgent that is no longer running, and records the `ion.app` path for a LaunchAgent installed as `Ion.app` | macOS | v0.2.0 | [native startup and migration](#native-startup-and-migration) |
 | How a maximized window is shown on a work area smaller than the 1100 × 696 floor | Windows, macOS, Linux | v0.2.0 | [conventions: layout](conventions.md#layout-no-page-scrolls) |
 | Download cancellation and real payload progress in an installed build | Windows, macOS, Linux | 2026-11-07 | [UI/UX follow-ups: installed macOS checkpoint](ui-ux-follow-ups.md#installed-macos-checkpoint--2026-11-07) |
-| From the installed package, with no checklist row: editable paths and Hugging Face token access, download resume and capacity refusal, safe model deletion, saved options and forced parent exit | macOS, Fedora | 2026-11-06 | [update sequence](#update-sequence-november-2026-plan) |
+| From the installed package, with no checklist row: editable paths and Hugging Face token access, download resume and capacity refusal, safe model deletion, saved options, window close (the checklists have a quit row) and forced parent exit | macOS, Fedora | 2026-11-06 | [update sequence](#update-sequence-november-2026-plan) |
 | Service stop and retry, and refusal to change an unrelated service. A macOS service Stop and Remove are recorded under [native startup and migration](#native-startup-and-migration) | macOS, Fedora | 2026-11-06 | [native startup and migration](#native-startup-and-migration) |
 | Parent-death cleanup during MLX inference; the Python watcher does not establish a scheduling guarantee by source inspection | macOS | 2026-11-06 | [update sequence](#update-sequence-november-2026-plan) |
+| A llama.cpp preset with non-default typed engine options shows them in the launch log | Windows | 2026-12-13 | [SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32, [UI/UX follow-ups: engine settings](ui-ux-follow-ups.md#implemented--native-checks-open-engine-settings--requested-2026-11-12) |
 | WSL2 access to the engine endpoint | Windows (WSL2) | 2026-11-06 | [Windows serving](windows-serving.md#verification-checkpoints--november-2026) |
 | The optional MCP image patch with a qualified engine, vision model and projector | llama.cpp engines (optional) | 2026-11-06 | [Linux feature parity: optional MCP image patch](linux-feature-parity.md#optional-mcp-image-patch) |
 

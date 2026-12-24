@@ -308,7 +308,7 @@ plist on every default-preset change.
 
 ### Phase progress (Herd)
 
-Phase progress as of 2026-04-08. The Linux port has since shipped (see the
+Phase progress as of 2026-04-11. The Linux port has since shipped (see the
 [README status table](../README.md#status)).
 
 | Phase | Feature | Status |

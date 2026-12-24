@@ -16,7 +16,7 @@ v0.2.0 is the current release; v0.1.0 was the first. A platform is listed as rel
 | Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; v0.1.0 smoke-tested on Ubuntu 26.04 LTS, v0.2.0 not yet; see the [known issues](docs/install.md#known-issues) |
 | Linux (NVIDIA) | – | vLLM | planned; not in v0.2.0 |
 
-Native checks that no release smoke test covers yet are listed in [outstanding native checks](docs/platform-parity.md#outstanding-native-checks).
+Native checks still open are listed in [outstanding native checks](docs/platform-parity.md#outstanding-native-checks).
 
 The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
 
