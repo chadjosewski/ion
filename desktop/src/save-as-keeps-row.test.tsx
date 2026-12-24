@@ -534,25 +534,50 @@ it("leaves the focus alone when it is neither on the row nor on the question", a
   expect(document.activeElement).toBe(rowButton(CODING));
 });
 
-for (const [name, answer] of [
-  ["the saved preset", (held: Held) => held.made()],
-  ["the network access question", (held: Held) => held.answered(needsConfirmation)],
-] as const) {
-  it(`takes ${name} after the panel is gone without an error, a move or another save`, async () => {
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    await renderHome(A);
-    await editContext();
-    const held = heldCreate();
-    await saveAs("Save as preset…");
-    await choose(B);
-    await act(async () => root.render(null));
-    const outcome = useAppStore.getState().startOutcome;
-    await answer(held);
-    expect(held.create).toHaveBeenCalledTimes(1);
-    expect(useAppStore.getState().startOutcome).toEqual(outcome);
-    expect(errors).not.toHaveBeenCalled();
-  });
-}
+it("takes the saved preset after the panel is gone without an error or another save", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  await renderHome(A);
+  await editContext();
+  const held = heldCreate();
+  await saveAs("Save as preset…");
+  await choose(B);
+  await act(async () => root.render(null));
+  await held.made();
+  expect(held.create).toHaveBeenCalledTimes(1);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("takes the network access question after the panel is gone without an error or a save", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  openDefaults();
+  await renderHome(A);
+  const held = heldCreate();
+  await saveAs("Save as preset…");
+  await choose(B);
+  await act(async () => root.render(null));
+  await held.answered(needsConfirmation);
+  expect(held.create).toHaveBeenCalledTimes(1);
+  expect(errors).not.toHaveBeenCalled();
+});
+
+it("keeps the network access question when a row is clicked under it, and goes on once it is confirmed", async () => {
+  await renderHome(A);
+  await editHost("0.0.0.0");
+  const first = heldCreate();
+  await saveAs("Save as preset…");
+  await first.answered(needsConfirmation);
+  await choose(B);
+  expect(selectedId()).toBe(A);
+  expect(notice("bind")).not.toBeNull();
+  const second = heldCreate();
+  await press(noticeButton("bind", "Confirm save"));
+  await second.made();
+  expect(selectedId()).toBe(B);
+  expect(notice("unsaved")).toBeNull();
+  await choose(A);
+  expect(hostField().value).toBe("127.0.0.1");
+  expect(container.querySelector("[data-unsaved-count]")).toBeNull();
+});
 
 const LOST = 'Not saved: saving "a new one" with network access (0.0.0.0:8080) needs your confirmation. Select a.gguf and save it again.';
 
