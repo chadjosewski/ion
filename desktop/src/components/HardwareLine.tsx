@@ -22,7 +22,9 @@ export function hardwareLine(hw: HardwareInfo | null): string {
 
 /** The hardware line, read again every few seconds and when the server starts, stops or
  *  another one appears. A failed read labels the last reading as stale: the two are held to one line
- *  each, whole on focus, as the bar has room for two, and leave the server's state its share of it. */
+ *  each, whole on focus, as the bar has room for two, and leave the server's state its share of it.
+ *  A GPU notice (Linux, a GPU ion does not support) takes the first of those lines in orange; a
+ *  failed read drops it, and Doctor still shows it. */
 export function HardwareLine(): JSX.Element {
   const display = useAppStore((s) => serverDisplay(s.server, s.serverStatus));
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
@@ -61,6 +63,14 @@ export function HardwareLine(): JSX.Element {
       <div className="min-w-0 max-w-[60%] text-xs text-zinc-400 mono">
         <div role="status"><FullText text={`Hardware reading unavailable. ${error}`} className="text-orange-400" /></div>
         {hardware && <FullText text={`Last reading · ${hardwareLine(hardware)}`} />}
+      </div>
+    );
+  }
+  if (hardware?.gpu_notice) {
+    return (
+      <div className="min-w-0 max-w-[60%] text-xs text-zinc-400 mono">
+        <div role="status"><FullText text={hardware.gpu_notice} className="text-orange-400" /></div>
+        <FullText text={hardwareLine(hardware)} />
       </div>
     );
   }

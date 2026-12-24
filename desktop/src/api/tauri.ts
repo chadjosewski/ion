@@ -49,6 +49,8 @@ export interface HardwareInfo {
   gpu_carveout_gb: number | null;
   /** From system RAM use alone. */
   memory_pressure: "normal" | "warn" | "critical";
+  /** Linux: a GPU ion does not support; null or absent elsewhere. */
+  gpu_notice?: string | null;
 }
 
 export interface PlatformInfo {
