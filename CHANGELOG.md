@@ -275,8 +275,8 @@ All notable changes to ion are recorded here. The format follows
   a preset alone does not ask again.
 - The server log on Home shows its newest line again when you come back from
   another page. Before, lines that came while Doctor or Settings showed could
-  stay out of view until the next line came. A log you scrolled up stays where
-  you left it.
+  stay out of view until the next line came. A log you scrolled up is not
+  moved to its end.
 - When the **Port** in Home's configuration moves off the port of a server ion
   does not manage, the status bar keeps naming that server, for example
   "Server stopped · External server on 127.0.0.1:8080". Before, it said
