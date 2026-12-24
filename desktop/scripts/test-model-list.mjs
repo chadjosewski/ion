@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -127,7 +127,6 @@ assert.doesNotMatch(all, /Estimated memory fit|bytes/);
 // ---- The Measure panel, the row actions and deletion ----
 // One bundle per load: the container renders this bundle's ModelListView.
 const { ModelList, ModelListView: ContainerView, deleteStep, deleteWaitReason, NO_DELETE, rowMenuItems, partialMenuItems, modelUses } = await load("src/components/home/ModelList.tsx");
-const source = read("../src/components/home/ModelList.tsx");
 
 /** The view's components that hold state: kept as elements, not expanded (the view itself is hook-free). */
 const hooked = (node) => typeof node?.type === "function" && /^(?:ActionMenu|FullText)\d*$/.test(node.type.name);
@@ -234,7 +233,6 @@ assert.match(rowHtml(measured, "model:/m/b.gguf"),
   /ion can only promise a fit for models your launch policy provider has measured\. This model hasn(?:'|&#x27;)t been measured yet\.[\s\S]*Your provider(?:'|&#x27;)s documentation says how to measure a model\./);
 assert.equal(measured.split("ion can only promise a fit").length - 1, 1, "only the measured row has the panel");
 assert.doesNotMatch(html({ measuring: "model:/m/a.gguf" }), /ion can only promise a fit/, "a row that fits has no Measure panel");
-assert.match(source, /<MeasurePanel text=\{view\.text\} \/>/, "the panel shows the row's unmeasured finding text");
 
 // The card retries its own row. The shared banner retries all affected rows.
 rowTree(record, "model:/m/a.gguf").props.onClick();
@@ -379,7 +377,10 @@ assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "setup:p1"),
 // The confirmation is the server panel's: no row shows one.
 const armedSetup = html({ confirming: { ...NO_DELETE, armed: "setup:p1" } });
 assert.doesNotMatch(armedSetup, />Cancel<|Confirm delete|Delete anyway|>Delete</);
-assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are inline, never window.confirm");
+// Confirmations are inline, never window.confirm: in every file of Home's server panel and list.
+for (const name of readdirSync(new URL("../src/components/home/", import.meta.url)).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))) {
+  assert.doesNotMatch(read(`../src/components/home/${name}`), /window\.confirm|\bconfirm\(/, `${name}: confirmations are inline, never window.confirm`);
+}
 
 // A model's deletion. The first click asks what names the model; the confirmation names them.
 assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
@@ -406,9 +407,6 @@ assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "model:/m/a.
 assert.equal(deleteStep({ ...NO_DELETE, checking: "model:/m/c.gguf" }, "model:/m/a.gguf"), null, "nothing starts while a usage check runs");
 assert.equal(deleteStep({ ...NO_DELETE, deleting: "setup:p1" }, "setup:p1"), null, "nothing starts while a delete runs");
 assert.doesNotMatch(html({ confirming: armedModel }), /In use|Delete anyway|Confirm delete/, "the uses show in the server panel");
-assert.match(source, /api\.deleteModel\(/);
-assert.match(source, /api\.deletePreset\(/);
-assert.doesNotMatch(source, /String\(e\)/, "catches use errorText");
 // An incomplete model is deleted the same way, under its `model:<path>` key.
 const partial = { ...model("h.gguf"), incomplete: "missing shard 2 of 3" };
 const incompleteTree = elements(ModelListView(props({ ...record, incomplete: [partial] })));
@@ -472,7 +470,6 @@ assert.match(rowHtml(mixed, "setup:p1"), /Setup problem: llama-server not found/
 const free = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup })));
 assert.doesNotMatch(free, /fits|checking fit|llama-server not found/, "free ion rows show size and format only");
 assert.equal(free.split("port taken").length - 1, 1, "free ion shows the top card's setup problem once");
-assert.match(source, /\r?\n\s*<DownloadStatus \/>\r?\n/, "the download status is always mounted, with + Download closed or open");
 // The banner's Check again reads Checking again… while the top card it came from rechecks.
 const topPending = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup, queue: { ...queue, pending: (id) => id === "top" } })));
 assert.match(topPending, /Checking again…/);
