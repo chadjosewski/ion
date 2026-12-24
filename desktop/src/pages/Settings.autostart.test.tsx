@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type AutostartStatus, type EnvironmentInfo, type PresetRemoval } from "../api/tauri";
+import { api, type AutostartInstall, type AutostartStatus, type Decision, type EnvironmentInfo, type PresetRemoval, type UnitState } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 import { Settings } from "./Settings";
 
@@ -404,4 +404,135 @@ it("offers Refresh status when the first status read failed", async () => {
   expect(container.textContent).toContain("The auto-start status could not be read.");
   await act(async () => { button("Refresh status")!.click(); });
   expect(badge()).toBe("not running");
+});
+
+const absent: AutostartStatus = { ...task, installed: false, bound_preset_name: null, bound_preset_id: null };
+const refusal: Decision = {
+  outcome: "refuse", transient: false, blocks_save: false, headline: "This launch is refused.", findings: [], actions: [], working: [],
+};
+const GENERIC = "ion could not complete this Settings action. Try again.";
+/** The error beside the page's title; a refusal's own panel in the section is no error. */
+const pageError = () => container.querySelector("h1")!.parentElement!.querySelector('[role="alert"]');
+const autostartSection = () => container.querySelector<HTMLElement>('[data-settings-section="autostart"]')!;
+
+it("shows why an install was refused, with no error, and offers Install again", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(absent);
+  let answer!: (outcome: AutostartInstall) => void;
+  const install = vi.spyOn(api, "installAutostart").mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  await act(async () => { root.render(<Settings />); });
+
+  await press(button("Install")!);
+  expect(button("Installing…")!.disabled).toBe(true);
+  expect(install.mock.calls).toEqual([[false]]);
+
+  await act(async () => { answer({ status: "refused", autostart: { ...absent }, status_error: null, decision: refusal }); });
+  expect(autostartSection().textContent).toContain("This launch is refused.");
+  expect(pageError()).toBeNull();
+  expect(button("Install")!.disabled).toBe(false);
+
+  // The refused install is over: the next click asks again, and the old refusal goes while it does.
+  install.mockReturnValueOnce(new Promise(() => {}));
+  await press(button("Install")!);
+  expect(install).toHaveBeenCalledTimes(2);
+  expect(autostartSection().textContent).not.toContain("This launch is refused.");
+});
+
+it("keeps an install's refusal when the service status could not be read with it", async () => {
+  const unread = "The service manager could not be reached.";
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(absent);
+  const install = vi.spyOn(api, "installAutostart")
+    .mockResolvedValue({ status: "refused", autostart: null, status_error: unread, decision: refusal });
+  await act(async () => { root.render(<Settings />); });
+  await press(button("Install")!);
+
+  expect(install).toHaveBeenCalledTimes(1);
+  // The status read before the install no longer stands, and the unread one is no error of the install.
+  expect(autostartSection().textContent).not.toContain("Not installed");
+  expect(pageError()).toBeNull();
+
+  // The page reads the status again once a path change ends.
+  await act(async () => { useAppStore.getState().setPathsBusy(true); });
+  await act(async () => { useAppStore.getState().setPathsBusy(false); });
+  expect(autostartSection().textContent).toContain("Not installed");
+  expect(autostartSection().textContent).toContain("This launch is refused.");
+  expect(autostartSection().textContent).toContain(unread);
+  expect(pageError()).toBeNull();
+  expect(button("Install")!.disabled).toBe(false);
+  await press(button("Install")!);
+  expect(install).toHaveBeenCalledTimes(2);
+});
+
+it("says an install failed, and offers Install again", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(absent);
+  const install = vi.spyOn(api, "installAutostart").mockRejectedValueOnce({}).mockReturnValueOnce(new Promise(() => {}));
+  await act(async () => { root.render(<Settings />); });
+  await press(button("Install")!);
+
+  expect(pageError()?.textContent).toBe(GENERIC);
+  expect(button("Install")!.disabled).toBe(false);
+
+  await press(button("Install")!);
+  expect(install).toHaveBeenCalledTimes(2);
+  expect(pageError()).toBeNull();
+});
+
+// A unit that failed after its server ran: its launcher's log may say it refused the launch.
+const failedUnit: UnitState = {
+  load_state: "loaded", active_state: "failed", sub_state: "failed", result: "exit-code", unit_file_state: "enabled", main_started: true,
+};
+const failing: AutostartStatus = { ...task, kind: "systemd", label: "ion-llm.service", task_running: null, unit: failedUnit };
+const refusedBecause = (why: string) => `Auto-start refused this launch before starting it: ${why}`;
+const FAILED = "The unit failed (exit-code).";
+
+/** The unit's log, read once per status, each read answered by the test. */
+function deferredLogReads() {
+  const reads: { answer: (lines: string[]) => void; fail: (reason: unknown) => void }[] = [];
+  vi.spyOn(api, "readAutostartLog").mockImplementation(() => new Promise((answer, fail) => { reads.push({ answer, fail }); }));
+  return reads;
+}
+
+it("reads the log again for each status of a failing unit, and ignores an earlier read that answers late", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockImplementation(async () => ({ ...failing }));
+  const reads = deferredLogReads();
+  await act(async () => { root.render(<Settings />); });
+  expect(reads).toHaveLength(1);
+  await press(button("Refresh status")!);
+  expect(reads).toHaveLength(2);
+
+  await act(async () => { reads[0].answer(["[ion] Refused before start: Old."]); });
+  expect(autostartSection().textContent).toContain(FAILED);
+  expect(autostartSection().textContent).not.toContain("Old.");
+
+  await act(async () => { reads[1].answer(["[ion] Refused before start: Current."]); });
+  expect(autostartSection().textContent).toContain(refusedBecause("Current."));
+});
+
+for (const [how, late] of [
+  ["answers", (read: ReturnType<typeof deferredLogReads>[number]) => read.answer(["[ion] Refused before start: Old."])],
+  ["fails", (read: ReturnType<typeof deferredLogReads>[number]) => read.fail(new Error("unreadable"))],
+] as const) {
+  it(`keeps the current refusal when an earlier log read ${how} after it`, async () => {
+    vi.spyOn(api, "getAutostartStatus").mockImplementation(async () => ({ ...failing }));
+    const reads = deferredLogReads();
+    await act(async () => { root.render(<Settings />); });
+    await press(button("Refresh status")!);
+    await act(async () => { reads[1].answer(["[ion] Refused before start: Current."]); });
+
+    await act(async () => { late(reads[0]); });
+    expect(autostartSection().textContent).toContain(refusedBecause("Current."));
+  });
+}
+
+it("drops the refusal, not the unit's failure, when its log can no longer be read", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockImplementation(async () => ({ ...failing }));
+  const reads = deferredLogReads();
+  await act(async () => { root.render(<Settings />); });
+  await act(async () => { reads[0].answer(["[ion] Refused before start: Old."]); });
+  expect(autostartSection().textContent).toContain(refusedBecause("Old."));
+
+  await press(button("Refresh status")!);
+  await act(async () => { reads[1].fail(new Error("unreadable")); });
+  expect(autostartSection().textContent).not.toContain("Old.");
+  expect(autostartSection().textContent).toContain(FAILED);
+  expect(pageError()).toBeNull();
 });
