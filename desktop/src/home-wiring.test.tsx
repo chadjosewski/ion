@@ -191,7 +191,7 @@ it("opens the log window on Pop out", async () => {
 
 it("keeps the download's status in Your models while the download form is open", async () => {
   useAppStore.setState({ download: { request_id: "r1", repo_id: "owner/model", current_file: "a.gguf", file_index: 1, total_files: 1, bytes_done: 1, bytes_total: 2,
-    overall_bytes_done: 1, overall_bytes_total: 2, status: "downloading", stage: "downloading" } });
+    overall_bytes_done: 1, overall_bytes_total: 2, status: "downloading", stage: "transferring" } });
   await renderHome();
   expect(shown(modelsPane().querySelector("[data-download-status]"))).toBe(true);
   await click(buttonNamed("+ Download"));
