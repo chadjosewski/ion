@@ -3983,6 +3983,15 @@ mod tests {
         bootstrap[3] = crate::process::MLX_BOOTSTRAP_V0_1_0.into();
         assert!(is_server_process("python", &bootstrap));
         assert_eq!(loaded_files(&bootstrap, None), [Path::new(&path)]);
+        // So does one the v0.2.0 bootstrap started, whose message said "Ion".
+        bootstrap[3] = crate::process::MLX_BOOTSTRAP_V0_2_0.into();
+        assert!(is_server_process("python", &bootstrap));
+        let external = [ModelProcess {
+            name: "python".into(),
+            pid: 6789,
+            files: loaded_files(&bootstrap, None),
+        }];
+        assert!(refuse_serving_model(&path, &ion, &external).is_err());
     }
 
     #[tokio::test]

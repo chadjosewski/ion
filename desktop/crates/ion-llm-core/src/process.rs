@@ -40,6 +40,8 @@ const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
 /// The exact bootstrap ion v0.1.0 ran (`runpy.run_module("mlx_lm.server")`).
 /// An engine it started, from an older launcher or app, can outlive an upgrade.
 pub(crate) const MLX_BOOTSTRAP_V0_1_0: &str = include_str!("process/macos_parent_watch_v0_1_0.py");
+/// The exact bootstrap ion v0.2.0 ran, before its exit message said "ion".
+pub(crate) const MLX_BOOTSTRAP_V0_2_0: &str = include_str!("process/macos_parent_watch_v0_2_0.py");
 
 /// Model deletion also protects MLX launched by ion's same-process bootstrap.
 /// Match the real argument shape, never a substring in arbitrary Python code.
@@ -48,7 +50,8 @@ pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
     cmd.get(offset..offset + 4).is_some_and(|args| {
         args[0] == "-u"
             && args[1] == "-c"
-            && (args[2] == MLX_BOOTSTRAP || args[2] == MLX_BOOTSTRAP_V0_1_0)
+            && [MLX_BOOTSTRAP, MLX_BOOTSTRAP_V0_2_0, MLX_BOOTSTRAP_V0_1_0]
+                .contains(&args[2].as_str())
             && args[3].parse::<u32>().is_ok_and(|pid| pid > 1)
     })
 }
@@ -167,6 +170,8 @@ pub(crate) mod macos {
         assert_eq!(args[1], "-c");
         assert_eq!(args[3].to_string_lossy(), std::process::id().to_string());
         assert!(args[2].to_string_lossy().contains("runpy.run_module"));
+        // The brand is lowercase, also in the message a changed parent prints.
+        assert!(!args[2].to_string_lossy().contains("Ion"));
         let mut command = vec!["python3".into()];
         command.extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
         assert!(super::is_mlx_bootstrap(&command));
@@ -197,6 +202,22 @@ pub(crate) mod macos {
         assert!(super::is_mlx_bootstrap(&command));
         let mut edited = command.clone();
         edited[3] = old.replacen("mlx_lm.server", "mlx_lm.other", 1);
+        assert!(!super::is_mlx_bootstrap(&edited));
+    }
+
+    #[test]
+    fn the_v0_2_0_bootstrap_is_still_recognised() {
+        let old = super::MLX_BOOTSTRAP_V0_2_0;
+        // .gitattributes keeps it LF, byte for byte as v0.2.0 passed it.
+        assert!(!old.contains('\r'));
+        assert!(old.contains("Ion parent/group identity"));
+        assert!(old.contains("runpy.run_module(\"mlx_lm\""));
+        assert_ne!(old, super::MLX_BOOTSTRAP);
+        assert_ne!(old, super::MLX_BOOTSTRAP_V0_1_0);
+        let command = ["python", "-u", "-c", old, "4242", "--model", "/m"].map(String::from);
+        assert!(super::is_mlx_bootstrap(&command));
+        let mut edited = command.clone();
+        edited[3] = old.replacen("Ion parent", "Ion Parent", 1);
         assert!(!super::is_mlx_bootstrap(&edited));
     }
 }

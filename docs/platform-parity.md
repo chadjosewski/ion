@@ -210,6 +210,14 @@ modified service files or Linux drop-ins are preserved with an inspection error;
 they are never silently adopted or removed. Review and remove an old definition
 with its native service manager before using the new install control.
 
+A new Linux unit reads `Description=ion preset launcher`. A unit v0.1.0 or
+v0.2.0 installed keeps its `Ion` description and stays ion's: ion does not
+rewrite an installed unit by itself. The new text reaches it the next time
+ion re-binds the service, for example for a new auto-start default or
+**Re-bind to default**, or when it is removed and installed again. v0.2.0 does
+not accept a unit with the lowercase description and reports its binding as
+invalid, so remove auto-start before downgrading to v0.2.0.
+
 New macOS registrations use launchd `ProcessType=Interactive` for the
 user-facing inference service. Apple's [launchd property-list reference](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
 places this class under application resource limits; `Background` applies
