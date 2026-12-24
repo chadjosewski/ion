@@ -47,6 +47,8 @@ pub struct HardwareInfo {
     pub gpu_carveout_gb: Option<u64>,
     /// From system RAM use alone: that is what swapping and the OOM killer act on.
     pub memory_pressure: MemoryPressure,
+    /// Linux: a GPU ion does not support; None elsewhere.
+    pub gpu_notice: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,6 +79,7 @@ struct PlatformDetails {
     gpu_memory_used_bytes: Option<u64>,
     gpu_gtt_bytes: Option<u64>,
     gpu_integrated: Option<bool>,
+    gpu_notice: Option<String>,
 }
 
 pub fn get_platform_info() -> PlatformInfo {
@@ -132,6 +135,7 @@ pub(crate) fn hardware_info() -> IonResult<HardwareInfo> {
         system_memory_gb: memory.system_gb,
         gpu_carveout_gb: memory.carveout_gb,
         memory_pressure: pressure,
+        gpu_notice: details.gpu_notice,
     })
 }
 
@@ -203,6 +207,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
         gpu_memory_used_bytes: None,
         gpu_gtt_bytes: None,
         gpu_integrated: None,
+        gpu_notice: None,
     }
 }
 
@@ -273,13 +278,19 @@ fn platform_details(_sys: &System) -> PlatformDetails {
     let detected = read_drm_gpus();
     let gpu = primary_drm_gpu(&detected).cloned().unwrap_or_default();
     let gpus = detected.iter().map(DrmGpu::inventory_entry).collect();
-    let gpu_name = gpu_summary(&detected).or_else(|| match vulkan_probe().as_ref() {
-        VulkanProbe::Devices(devices) => devices
+    let probe = vulkan_probe();
+    let devices = match probe.as_ref() {
+        VulkanProbe::Devices(devices) => devices.as_slice(),
+        _ => &[],
+    };
+    let gpu_name = gpu_summary(&detected).or_else(|| {
+        devices
             .iter()
             .find(|device| !device.is_software() && !device.name.is_empty())
-            .map(|device| device.name.clone()),
-        _ => None,
+            .map(|device| device.name.clone())
     });
+    let vendors: Vec<u32> = detected.iter().map(|gpu| gpu.vendor).collect();
+    let gpu_notice = linux_gpu_notice(&vendors, devices).map(str::to_owned);
 
     // Strix Halo (Ryzen AI Max) is the unified-memory part ion targets on Linux.
     let memory_bandwidth = if cpu_name.to_ascii_uppercase().contains("RYZEN AI MAX") {
@@ -300,6 +311,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
         gpu_memory_used_bytes: gpu.vram_used_bytes,
         gpu_gtt_bytes: gpu.gtt_bytes,
         gpu_integrated: gpu.integrated,
+        gpu_notice,
     }
 }
 
@@ -326,6 +338,8 @@ fn read_os_release() -> (String, String) {
 #[derive(Clone, Default)]
 struct DrmGpu {
     index: u32,
+    /// The PCI vendor id: 0x1002 AMD, 0x10de NVIDIA, 0x8086 Intel.
+    vendor: u32,
     pci_bus_id: String,
     name: Option<String>,
     vram_bytes: Option<u64>,
@@ -379,6 +393,31 @@ fn gpu_summary(gpus: &[DrmGpu]) -> Option<String> {
             names.join(" + ")
         },
     )
+}
+
+/// What the status bar and Doctor say on a Linux host whose GPUs ion does not support.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const LINUX_NVIDIA_NOTICE: &str =
+    "NVIDIA GPUs are not supported on Linux yet; ion for Linux supports AMD GPUs";
+
+/// The notice for a host with an NVIDIA GPU and no AMD GPU, from the DRM cards' PCI vendor ids
+/// and the Vulkan devices; software devices such as llvmpipe do not count. The one place that
+/// decides it, so it is retired with one change when Linux supports NVIDIA.
+#[cfg(any(target_os = "linux", test))]
+fn linux_gpu_notice(drm_vendors: &[u32], vulkan: &[vulkan::VulkanDevice]) -> Option<&'static str> {
+    const AMD: u32 = 0x1002;
+    const NVIDIA: u32 = 0x10de;
+    let vendors: Vec<u32> = drm_vendors
+        .iter()
+        .copied()
+        .chain(
+            vulkan
+                .iter()
+                .filter(|device| !device.is_software())
+                .filter_map(|device| device.vendor_id),
+        )
+        .collect();
+    (vendors.contains(&NVIDIA) && !vendors.contains(&AMD)).then_some(LINUX_NVIDIA_NOTICE)
 }
 
 /// Read every DRM card once. Connector and render-node entries are not GPUs,
@@ -443,6 +482,7 @@ fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) ->
                 });
             Some(DrmGpu {
                 index,
+                vendor,
                 pci_bus_id: device
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -719,6 +759,7 @@ fn platform_details(sys: &System) -> PlatformDetails {
         gpu_memory_used_bytes: None,
         gpu_gtt_bytes: None,
         gpu_integrated: None,
+        gpu_notice: None,
     };
     #[cfg(windows)]
     {
@@ -935,6 +976,95 @@ mod tests {
         );
         assert_eq!((figures.total_gb, figures.used_gb), (32, 4));
         assert!(gpu_summary(&gpus).unwrap().contains("NVIDIA GPU"));
+        // Each card keeps its PCI vendor; with an AMD card present there is no notice.
+        assert_eq!(
+            gpus.iter().map(|gpu| gpu.vendor).collect::<Vec<_>>(),
+            [0x1002, 0x10de]
+        );
+        let vendors: Vec<u32> = gpus.iter().map(|gpu| gpu.vendor).collect();
+        assert_eq!(linux_gpu_notice(&vendors, &[]), None);
+        assert_eq!(
+            linux_gpu_notice(&vendors[1..], &[]),
+            Some(LINUX_NVIDIA_NOTICE)
+        );
+    }
+
+    #[test]
+    fn linux_gpu_notice_needs_an_nvidia_gpu_and_no_amd_gpu() {
+        let device = |vendor: u32, device_type: &str, name: &str| VulkanDevice {
+            vendor_id: Some(vendor),
+            device_type: device_type.into(),
+            name: name.into(),
+            ..VulkanDevice::default()
+        };
+        let nvidia = device(
+            0x10de,
+            "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+            "NVIDIA GeForce RTX 4070",
+        );
+        let radv = device(
+            0x1002,
+            "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
+            "AMD Radeon 8060S Graphics (RADV GFX1151)",
+        );
+        let llvmpipe = device(
+            0x10005,
+            "PHYSICAL_DEVICE_TYPE_CPU",
+            "llvmpipe (LLVM 20.1.8)",
+        );
+        let notice = Some(LINUX_NVIDIA_NOTICE);
+
+        // From the DRM cards' vendor files.
+        assert_eq!(linux_gpu_notice(&[0x10de], &[]), notice);
+        assert_eq!(linux_gpu_notice(&[0x8086, 0x10de], &[]), notice);
+        assert_eq!(linux_gpu_notice(&[0x1002, 0x10de], &[]), None);
+        assert_eq!(linux_gpu_notice(&[0x1002], &[]), None);
+        assert_eq!(linux_gpu_notice(&[0x8086], &[]), None);
+        assert_eq!(linux_gpu_notice(&[], &[]), None);
+        // From vulkaninfo when no DRM card names a vendor; llvmpipe is no GPU.
+        assert_eq!(linux_gpu_notice(&[], &[nvidia.clone()]), notice);
+        assert_eq!(linux_gpu_notice(&[], &[llvmpipe.clone()]), None);
+        assert_eq!(
+            linux_gpu_notice(&[], &[nvidia.clone(), llvmpipe.clone()]),
+            notice
+        );
+        // An AMD GPU from either source means a supported GPU is present.
+        assert_eq!(linux_gpu_notice(&[0x10de], &[radv.clone()]), None);
+        assert_eq!(linux_gpu_notice(&[0x1002], &[nvidia.clone()]), None);
+        // A software device that claims AMD's vendor id does not count as an AMD GPU.
+        let software_amd = device(0x1002, "PHYSICAL_DEVICE_TYPE_CPU", "llvmpipe");
+        assert_eq!(linux_gpu_notice(&[0x10de], &[software_amd]), notice);
+        // The wording states the support boundary, nothing more.
+        assert!(!LINUX_NVIDIA_NOTICE.contains("will not work"));
+        assert!(!LINUX_NVIDIA_NOTICE.contains("vLLM"));
+    }
+
+    #[test]
+    fn hardware_info_serializes_gpu_notice() {
+        let mut info = HardwareInfo {
+            gpus: Vec::new(),
+            cpu_name: "CPU".into(),
+            platform_family: "CPU".into(),
+            os_name: "Fedora Linux".into(),
+            os_version: "45".into(),
+            memory_bandwidth: None,
+            gpu_name: Some("NVIDIA GPU".into()),
+            gpu_memory_bytes: None,
+            gpu_gtt_bytes: None,
+            gpu_integrated: None,
+            total_memory_gb: 32,
+            used_memory_gb: 8,
+            free_memory_gb: 24,
+            system_memory_gb: 32,
+            gpu_carveout_gb: None,
+            memory_pressure: MemoryPressure::Normal,
+            gpu_notice: None,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json.get("gpu_notice"), Some(&serde_json::Value::Null));
+        info.gpu_notice = Some(LINUX_NVIDIA_NOTICE.into());
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["gpu_notice"], LINUX_NVIDIA_NOTICE);
     }
 
     #[test]
