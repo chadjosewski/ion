@@ -137,3 +137,31 @@ it("keeps the first check shown in view when a resize changes how many checks a 
     vi.unstubAllGlobals();
   }
 });
+
+it("shows a gpu_support warning in the Hardware column, orange, and counts it in the summary", async () => {
+  const notice = "NVIDIA GPUs are not supported on Linux yet; ion for Linux supports AMD GPUs";
+  const gpuSupport: CheckResult = {
+    id: "gpu_support", label: "GPU support", status: "warn", detail: notice,
+    hint: "ion for Linux is tested only on AMD GPUs through Vulkan.",
+  };
+  const linux: DoctorReport = {
+    sections: [
+      { title: "Hardware", checks: [gpuSupport, check("Hardware", 1, "pass")] },
+      { title: "Dependencies", checks: [check("Dependencies", 0, "pass")] },
+    ],
+    pass_count: 2, warn_count: 1, fail_count: 0,
+  };
+  vi.spyOn(api, "runDoctorChecks").mockResolvedValue(linux);
+  await act(async () => { root.render(<Doctor />); });
+
+  const hardwareColumn = Array.from(container.querySelectorAll<HTMLElement>("[data-doctor-grid] > section"))
+    .find((column) => column.querySelector("h2")?.textContent?.endsWith(". Hardware"))!;
+  const row = hardwareColumn.querySelector<HTMLElement>('[data-check="gpu_support"]')!;
+  expect(row).not.toBeNull();
+  expect(row.textContent).toContain("GPU support");
+  const detail = Array.from(row.querySelectorAll<HTMLElement>("[data-full-text]")).find((el) => el.textContent === notice)!;
+  expect(detail.className).toContain("text-orange-400");
+  const strip = container.querySelector<HTMLElement>("[data-doctor-summary]")!;
+  expect(strip.textContent).toContain("Minor issues");
+  expect(strip.textContent).toContain("1 warning");
+});
