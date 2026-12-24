@@ -13,6 +13,7 @@ import { filesSize, formatBytes } from "../../lib/format";
 import { ownAutoStartPreset, type HomeRow } from "../../lib/homeModel";
 import { isRefused } from "../../lib/launchPolicy";
 import { rowState, type RowView } from "../../lib/rowState";
+import { useQueueTick } from "../../lib/useQueueTick";
 import { useAppStore } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import { RecheckSlot } from "./RecheckSlot";
@@ -595,10 +596,6 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
   );
 }
 
-/** How often the rows' views are computed again without a queue change, so a transient answer
- *  turns into Can't check on time. */
-const VIEW_TICK_MS = 5000;
-
 /** Home's model list with its state: the rows' views from the check queue, the setup banner from
  *  them and the top card's view, + Download (the form opens in the server panel) with the
  *  download's status pinned above the list body, the row Measure panel, the rows' menus, deletion
@@ -641,12 +638,7 @@ export function ModelList(props: {
   const downloadActive = useAppStore((s) => s.download?.status === "downloading");
 
   // The queue's answers, read again on each of its changes and every few seconds.
-  const [, setTick] = useState(0);
-  useEffect(() => queue.subscribe(() => setTick((n) => n + 1)), [queue]);
-  useEffect(() => {
-    const id = setInterval(() => setTick((n) => n + 1), VIEW_TICK_MS);
-    return () => clearInterval(id);
-  }, []);
+  useQueueTick(queue);
 
   const [measuring, setMeasuring] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

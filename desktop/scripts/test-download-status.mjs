@@ -149,16 +149,11 @@ useAppStore.setState({ download: null });
 Object.assign(useAppStore.getInitialState(), { download: null });
 assert.equal(renderToStaticMarkup(createElement(DownloadStatus)), "");
 
-assert.match(read("../src/components/home/ModelList.tsx"), /\r?\n\s*<DownloadStatus \/>\r?\n/, "the list renders the status outside the form's condition");
-// The download form is the server panel's: Home shows it in place of the row's content, and the
-// list no longer holds it. Nothing scrolls the window to the status.
-const listSource = read("../src/components/home/ModelList.tsx");
-assert.doesNotMatch(listSource, /<DownloadPanel|import \{[^}]*\bDownloadPanel\b[^}]*\}/, "the list holds no download form");
-assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /scrollIntoView/);
+// The download form is the server panel's, and the status stays in the list with the form open or
+// closed: src/home-wiring.test.tsx, src/download-in-panel.test.tsx and
+// src/components/DownloadPanel.test.tsx render that. Home's own guard on + Download stays pinned:
+// the list ignores the click while the panel asks too, so no render can tell the two apart.
 const homeSource = read("../src/pages/Home.tsx");
-assert.match(homeSource, /\(chosenPanel === "download" \|\| downloadPreparing\)[\s\S]{0,300}hidden=\{panelMode !== "download"\}[\s\S]{0,200}<DownloadPanel onClose=\{\(\) => setPanelMode\("row"\)\} onAsk=\{\(\) => setPanelMode\("download"\)\} onNeed=\{onFormNeed\} \/>/,
-  "Home renders the form in the server panel, kept mounted while hidden and while its download prepares (src/download-in-panel.test.tsx renders that)");
-assert.match(homeSource, /<ModelList[\s\S]*?onDownload=\{toggleDownload\}/, "+ Download toggles it there");
 assert.match(homeSource, /const toggleDownload = \(\) => \{\s*if \(panelAsks\) return;\s*setPanelMode\(panelMode === "download" \? "row" : "download"\);/,
   "it opens or closes the form, and does nothing while the panel asks (src/download-in-panel.test.tsx renders that)");
 console.log("download status: ok");

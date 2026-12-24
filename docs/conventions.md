@@ -57,6 +57,39 @@ Preserve unrelated local changes.
   tried again slowly until one has answered, and later while an adopted
   download is shown.
 
+## Launch policy extensions
+
+- **Provider contracts stay stable.** The launch policy surface is what
+  `ion_llm_core::launch_policy` exports (`launch_policy/mod.rs`) and
+  `ion_llm_lib::run_with` accepts: the provider traits (`Provider`,
+  `LaunchAdvisor`, `Admission`, `RuntimeWatch`, `ControlCatalog`,
+  `ExtensionCommands`, `LaunchLifecycle` with `PreparedStart`), their
+  `Extensions::with_*` registration and the types they pass. Change it only
+  by addition, under the `SURFACE_VERSION` rules in `launch_policy/mod.rs`:
+  a provider built for an earlier version keeps that version's behavior.
+  `src-tauri/tests/reexports.rs` and the conformance providers that
+  `scripts/check-launch-policy.sh` runs
+  (`src-tauri/examples/launch_policy_conformance_v2` to `_v4`) keep passing
+  unchanged.
+- **No new extension-command abstractions before a transport needs them.**
+  `ExtensionCommands`, `ExtCommandSpec`, `MinRole` and the reserved
+  `invoke_ext` (`commands/policy.rs`) declare commands for a future
+  authenticated command transport (SDD-03, "Extension commands"); neither
+  the desktop nor `ion-llm-daemon` exposes them. Add no further command
+  roles, metadata, dispatch layers or IPC endpoints for them until a
+  transport can carry authorization, invocation and errors end to end; the
+  abstraction lands with that transport and its tests. This rule does not
+  cover the desktop's own launch policy commands (`check_launch`,
+  `launch_recheck`, `list_controls`, `get_policy_stop`,
+  `acknowledge_policy_stop`, `get_launch_policy_features`), which follow the
+  IPC rules above.
+- **Check external consumers before retiring a surface.** Providers are
+  built outside this repository against these traits. Before removing or
+  narrowing a public launch policy item, a slot or a reserved entry point,
+  obtain the applicable integration contract from the program owner (see
+  [the technical design index](sdd/README.md)) and say in the pull request
+  that this was done. Until then, leave the item in place.
+
 ## Layout: no page scrolls
 
 - **Opening size and floor.** ion opens at 1320 × 740 logical pixels, the
@@ -181,7 +214,8 @@ The feasibility spike showed that ending a task can leave descendants alive;
 the Job Object is essential. Restart-on-failure was not observed within the
 spike's 95-second window and does not establish recovery behavior.
 
-Both default fit and a free-memory-weighted split served Qwen3-30B-A3B Q4_K_M
+Observed at the Windows Core checkpoint (November 2026): both default fit and
+a free-memory-weighted split served Qwen3-30B-A3B Q4_K_M
 across two GPUs with every layer offloaded and an explicit 16,384-token context.
 Default fit passed the required display-memory margin on the observed workload.
 Weights are machine/workload-specific; do not copy recorded workstation values
@@ -202,15 +236,18 @@ model and GPU evidence belongs outside this repository.
 
 ## Cross-platform and historical record
 
-The November 6 owner direction requires macOS/Linux feature updates before their
-next validation pass. Complete and review the parity matrix in
+Historical (2026-11-06), before the first release; releases now follow the
+[P5-04 release checklists](gates/P5-04/README.md). The November 6 owner
+direction required macOS/Linux feature updates before their next validation
+pass. Complete and review the parity matrix in
 [platform parity](platform-parity.md) first, then build and test that same revision
 on each target. Earlier regression results do not prove the new parity work.
 Platform differences must reflect actual backend capabilities, not silently
 ignored UI controls. Native package/run evidence remains necessary after source
 review; a pending-Mac exception never substitutes for unfinished parity source.
 
-Before merging, compare baseline and branch tests on Windows, Linux and macOS,
+Historical (November 2026), from the same pre-release planning: before
+merging, compare baseline and branch tests on Windows, Linux and macOS,
 review Windows spawn sites, and record any pre-existing failures independently.
 A simulated macOS cfg build is not macOS runtime evidence. The accepted planning
 exception permits a macOS-pending merge only after two days without an available

@@ -1,5 +1,12 @@
 # Desktop platform parity
 
+The dated checkpoints and plans below (November 2026, before the first
+release) are a historical record. [Native startup and migration](#native-startup-and-migration)
+and [Readiness Retry on Linux and macOS](#readiness-retry-on-linux-and-macos)
+describe current behavior. For current status see the
+[README status table](../README.md#status) and the
+[outstanding native checks](#outstanding-native-checks) at the end of this page.
+
 **November 8 documentation update:** Native macOS spot-checks were recorded on
 November 7, followed by a fresh Mac frontend build, five regression scripts and
 187 Rust tests on November 8. These later results supersede the
@@ -79,7 +86,7 @@ Linux host's library versions do not establish compatibility with every older
 distribution. Windows Core's earlier acceptance remains scoped to its recorded
 revision and evidence.
 
-## Update sequence
+## Update sequence (November 2026 plan)
 
 1. Audit Windows baseline `29857a4` against both Unix targets.
 2. Complete the source changes below and review their integration.
@@ -87,9 +94,11 @@ revision and evidence.
    and tests against that revision. Native installation/model/service testing
    uses the corresponding package from that revision.
 
-Earlier Linux results remain historical regression evidence. They do not accept
-this new parity requirement. Actual macOS execution remains pending access to a
-Mac or suitable CI; source changes are still required before that test.
+As planned in November 2026, before the first release: earlier Linux results
+remain historical regression evidence. They do not accept this new parity
+requirement. Actual macOS execution remained pending access to a Mac or
+suitable CI; macOS has since been released and smoke-tested (see the
+[README status table](../README.md#status)).
 
 | Capability | Source update and intended parity |
 | --- | --- |
@@ -103,10 +112,12 @@ Mac or suitable CI; source changes are still required before that test.
 | Hardware diagnostics | Bound macOS commands; enumerate Linux GPU devices without double-counting unified memory or inventing CUDA metrics. |
 | Packaging | Keep common application identity and the shared `com.ion-llm.app` configuration folder; use native packages, not the Windows NSIS configuration on Unix. |
 
-## Source gate
+## Source gate (November 2026, before v0.1.0)
 
 **Source complete and reviewed; automated Windows and WSL Linux checks passed.
-Native platform qualification remains pending.** All implementation
+Native platform qualification remained pending at this gate**; the
+[README status table](../README.md#status) says which release each platform's
+smoke test last passed on. All implementation
 rows were reviewed together before opening the platform test gate. Review fixes
 include MLX disk admission, bounded download payloads and recognition of the new
 MLX launcher by active-model deletion protection. Testing a partially updated
@@ -300,13 +311,37 @@ which names the model path, to that port, and if the port's holder answers
 `GET /health` with 503, ion stops its own engine as unable to serve. Linux could
 reuse its existing connection-owner check for a Retry; that is not built yet.
 
-## Native qualification still required
+## Outstanding native checks
 
-On macOS and native Fedora, run the package from the completed source revision. Confirm editable
-paths and HF access, download/cancel/resume and capacity refusal, safe model
-deletion, saved options, model serving, stop, window close and forced parent
-exit. Then verify native service install, login, retry, stop and removal, including
-refusal to mutate an unrelated service. Test macOS parent-death cleanup during
-MLX inference; the Python watcher does not establish a scheduling guarantee by
-source inspection. Linux validation in WSL cannot certify Fedora's GUI or Vulkan
-driver. Record unavailable native runs as pending.
+The one list of native checks that no release smoke test
+([P5-04 checklists](gates/P5-04/README.md)) covers yet, or that a checklist
+row covers but whose result the repository does not record. Filled checklists
+are kept outside this repository, so a row that a checklist covers stays here
+until the owner confirms the release results. The
+[README status table](../README.md#status) says which release each platform's
+smoke test last passed on. Usability items keep their own native checks in
+[UI/UX follow-ups](ui-ux-follow-ups.md).
+
+| Check | Platform | Open since | Described in |
+| --- | --- | --- | --- |
+| Real sign-out and sign-in start the auto-start server. Checklist rows exist (`windows-workstation.md` §8, `windows-standard-account.md` §5, `macos.md` §7, `fedora.md` §7), and a macOS restart-and-login run is recorded under [native startup and migration](#native-startup-and-migration); owner to confirm the release results | Windows, macOS, Fedora | 2026-11-06 | [Windows autostart](windows-autostart.md) |
+| Closing ion's window with a model loaded ends the engine. The workstation checklist's quit row (§9) is close to it; owner to confirm | Windows | 2026-11-06 | [Windows autostart](windows-autostart.md) |
+| macOS regression of the Windows autostart work. macOS is smoke-tested for v0.2.0 (README table); owner to confirm | macOS | 2026-11-06 | [Windows autostart](windows-autostart.md) |
+| Settings' task controls on an installed build: **Stop task** and the other controls. Install and Remove have checklist rows; Stop task has none | Windows | 2026-11-06 | [Windows autostart: status, stop and removal](windows-autostart.md#status-stop-and-removal) |
+| Release-console observation: no console window shows for a release build's launcher or engine | Windows | 2026-11-06 | [conventions: Windows](conventions.md#windows) |
+| Uninstall with **delete application data** ticked. The workstation checklist records one of ticked or not ticked per run | Windows | 2026-11-06 | [Windows autostart: upgrade and uninstall](windows-autostart.md#upgrade-and-uninstall) |
+| Engine, listener and GPU memory are released when the packaged launcher stops. Forced launcher exit passed at the Core wrap-up ([Windows serving](windows-serving.md#verification-checkpoints--november-2026)); the checklists check processes, not GPU memory | Windows | 2026-11-06 | [Windows autostart: status, stop and removal](windows-autostart.md#status-stop-and-removal) |
+| Task Scheduler honours the restart rule of a task installed by v0.1.0 after a non-zero exit | Windows | v0.2.0 | [Windows autostart: restart after a crash](windows-autostart.md#restart-after-a-crash), [scheduler spike](windows-process-lifecycle.md#scheduler-spike) |
+| The task's last run result is the launcher's exit code, so the badge reads **failed (exit N)**; on macOS, launchd's last exit code | Windows, macOS | v0.2.0 | [Windows autostart: status, stop and removal](windows-autostart.md#status-stop-and-removal), [native startup and migration](#native-startup-and-migration) |
+| Re-bind unloads a loaded LaunchAgent that is no longer running, and records the `ion.app` path for a LaunchAgent installed as `Ion.app` | macOS | v0.2.0 | [native startup and migration](#native-startup-and-migration) |
+| How a maximized window is shown on a work area smaller than the 1100 × 696 floor | Windows, macOS, Linux | v0.2.0 | [conventions: layout](conventions.md#layout-no-page-scrolls) |
+| Download cancellation and real payload progress in an installed build | Windows, macOS, Linux | 2026-11-07 | [UI/UX follow-ups: installed macOS checkpoint](ui-ux-follow-ups.md#installed-macos-checkpoint--2026-11-07) |
+| From the installed package, with no checklist row: editable paths and Hugging Face token access, download resume and capacity refusal, safe model deletion, saved options, window close (the checklists have a quit row) and forced parent exit | macOS, Fedora | 2026-11-06 | [update sequence](#update-sequence-november-2026-plan) |
+| Service stop and retry, and refusal to change an unrelated service. A macOS service Stop and Remove are recorded under [native startup and migration](#native-startup-and-migration) | macOS, Fedora | 2026-11-06 | [native startup and migration](#native-startup-and-migration) |
+| Parent-death cleanup during MLX inference; the Python watcher does not establish a scheduling guarantee by source inspection | macOS | 2026-11-06 | [update sequence](#update-sequence-november-2026-plan) |
+| A llama.cpp preset with non-default typed engine options shows them in the launch log | Windows | 2026-12-13 | [SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32, [UI/UX follow-ups: engine settings](ui-ux-follow-ups.md#implemented--native-checks-open-engine-settings--requested-2026-11-12) |
+| WSL2 access to the engine endpoint | Windows (WSL2) | 2026-11-06 | [Windows serving](windows-serving.md#verification-checkpoints--november-2026) |
+| The optional MCP image patch with a qualified engine, vision model and projector | llama.cpp engines (optional) | 2026-11-06 | [Linux feature parity: optional MCP image patch](linux-feature-parity.md#optional-mcp-image-patch) |
+
+Linux validation in WSL cannot certify Fedora's GUI or Vulkan driver. Record
+unavailable native runs as pending.

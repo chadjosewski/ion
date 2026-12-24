@@ -4,13 +4,16 @@ This document tracks requested improvements and implementation evidence.
 Implemented items have automated validation and native macOS spot-checks
 recorded below; remaining acceptance checks are explicit.
 
-## REQUESTED — engine settings — 2026-11-12
+## IMPLEMENTED — native checks open: engine settings — requested 2026-11-12
 
 **Owner direction:** Make ion's engine settings easier to understand and set.
 
-**Status:** Requirement recorded; scope and acceptance checks remain to be
-defined in the applicable milestone plan. Typed fields for common settings are
-planned in [SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32.
+**Status:** The typed llama.cpp fields planned in
+[SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32 are implemented: they are
+set from the **Runtime** and **Generation** tabs of Home's server panel
+(`advanced` in [configuration](configuration.md)). The release that shipped
+them is not recorded here, and no native check of them is recorded here; the
+open one is in [outstanding native checks](platform-parity.md#outstanding-native-checks).
 
 The November 7 results below do not validate that later feature or the full
 November 8 working tree.
