@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 use super::delete_plan::{move_checked, sync_dir, tidy_download_dir};
 use super::hf_api::{open_from, HfTreeEntry};
 use super::switch::{self, in_use_or_io, Change, Journal, RealDisk};
+use super::transfer::{cancellable_network, check_cancel, write_download_stream};
 use super::verify::{file_step, is_users_edit, part_step, Digest, FileStep, Hasher};
 use super::{
-    cancellable_network, check_cancel, is_weight, local_path_for, mlx_folder, model_users,
-    part_key, part_of, split_shard, with_suffix, write_download_stream, Env, Loaded, Manifest,
-    PlannedFile, Progress, Stamp, Writing,
+    is_weight, local_path_for, mlx_folder, model_users, part_key, part_of, split_shard,
+    with_suffix, Env, Loaded, Manifest, PlannedFile, Progress, Stamp, Writing,
 };
 use crate::error::ErrorCode;
 use crate::paths::store_lock::{lock_store, Store};
