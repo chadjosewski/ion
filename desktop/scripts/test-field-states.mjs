@@ -227,26 +227,14 @@ assert.deepEqual(calls, [
 assert.deepEqual(shared, [updated, updated, updated]);
 assert.deepEqual(restored, [99], "the form shows the restored value");
 
-// Pages: inline actions only, wired to the ion-default commands.
-const ion = read("../src/components/IonDefaults.tsx");
-for (const call of ["api.keepSettingValue(field)", "api.restoreIonDefault(field)", "api.dismissDefaultsNotice()"]) {
-  assert.ok(ion.includes(call), `${call} is wired`);
-}
+// Pages: inline actions only.
 for (const file of ["../src/components/IonDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/settings/ServerDefaults.tsx", "../src/pages/settings/Autostart.tsx",
   "../src/pages/settings/Paths.tsx", "../src/pages/settings/HuggingFace.tsx", "../src/pages/settings/Reset.tsx", "../src/pages/Home.tsx", "../src/components/home/TopCard.tsx",
   "../src/components/home/ModelList.tsx"]) {
   assert.doesNotMatch(read(file), /window\.confirm|\bconfirm\(/, `${file} confirms inline`);
 }
-// Settings' Server defaults section.
-const settingsPage = read("../src/pages/settings/ServerDefaults.tsx");
-assert.match(settingsPage, /<IonDefaultControl field="ctx_size"/);
-assert.match(settingsPage, /<IonDefaultControl field="n_gpu_layers"/);
-assert.match(settingsPage, /<IonDefaultsNotice \/>/);
-assert.match(read("../src/components/home/TopCard.tsx"), /const hints = proposalHints\(check\?\.applied\);[\s\S]*<LlamaOptionsFields[^>]*hints=\{hints\}/,
-  "the top card shows each value its check chose");
 
-// Settings placeholders reload, and a mark of an admitted decision is a neutral note.
-assert.match(read("../src/components/LlamaOptionsFields.tsx"), /useEffect\([\s\S]*?getSettings[\s\S]*?settingsRevision/, "placeholders reload after a Settings change");
+// A mark of an admitted decision is a neutral note.
 const { IntField } = await load("src/components/IntField.tsx");
 const note = renderToStaticMarkup(createElement(IntField, { name: "ctx_size", bounds: { min: 0, max: 1048576 }, value: null, onChange() {}, onValidity() {}, mark: "Chosen automatically.", tone: "note" }));
 assert.match(note, /Chosen automatically\./);

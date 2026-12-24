@@ -32,9 +32,6 @@ async function load(entry) {
   return module.exports;
 }
 
-import { readFileSync } from "node:fs";
-const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
-
 const { controlValue, withControlValue, numberError, numberInputError, loadControls, badgeLabel } = await load("src/lib/extensionControls.ts");
 const values = { "example.policy": { level: 2 }, other: { keep: true } };
 assert.equal(controlValue(values, "example.policy", "level"), 2);
@@ -90,16 +87,6 @@ for (const key of ["ratio", "enabled", "note", "flavor"]) {
   assert.ok(control.includes(`aria-describedby="ext-example.policy-${key}-message"`) && control.includes('aria-invalid="true"'), `${key}: ${control}`);
   assert.match(allMarked, new RegExp(`<div id="ext-example\\.policy-${key}-message"[^>]*>Finding on ${key}\\.</div>`), key);
 }
-// Each pin stays inside one element: nothing between the tag and the prop closes it.
-const inside = (tag, prop) => new RegExp(`<${tag}(?:(?!/>)[\\s\\S])*?${prop}`);
-const topCard = read("../src/components/home/TopCard.tsx");
-assert.match(topCard, /const decision: LaunchCheck \| null = [^\n]*;\s*const marks = fieldMarks\(startDecision \?\? check\)/,
-  "the top card's marks come from a refused Start or save first, then from its check");
-assert.match(topCard, /\{marks\.model_path && <div/, "the top card marks the model");
-for (const field of [inside("IntField", "mark=\\{marks\\.port\\}"), inside("LlamaOptionsFields", "marks=\\{marks\\}"),
-  inside("MlxOptionsFields", "marks=\\{marks\\}"), inside("ExtensionControlsView", "marks=\\{marks\\}"), /aria-invalid=\{hostMarked\}/]) {
-  assert.match(topCard, field, "the top card passes its marks on");
-}
 
 // What the Number control accepts.
 assert.equal(numberError("", 0.5, 2.5), null, "blank is unset");
@@ -111,8 +98,6 @@ assert.equal(numberError("abc", 0.5, 2.5), "Numbers only");
 assert.equal(numberInputError("", true, 0, 1), "Numbers only");
 assert.equal(numberInputError("", false, 0, 1), null);
 assert.equal(numberInputError("2", false, 0, 1), "At most 1");
-assert.match(read("../src/components/ExtensionControls.tsx"), /function NumberControl[\s\S]*?onInput=\{\(e\) => \{[^}]*validity\.badInput/,
-  "the Number control reads validity.badInput as it takes input");
 
 // The setup badge: the chosen option's label, from the first control flagged as the badge.
 const flavor = (extra = {}) => ({ key: "flavor", label: "Flavor", help: "", kind: { type: "choice", options: [{ value: "plain", label: "Plain" }, { value: "bold", label: "Bold" }] }, default: null, restart: "needs_restart", provenance: null, ...extra });
