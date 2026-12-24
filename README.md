@@ -22,13 +22,13 @@ The [technical design index](docs/sdd/README.md) owns the Windows Core, release
 hardening, headless/auth and vLLM/multi-model contracts. Full/Extended work and
 broader native-platform qualification remain separate from Windows Core acceptance.
 
-Usability improvements and outstanding native validation are tracked in [UI/UX follow-ups](docs/ui-ux-follow-ups.md).
+Usability requests, and the native checks recorded for them, are in [UI/UX follow-ups](docs/ui-ux-follow-ups.md). The no-scroll redesign of Home, Doctor and Settings is described, with where the build differs from its design, in [the F2 UI redesign](docs/superpowers/specs/2026-12-17-f2-ui-redesign-design.md#as-built).
 
 The [Windows/Linux build checkpoint](docs/platform-parity.md#windowslinux-build-checkpoint--november-8-2026)
 tracks the same shared increment on CUDA and Vulkan targets, with native-runtime
 qualification kept explicit.
 
-The Windows branch includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the remaining Windows milestones.
+ion's desktop app includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the work it still lists.
 
 See [Windows serving](docs/windows-serving.md) for the pinned CUDA engine,
 engine API key and hardware checks, [process lifecycle](docs/windows-process-lifecycle.md)
