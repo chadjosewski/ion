@@ -38,7 +38,7 @@ import { Tabs } from "../ui/Tabs";
 import { actLabel, questionText } from "../../lib/autostartQuestion";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
-import { errorCode, errorText } from "../../lib/errorText";
+import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { conflictKey, conflictLabel, conflictValue, patchConflictKey, settingsConflict, type FieldConflict } from "../../lib/settingsEdits";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
@@ -52,15 +52,21 @@ import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
-import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, serverEnded, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
+import { useQueueTick } from "../../lib/useQueueTick";
+import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, useAppStore, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
+import { useCardOutcome } from "./useCardOutcome";
+import { useCopyKey } from "./useCopyKey";
+import { useReadinessRetry } from "./useReadinessRetry";
+import { useRunningChat } from "./useRunningChat";
 
 // The model path helpers live with Home's model; their callers import them from here too.
 export { autoStartName, fileName };
+export { chatClicked } from "./useRunningChat";
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
 export interface RunningServer {
@@ -662,13 +668,6 @@ export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element
 
 const DEFAULT_SAVED = "Auto-Start Default Saved";
 
-/** Connect a chat client's clicks after one more on the server `id`. The count goes on from the
- *  previous server's, so a new server's first click is a count Fit check has not shown yet; only
- *  the server `id` the clicks are for decides whether its details are in Fit check. */
-export function chatClicked(c: { id: number; clicks: number } | null, id: number): { id: number; clicks: number } {
-  return { id, clicks: (c?.clicks ?? 0) + 1 };
-}
-
 /** What Fit check's picker calls a running MLX server's chat client connection details, and their id. */
 const CHAT_PANEL = "Chat client connection";
 const CHAT_PANEL_ID = "running-chat-connection";
@@ -1103,10 +1102,6 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   );
 }
 
-/** How often the card's view is computed again without a queue change, so a transient answer
- *  turns into Can't check on time. */
-const VIEW_TICK_MS = 5000;
-
 const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 
 /** What a save writes: the selected preset, or `preset` when it names one (`update`), or a new
@@ -1191,12 +1186,7 @@ export function TopCardContainer(props: {
   const engine = platform?.engine === "mlx" ? "mlx" : "llamacpp";
 
   // The queue's answers, read again on each of its changes and every few seconds.
-  const [, setTick] = useState(0);
-  useEffect(() => queue.subscribe(() => setTick((n) => n + 1)), [queue]);
-  useEffect(() => {
-    const id = setInterval(() => setTick((n) => n + 1), VIEW_TICK_MS);
-    return () => clearInterval(id);
-  }, []);
+  useQueueTick(queue);
 
   const [ownGroups, setOwnGroups] = useState<ControlGroup[]>([]);
   const listsGroups = givenGroups === undefined;
@@ -1278,10 +1268,6 @@ export function TopCardContainer(props: {
   // ion's own server a switch replaces, while the switch runs: its phase is not the start's.
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
-  // Connect a chat client's clicks for the server `id`: a new server's details are not in Fit check
-  // until its first click. `chatSeen`: the click count Fit check last showed, across the card's remounts.
-  const [chat, setChat] = useState<{ id: number; clicks: number } | null>(null);
-  const chatSeen = useRef(0);
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
   // A decision action whose Settings write met another writer's change to a field it sets: the
@@ -1291,24 +1277,16 @@ export function TopCardContainer(props: {
   // A pending Settings conflict belongs to the row it was met on: Use mine must not apply that
   // row's action to another one.
   useEffect(() => { setDefaultNote(null); setSettingsConflict(null); }, [rowId]);
-  const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
   // next answer for "top" arrives.
   const [giveUp, setGiveUp] = useState<GiveUp | null>(null);
-  // The error, the Start's refusal and the previous configuration are the store's, so Home opened
-  // again after a page change, even during the Start, shows them. The error belongs to the card row
-  // it was made on, and shows only there.
-  const kept: StartOutcome = useAppStore((s) => s.startOutcome);
-  const patchOutcome = useAppStore((s) => s.patchStartOutcome);
+  // The row the card's errors belong to.
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
-  const error = kept.error !== null && kept.rowId === cardRow ? kept.error : null;
-  const setError = (text: string | null) => patchOutcome(text === null ? { error: null } : { error: text, rowId: cardRow });
-
-  // ion's own server `id` could not be stopped: said until that server has ended.
-  const setStopError = (id: number, text: string) => {
-    if (!serverEnded(useAppStore.getState().server, id)) patchOutcome({ rowId: cardRow, error: text, stopOf: id });
-  };
+  const { kept, patchOutcome, error, setError, setStopError } = useCardOutcome(cardRow);
+  const chat = useRunningChat(server.id);
+  const copyKey = useCopyKey(setError);
+  const readinessRetry = useReadinessRetry(setError);
 
   const revision = queue.revision();
   const answer = cardConfig !== null ? queue.answer("top") : null;
@@ -1418,7 +1396,7 @@ export function TopCardContainer(props: {
     }
     const phase = owner === "managed" ? server.phase : null;
     const readiness = owner === "managed" ? readinessUnknown(server) : null;
-    return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null, phase, readiness };
+    return { owner, model, endpoint, context, engine, keyStatus: copyKey.statusFor(endpoint), phase, readiness };
   })();
 
   /** After a start: the selection clears so the card shows Running, and the preset store, which
@@ -1630,49 +1608,6 @@ export function TopCardContainer(props: {
       setStopNote(null);
       setServerBusy(false);
       onServersChanged();
-    }
-  };
-
-  // Retry checks ion's own server again once its readiness is unknown: the same process, so it never
-  // starts one. A refusal (its readiness is no longer unknown) is a note, kept only while the server
-  // reports the same checks; any other failure an error.
-  const [retrying, setRetrying] = useState(false);
-  const [retryNote, setRetryNote] = useState<{ id: number; attempt: number; text: string } | null>(null);
-  const retryingNow = useRef(false);
-  const handleRetry = async () => {
-    const st = useAppStore.getState();
-    if (retryingNow.current || st.serverBusy || readinessUnknown(st.server) === null) return;
-    const id = st.server.id;
-    const attempt = st.server.readiness?.attempt ?? 1;
-    retryingNow.current = true;
-    setRetrying(true);
-    setRetryNote(null);
-    setError(null);
-    try {
-      await api.recheckServerReadiness(id);
-    } catch (e) {
-      const text = errorText(e, "ion could not check the server again.");
-      if (errorCode(e) === "conflict") setRetryNote({ id, attempt, text });
-      else setError(text);
-    } finally {
-      retryingNow.current = false;
-      setRetrying(false);
-    }
-  };
-
-  // A copy can wait up to ten seconds for the clipboard; clicks meanwhile start no second copy.
-  const copyingKey = useRef(false);
-  const handleCopyKey = async () => {
-    if (running === null || copyingKey.current) return;
-    copyingKey.current = true;
-    const endpoint = running.endpoint;
-    setError(null);
-    try {
-      setKeyStatus({ endpoint, status: await api.copyEngineKey() });
-    } catch (e) {
-      setError(errorText(e, "ion could not copy the API key."));
-    } finally {
-      copyingKey.current = false;
     }
   };
 
@@ -1997,9 +1932,8 @@ export function TopCardContainer(props: {
   if (card.kind === "running" && owner === "managed" && unknownGap !== null) {
     notices.push({ id: "readiness", rank: NOTICE_RANK.readiness, label: "Readiness", text: READINESS_TEXT[unknownGap], tone: "text-orange-300", role: "status" });
   }
-  if (retryNote !== null && retryNote.id === server.id && retryNote.attempt === (server.readiness?.attempt ?? 1) && server.phase === "starting") {
-    notices.push({ id: "retry", rank: NOTICE_RANK.error, label: "Retry", text: retryNote.text, tone: "text-orange-300", role: "status" });
-  }
+  const retryNote = readinessRetry.note(server);
+  if (retryNote !== null) notices.push({ id: "retry", rank: NOTICE_RANK.error, label: "Retry", text: retryNote, tone: "text-orange-300", role: "status" });
   if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });
   if (defaultNote) notices.push(defaultSavedNotice(defaultNote.note));
   if (exitShown?.kind === "stopped") notices.push({ id: "stopped", rank: NOTICE_RANK.stopped, label: "Stopped", text: "Stopped.", tone: "text-zinc-400" });
@@ -2058,14 +1992,14 @@ export function TopCardContainer(props: {
       lastStartRefusal={lastStartRefusal}
       onStart={() => void handleStart()}
       onStop={() => void handleStop()}
-      onRetry={() => void handleRetry()}
-      retrying={retrying}
+      onRetry={() => void readinessRetry.retry()}
+      retrying={readinessRetry.retrying}
       onRecheck={handleRecheck}
       onAction={(action) => void handleAction(action)}
       onStartPrevious={() => void startPrevious()}
       onUpdate={() => void handleUpdate()}
       onCreate={(name) => void handleCreate(name)}
-      onCopyKey={() => void handleCopyKey()}
+      onCopyKey={() => { if (running !== null) void copyKey.copy(running.endpoint); }}
       onChatError={(message) => setError(message)}
       onClearSelection={props.onBack ?? onClearSelection}
       onAnotherPort={props.onAnotherPort}
@@ -2074,9 +2008,9 @@ export function TopCardContainer(props: {
         onTab("fit");
         setMeasureOpen(true);
       }}
-      chatShown={chat?.id === server.id ? chat.clicks : 0}
-      chatSeen={chatSeen}
-      onChat={() => setChat((c) => chatClicked(c, server.id))}
+      chatShown={chat.chatShown}
+      chatSeen={chat.chatSeen}
+      onChat={chat.onChat}
       canSave={canSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
