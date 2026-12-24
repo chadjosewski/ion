@@ -97,16 +97,12 @@ assert.match(system, /64 GB system RAM \+ 16 GB GPU carve-out/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(SystemSection, { hardware: { ...hardware, gpu_carveout_gb: null }, engine: "llamacpp" })), /carve-out/,
   "no carve-out line where the system reserves none");
 
-// Home's wiring: what it reads, how often, and what it hands its parts.
-const { SIGN_IN_POLL_MS } = await load("src/pages/Home.tsx");
+// Home's wiring: what it reads, how often, and what it hands its parts, is rendered in
+// src/home-wiring.test.tsx (the sign-in poll, the controls and badges, the Settings save, the row
+// switch, the held queue, the restored selection, the sign-in log, focus and Pop out).
+const { SIGN_IN_POLL_MS, TOP_ROW_MIN, TOP_ROW_TALL } = await load("src/pages/Home.tsx");
 assert.equal(SIGN_IN_POLL_MS, 3000);
 const home = read("../src/pages/Home.tsx");
-assert.doesNotMatch(home, /setInterval/, "the sign-in poll waits for each answer before it asks again");
-assert.match(home, /await readSignIn\(\);\s*if \(!cancelled\) timer = setTimeout\(\(\) => void poll\(\), SIGN_IN_POLL_MS\);/);
-assert.match(home, /if \(request !== signInRequest\.current\) return;/, "an overtaken sign-in answer is dropped");
-assert.equal(home.match(/loadControls\(/g)?.length, 1, "the controls are listed once");
-assert.match(home, /<TopCardContainer[\s\S]*?groups=\{groups\}/, "the top card gets Home's controls, so it lists none itself");
-assert.match(home, /badges=\{setupBadges\(rows, groups\)\}/);
 // The server panel shows the download form after + Download, until its Close, a row chosen in the
 // list, or anything the panel must ask about: a delete's confirmation, a click waiting on unsaved
 // changes. The row's content stays mounted under the form, so its drafts and a Start under way keep.
@@ -114,46 +110,34 @@ const { shownPanel } = await load("src/pages/Home.tsx");
 assert.equal(shownPanel("download", false), "download");
 assert.equal(shownPanel("download", true), "row", "the panel's question shows over the form");
 assert.equal(shownPanel("row", false), "row");
-assert.match(home, /const leave = \(to: Leave\) => \{\s*setPanelMode\("row"\);/, "a row chosen in the list shows its content");
-assert.match(home, /<div hidden=\{panelMode === "download"\}[^>]*>\s*<TopCardContainer/, "the row's content stays mounted under the form");
-assert.match(home, /api\.listAllModels\(\)/, "incomplete models are read too");
-assert.match(home, /Promise\.allSettled\(\[api\.listModelCatalog\(\), api\.checkHfAuth\(\)\]\)[\s\S]*?\}, \[settingsRevision/, "the catalog and token state load on open and after a Settings save");
-assert.match(home, /onSaved=\{\(\) => void reload\(\)\}/, "a start or a save reads the setups and the last used again");
-assert.match(home, /onChanged=\{\(\) => void reload\(\)\}/);
+// Two pre-paint orderings a test cannot see in jsdom, where an effect that runs after paint runs
+// before the test looks: the top card's queue entry changes before the new card is painted, and a
+// Home opened during a Start holds its queue before any check is queued.
 assert.match(home, /useLayoutEffect\(\(\) => \{\s*queue\?\.setConfigs\(entriesRef\.current\);/, "the top entry changes before the new card is painted");
-assert.match(home, /onPopOut=\{api\.openLogWindow\}/);
 assert.match(home, /useLayoutEffect\(\(\) => \{\s*queue\?\.hold\(serverBusy\);\s*\}, \[queue, serverBusy\]\);[\s\S]*queue\?\.setRevision/,
   "a Home opened again during a Start holds its new queue, before any check is queued");
-assert.match(home, /useState<string \| null>\(\(\) => restoredSelection\(useAppStore\.getState\(\)\.startOutcome\)\)/);
-assert.match(home, /const autostart = serverDisplay\(server, status\) === "autostart" \|\| signIn !== null;/);
-assert.match(home, /for \(const id of ids\) queue\.recheck\(id\);/, "a setup problem is checked again when the window regains focus");
 const app = read("../src/App.tsx");
-// Home stays mounted, hidden while another page shows (src/home-kept.test.tsx renders it).
-assert.match(app, /<div data-page="home" hidden=\{page !== "home"\}[^>]*>\s*<Home \/>/);
 assert.doesNotMatch(app, /Dashboard|Models|Presets|<Server/);
-assert.doesNotMatch(app, /overflow-y-auto/, "no page scrolls");
 console.log("home page: ok");
 
 // Home lays out resizable panes: the server panel over the log on the left, Your models the full height on
-// the right; no collapsing models, no scrolling wrappers (src/home-panes.test.tsx renders them)
+// the right (src/home-panes.test.tsx renders them). The panes' default and least sizes are design
+// constants no test renders.
 const homePanes = read("../src/pages/Home.tsx");
 assert.match(homePanes, /<Splitter id="home-log" direction="column" fixed="b" defaultSize=\{260\} minA=\{serverPanelMin\} minB=\{32\} collapsedB=\{!logOpen\}>/);
 assert.match(homePanes, /<Splitter id="home-main" direction="row" defaultSize=\{1100\} minA=\{560\} minB=\{300\}>/);
-assert.doesNotMatch(homePanes, /modelsCollapsed/);
-assert.doesNotMatch(homePanes, /max-h-\[60%\]/);
-assert.doesNotMatch(homePanes, /HardwareLine/);
-assert.doesNotMatch(homePanes, /overflow-(?:y-|x-)?(?:auto|scroll)/, "Home's pane wrappers do not scroll");
 
 // The window's minimum holds the server panel's budget in a short window over the log's 32 px title
 // bar: status bar 37, Home's vertical padding 24 and the 4 px divider; and the 560 px panel beside the
 // 300 px models pane: rail 48, Home's horizontal padding 32 and the divider. A window is short until
 // it holds the taller budget over a 120 px log.
-const topRowMin = Number(/export const TOP_ROW_MIN = (\d+);/.exec(homePanes)?.[1]);
+const topRowMin = TOP_ROW_MIN;
 const mainWindow = JSON.parse(read("../src-tauri/tauri.conf.json")).app.windows[0];
 assert.equal(mainWindow.minHeight, 37 + 24 + topRowMin + 4 + 32, `minHeight ${mainWindow.minHeight} is the server panel ${topRowMin} over the log's title bar`);
 assert.equal(mainWindow.minHeight, 696, "the floor is 696 px high");
-const topRowTall = Number(/export const TOP_ROW_TALL = (\d+);/.exec(homePanes)?.[1]);
-const shortBelow = Number(/export const SHORT_WINDOW = "\(max-height: ([\d.]+)px\)";/.exec(read("../src/lib/shortWindow.ts"))?.[1]);
+const topRowTall = TOP_ROW_TALL;
+const { SHORT_WINDOW } = await load("src/lib/shortWindow.ts");
+const shortBelow = Number(/^\(max-height: ([\d.]+)px\)$/.exec(SHORT_WINDOW)?.[1]);
 assert.equal(Math.ceil(shortBelow), 37 + 24 + topRowTall + 4 + 120, `a window under ${shortBelow} px cannot hold the server panel's ${topRowTall} over a 120 px log`);
 assert.ok(mainWindow.minHeight < 1000, `minHeight ${mainWindow.minHeight} is under the 1000 px the app is designed at`);
 assert.ok(mainWindow.minWidth >= 48 + 32 + 560 + 4 + 300, `minWidth ${mainWindow.minWidth} holds the 560 px panel and the 300 px models pane`);
