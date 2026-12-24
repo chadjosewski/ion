@@ -1022,15 +1022,18 @@ mod tests {
         assert_eq!(linux_gpu_notice(&[0x8086], &[]), None);
         assert_eq!(linux_gpu_notice(&[], &[]), None);
         // From vulkaninfo when no DRM card names a vendor; llvmpipe is no GPU.
-        assert_eq!(linux_gpu_notice(&[], &[nvidia.clone()]), notice);
-        assert_eq!(linux_gpu_notice(&[], &[llvmpipe.clone()]), None);
-        assert_eq!(
-            linux_gpu_notice(&[], &[nvidia.clone(), llvmpipe.clone()]),
-            notice
-        );
+        assert_eq!(linux_gpu_notice(&[], std::slice::from_ref(&nvidia)), notice);
+        assert_eq!(linux_gpu_notice(&[], std::slice::from_ref(&llvmpipe)), None);
+        assert_eq!(linux_gpu_notice(&[], &[nvidia.clone(), llvmpipe]), notice);
         // An AMD GPU from either source means a supported GPU is present.
-        assert_eq!(linux_gpu_notice(&[0x10de], &[radv.clone()]), None);
-        assert_eq!(linux_gpu_notice(&[0x1002], &[nvidia.clone()]), None);
+        assert_eq!(
+            linux_gpu_notice(&[0x10de], std::slice::from_ref(&radv)),
+            None
+        );
+        assert_eq!(
+            linux_gpu_notice(&[0x1002], std::slice::from_ref(&nvidia)),
+            None
+        );
         // A software device that claims AMD's vendor id does not count as an AMD GPU.
         let software_amd = device(0x1002, "PHYSICAL_DEVICE_TYPE_CPU", "llvmpipe");
         assert_eq!(linux_gpu_notice(&[0x10de], &[software_amd]), notice);
