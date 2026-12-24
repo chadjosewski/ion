@@ -91,14 +91,15 @@ All notable changes to ion are recorded here. The format follows
 - The Windows setup file and its uninstaller show the ion icon instead of the
   generic installer icon.
 - On Linux, the auto-start unit ion writes is now described in lowercase, as
-  "ion preset launcher". A unit an earlier version of ion installed keeps its
-  "Ion preset launcher" description and stays recognised as ion's until ion
-  re-binds the service, for example for a new auto-start default, or it is
-  removed and installed again. v0.2.0 does not accept the new unit and reports
-  its binding as invalid, so remove auto-start before going back to v0.2.0.
+  "ion preset launcher". A unit an earlier version of ion installed stays
+  recognized as ion's. It keeps its "Ion preset launcher" description until
+  ion re-binds the service, for example for a new auto-start default, or it
+  is removed and installed again. v0.2.0 does not accept the new unit and
+  reports its binding as invalid, so remove auto-start before going back to
+  v0.2.0.
 - On a Mac, the message an MLX engine prints when its parent or process group
-  changed before start-up now begins with "ion", lowercase. v0.2.0 does not
-  recognise an MLX server that this version started, so it would not protect
+  changed before startup now begins with "ion", lowercase. v0.2.0 does not
+  recognize an MLX server that this version started, so it would not protect
   that server's model from being deleted: stop MLX servers before going back
   to v0.2.0.
 
