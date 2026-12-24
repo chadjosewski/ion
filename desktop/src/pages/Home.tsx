@@ -693,7 +693,7 @@ export function Home(): JSX.Element {
               </div>
             )}
             <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
-              <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+              <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} shown={page === "home"} />
             </div>
           </Splitter>
           {(listReady || (short && errorBanner)) && (

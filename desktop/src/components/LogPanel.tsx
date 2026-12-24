@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type ServerState } from "../api/tauri";
 import { errorText } from "../lib/errorText";
 import { classifyLine, LEVEL_STYLES } from "../lib/logClass";
@@ -27,8 +27,11 @@ export function LogPanel(props: {
   onToggle(): void;
   onPopOut?: () => void | Promise<void>;
   autostart: boolean;
+  /** Whether the page holding the panel is shown: Home stays mounted, hidden, under another page.
+   *  The pop-out window leaves it out. */
+  shown?: boolean;
 }) {
-  const { collapsed, onToggle, onPopOut, autostart } = props;
+  const { collapsed, onToggle, onPopOut, autostart, shown = true } = props;
   const logs = useAppStore((s) => s.logs);
   const engine = useAppStore((s) => s.platform?.engine);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +72,8 @@ export function LogPanel(props: {
   // also leaves the end out of view, before the scroll event of the last new line comes.
   const lastTop = useRef(0);
   const toEnd = (el: HTMLDivElement) => {
+    // A hidden box has no end to go to, and its offset of 0 is not where the log was.
+    if (el.clientHeight === 0) return;
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
   };
@@ -81,6 +86,11 @@ export function LogPanel(props: {
     // Scroll the log box only: scrollIntoView would also scroll the page.
     if (box.current && follow.current) toEnd(box.current);
   }, [collapsed, autostart, logs.length, lastLine, autostartLog.length, lastAutostartLine]);
+  // Back on its page the log goes to its newest line, as for a new line: lines that came while it was
+  // hidden had no layout to scroll to. Before paint, so the old offset never shows.
+  useLayoutEffect(() => {
+    if (shown && box.current && follow.current) toEnd(box.current);
+  }, [shown]);
   // A lower pane (a tall tab opened over it) would hide the newest lines until the next one came.
   useEffect(() => {
     const el = box.current;
@@ -137,6 +147,8 @@ export function LogPanel(props: {
           ref={box}
           onScroll={(e) => {
             const el = e.currentTarget;
+            // A hidden box's scroll event says nothing about the reader.
+            if (el.clientHeight === 0) return;
             if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) follow.current = true;
             else if (el.scrollTop < lastTop.current) follow.current = false;
             lastTop.current = el.scrollTop;
