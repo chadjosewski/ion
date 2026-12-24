@@ -1,6 +1,6 @@
-# Linux desktop features carried into Windows
+# Linux desktop features carried into the Windows port (November 2026)
 
-The Windows port incorporates the desktop changes from the original Llama Manager repository's `37bf6c7..a22d2fc` range. The `desktop/` tree at `37bf6c7` is identical to the GitHub baseline at `7aaecf7`; the range contains 12 commits affecting that tree. This is a transfer of those changes onto the Windows branch, with adaptations for its newer settings and process lifecycle code.
+The Windows port incorporates the desktop changes from the original Llama Manager repository's `37bf6c7..a22d2fc` range. The `desktop/` tree at `37bf6c7` is identical to the GitHub baseline at `7aaecf7`; the range contains 12 commits affecting that tree. This page records that transfer, made on November 6, 2026 onto what was then the Windows branch and is now part of `main`, with adaptations for its newer settings and process lifecycle code.
 
 The integration preserves editable paths, settings and preset relocation, shared Hugging Face authentication, UNC model locations, and Windows Job Object containment. The original Linux shell scripts are not replaced by this transfer.
 
@@ -42,14 +42,14 @@ On Linux and macOS, ion can recognize its own autostart server and stop it throu
 | --- | --- |
 | Desktop feature commits | Cancel/resume, model usage confirmation, Dashboard controls and memory refresh, built-in chat, Traveller removal, public downloads, autostart ownership, Linux CPU label and Vite watcher cleanup |
 | Existing Windows work | Editable paths, shared HF token handling and Windows process lifetime protection are retained |
-| Windows GPU probe | Still P1-02 milestone MS3 work; Dashboard refresh alone does not provide a CUDA device probe |
-| Windows login autostart | Still P1-02 milestone MS4 work; Linux systemd and macOS LaunchAgent handling are not Task Scheduler implementation |
+| Windows GPU probe | Since implemented: see [Windows serving](windows-serving.md#gpu-and-storage-reporting). At the transfer it was still P1-02 milestone MS3 work; Dashboard refresh alone does not provide a CUDA device probe |
+| Windows login autostart | Since implemented: see [Windows autostart and installation](windows-autostart.md). At the transfer it was still P1-02 milestone MS4 work; Linux systemd and macOS LaunchAgent handling are not Task Scheduler implementation |
 | Legacy shell work | Not imported; the source's new unified-memory context tiers are AMD-specific TUI behavior, not a Windows desktop feature |
 | MCP image support | Optional llama.cpp source patch preserved separately; requires engine and model qualification below |
 
 The obsolete `fedora-port-handoff.md` described an earlier, unmerged branch state. This document replaces it as the account of the later desktop transfer. The 12 desktop commits do not include the separate legacy context-tier change, documentation-only handoff cleanup, or engine image patch.
 
-Validation on the integrated branch: 165 Windows Rust tests passed, the native and frontend production builds passed, and Linux `cargo check --locked --offline` passed. A Windows walkthrough loaded a model from a network share, opened the built-in chat, displayed active-server and preset usage in the deletion confirmation, cancelled that confirmation, and stopped the server from the Dashboard. Linux/macOS runtime checks and the remaining Windows milestone acceptance are still due.
+Validation on the integrated branch: 165 Windows Rust tests passed, the native and frontend production builds passed, and Linux `cargo check --locked --offline` passed. A Windows walkthrough loaded a model from a network share, opened the built-in chat, displayed active-server and preset usage in the deletion confirmation, cancelled that confirmation, and stopped the server from the Dashboard. At the time, Linux/macOS runtime checks and the remaining Windows milestone acceptance were still due; the [README status table](../README.md#status) now says which release each platform's smoke test last passed on, and the checks still open are in [outstanding native checks](platform-parity.md#outstanding-native-checks).
 
 ## Optional MCP image patch
 

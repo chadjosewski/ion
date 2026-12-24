@@ -1,9 +1,12 @@
 # Windows process lifecycle
 
-This document covers the first implementation milestone of the Windows port.
-Engine pinning, authentication and GPU diagnostics are now implemented; see
-[Windows serving](windows-serving.md). Task Scheduler autostart and installer
-acceptance remain pending. The complete Windows port is not yet accepted.
+This document began with the first implementation milestone of the Windows
+port, process containment. Engine pinning, authentication and GPU diagnostics
+are implemented; see [Windows serving](windows-serving.md). The installer and
+the sign-in task ship in each Windows release (see the
+[README status table](../README.md#status)). Full and Extended Windows work
+keeps its own requirements in the [technical design index](sdd/README.md).
+Native checks still open are in [outstanding native checks](platform-parity.md#outstanding-native-checks).
 
 ## Engine ownership
 
@@ -164,6 +167,9 @@ Llama 3.1 8B Q4_K_M model before the kill. A native owner-PID socket collector
 was independently checked with IPv4 and IPv6 fixtures; earlier failed or
 interrupted collection attempts are excluded. Detailed evidence remains private.
 
-This verifies the windowed application's forced-exit behavior. A windowless
-release walkthrough, launcher containment and the sign-out/sign-in cycle remain
-separate acceptance checks.
+This verifies the windowed application's forced-exit behavior. As of
+November 6, 2026, a windowless release walkthrough, launcher containment and
+the sign-out/sign-in cycle remained separate acceptance checks; launcher
+containment has since passed at the Core wrap-up
+([Windows serving](windows-serving.md#verification-checkpoints--november-2026)),
+and the checks still open are in [outstanding native checks](platform-parity.md#outstanding-native-checks).

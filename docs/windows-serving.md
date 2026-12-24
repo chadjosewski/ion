@@ -1,8 +1,9 @@
 # Windows serving foundations
 
 The Windows serving work adds engine qualification, file-based authentication
-and discrete-GPU diagnostics. Full port acceptance also requires the later
-launcher, installer and cross-platform checks.
+and discrete-GPU diagnostics. The launcher and installer it was waiting on ship
+in each Windows release (see the [README status table](../README.md#status));
+native checks still open are in [outstanding native checks](platform-parity.md#outstanding-native-checks).
 
 ## Engine selection
 
@@ -93,7 +94,7 @@ uses the destination volume's caller-available space, including quotas, UNC and
 verbatim paths. An unverified space query refuses the download before creating
 its target file.
 
-## Verification checkpoint
+## Verification checkpoints — November 2026
 
 The November 6, 2026 Windows suite passed 210 tests; Linux's offline library
 suite passed 193. The Windows native and frontend builds passed. That
@@ -118,9 +119,9 @@ protection against future VRAM pressure.
 The 8B and default-Qwen Stop measurements met the 60-second sampling requirement.
 The weighted comparison exceeded that window by about one second and is not used
 for that timing requirement. WSL2 endpoint access remains pending the environment
-networking work. Launcher, release-console, installer and final cross-platform
-merge acceptance remain outstanding. ion was left open with the server stopped;
-Doctor then passed 10 checks with only the expected stopped-endpoint warning.
+networking work. At that point, launcher, release-console, installer and final
+cross-platform merge acceptance remained outstanding. ion was left open with
+the server stopped; Doctor then passed 10 checks with only the expected stopped-endpoint warning.
 
 The subsequent Core wrap-up passed 227 Windows tests and 209 Linux tests
 against 130 on the frozen Linux baseline. The installed NSIS launcher served
@@ -128,4 +129,5 @@ both models with authentication and released its engine and GPU allocation
 after forced launcher exit; full sample windows were 9.650 and 26.770 seconds.
 Silent unelevated install/uninstall/reinstall preserved configuration and engine
 data. This does not replace native UI Stop/close, task sign-in or macOS checks;
-see [Windows autostart and installation](windows-autostart.md) for current status.
+see [Windows autostart and installation](windows-autostart.md) for what
+followed and [outstanding native checks](platform-parity.md#outstanding-native-checks) for the checks still open.

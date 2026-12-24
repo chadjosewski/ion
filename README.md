@@ -16,6 +16,8 @@ v0.2.0 is the current release; v0.1.0 was the first. A platform is listed as rel
 | Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; v0.1.0 smoke-tested on Ubuntu 26.04 LTS, v0.2.0 not yet; see the [known issues](docs/install.md#known-issues) |
 | Linux (NVIDIA) | – | vLLM | planned; not in v0.2.0 |
 
+Native checks that no release smoke test covers yet are listed in [outstanding native checks](docs/platform-parity.md#outstanding-native-checks).
+
 The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
 
 The [technical design index](docs/sdd/README.md) owns the Windows Core, release
@@ -25,8 +27,9 @@ broader native-platform qualification remain separate from Windows Core acceptan
 Usability requests, and the native checks recorded for them, are in [UI/UX follow-ups](docs/ui-ux-follow-ups.md). The no-scroll redesign of Home, Doctor and Settings is described, with where the build differs from its design, in [the F2 UI redesign](docs/superpowers/specs/2026-12-17-f2-ui-redesign-design.md#as-built).
 
 The [Windows/Linux build checkpoint](docs/platform-parity.md#windowslinux-build-checkpoint--november-8-2026)
-tracks the same shared increment on CUDA and Vulkan targets, with native-runtime
-qualification kept explicit.
+of November 8, 2026, before the first release, recorded the same shared increment
+on CUDA and Vulkan targets; the native checks still open are in
+[outstanding native checks](docs/platform-parity.md#outstanding-native-checks).
 
 ion's desktop app includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the work it still lists.
 
@@ -54,12 +57,17 @@ Download the installer for your platform and `SHA256SUMS.txt` from the [GitHub R
 ## Architecture
 
 ```
-ion (Tauri desktop app)
-  React UI ── Tauri IPC ── Rust backend
-                              │  InferenceEngine trait: start, stop, probe
+ion (Tauri desktop app)                ion-llm --serve-preset <id> (sign-in launcher)
+  React UI ── Tauri IPC ── Rust backend (ion-llm-core) ──────┘
+                              │  InferenceEngine trait, one per OS:
+                              │    resolve_launch, discover models, catalog, readiness
                               ├── MLX (macOS)
                               └── llama.cpp (Linux, Windows)
                               │
+                              │  launch policy admission, then shared lifecycle code
+                              │  spawns the engine process and holds it; the desktop's
+                              │  exit watcher, or the sign-in launcher, stops and reaps it;
+                              │  ion-llm-core checks its readiness and status
                               ▼
                      engine subprocess ← http://127.0.0.1:8080/v1 ← clients
 ```
