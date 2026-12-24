@@ -1601,30 +1601,11 @@ async fn do_download(
     // 2. Pick the files and where they go
     let selected = select_files(&tree, quant);
     if let Some(q) = quant {
-        if !selected
-            .iter()
-            .any(|f| f.path.to_ascii_lowercase().ends_with(".gguf"))
-        {
+        if !quant_selects_gguf(&selected) {
             return Err(IonError::not_found(no_match_message(&tree, repo_id, q)));
         }
     }
-    let mut files = Vec::with_capacity(selected.len());
-    for entry in selected {
-        // ion's own file names in the folder; no model repo has them.
-        if switch::is_own_file(entry.path.as_ref()) {
-            continue;
-        }
-        let local = local_path_for(&target, &entry.path).ok_or_else(|| {
-            IonError::upstream(format!("Hugging Face lists an unsafe file path in {repo_id}. Choose another repository."), false)
-        })?;
-        files.push(PlannedFile {
-            repo_path: &entry.path,
-            local,
-            size: entry.size,
-            oid: entry.oid.as_deref(),
-            digest: verify::Digest::of(entry),
-        });
-    }
+    let mut files = planned_files(&selected, &target, repo_id)?;
     // The repo folder may itself link to another drive.
     let lands_on = if target.is_dir() { &target } else { &models };
     let mut notes = Vec::new();
@@ -1671,23 +1652,15 @@ async fn do_download(
     let needed = bytes_still_needed(&files, &steps)?;
     all_files_present(&steps)?;
     let total_files = files.len();
-    let overall_total = files.iter().try_fold(0u64, |total, file| {
-        total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
-            IonError::upstream("The repository's total download size is too large to verify. Choose a smaller download.".into(), false)
-        })
-    })?;
+    let overall_total = overall_total(&files)?;
     if !env.whole_folder && quant.is_none() {
-        let now = WholeRepoPlan {
-            total_files,
-            total_bytes: overall_total,
-            plan_id: whole_repo_plan_id(repo_id, &target, &download.commit, &files),
-            revision: download.commit.clone(),
-        };
-        if confirm != Some(&now) {
+        let commit = &download.commit;
+        let review = review_decision(repo_id, &target, commit, &files, overall_total, confirm);
+        if let Some(plan) = review {
             ensure_disk_space(lands_on, needed, env.available).await?;
             check_cancel(cancel)?;
             return Ok(DownloadOutcome::ConfirmAll {
-                plan: now,
+                plan,
                 changed: confirm.is_some(),
             });
         }

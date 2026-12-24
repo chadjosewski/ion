@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::hf_api::HfTreeEntry;
 use super::verify::{self, FileStep};
-use super::{is_imatrix, is_projector, is_small_metadata, split_shard};
+use super::{is_imatrix, is_projector, is_small_metadata, local_path_for, split_shard, switch};
 use crate::{IonError, IonResult};
 
 /// A whole-repo download as the user reviewed it: the commit `main` pointed
@@ -173,6 +173,14 @@ pub(super) fn select_files<'a>(
         .collect()
 }
 
+/// Whether the files selected for a quant hold a .gguf, not only the metadata
+/// that goes with one.
+pub(super) fn quant_selects_gguf(selected: &[&HfTreeEntry]) -> bool {
+    selected
+        .iter()
+        .any(|f| f.path.to_ascii_lowercase().ends_with(".gguf"))
+}
+
 /// "No .gguf files matching Q4_K_XL in …", pointing at the Unsloth Dynamic
 /// tag when only "UD-Q4_K_XL" files carry it.
 pub(super) fn no_match_message(tree: &[HfTreeEntry], repo_id: &str, quant: &str) -> String {
@@ -200,6 +208,62 @@ pub(super) struct PlannedFile<'a> {
     pub(super) oid: Option<&'a str>,
     /// The hash the repo lists for its content.
     pub(super) digest: Option<verify::Digest>,
+}
+
+/// Where each selected file goes in `target`. A path that could leave the
+/// folder is an error.
+pub(super) fn planned_files<'a>(
+    selected: &[&'a HfTreeEntry],
+    target: &Path,
+    repo_id: &str,
+) -> IonResult<Vec<PlannedFile<'a>>> {
+    let mut files = Vec::with_capacity(selected.len());
+    for entry in selected {
+        // ion's own file names in the folder; no model repo has them.
+        if switch::is_own_file(entry.path.as_ref()) {
+            continue;
+        }
+        let local = local_path_for(target, &entry.path).ok_or_else(|| {
+            IonError::upstream(format!("Hugging Face lists an unsafe file path in {repo_id}. Choose another repository."), false)
+        })?;
+        files.push(PlannedFile {
+            repo_path: &entry.path,
+            local,
+            size: entry.size,
+            oid: entry.oid.as_deref(),
+            digest: verify::Digest::of(entry),
+        });
+    }
+    Ok(files)
+}
+
+/// The bytes of all `files`, those already in place included. A size the repo
+/// does not list counts as 0.
+pub(super) fn overall_total(files: &[PlannedFile]) -> IonResult<u64> {
+    files.iter().try_fold(0u64, |total, file| {
+        total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
+            IonError::upstream("The repository's total download size is too large to verify. Choose a smaller download.".into(), false)
+        })
+    })
+}
+
+/// The whole-repo plan the user has yet to review, or None when `confirm` is
+/// that plan and the download may go ahead.
+pub(super) fn review_decision(
+    repo_id: &str,
+    target: &Path,
+    commit: &str,
+    files: &[PlannedFile],
+    total_bytes: u64,
+    confirm: Option<&WholeRepoPlan>,
+) -> Option<WholeRepoPlan> {
+    let now = WholeRepoPlan {
+        total_files: files.len(),
+        total_bytes,
+        plan_id: whole_repo_plan_id(repo_id, target, commit, files),
+        revision: commit.to_string(),
+    };
+    (confirm != Some(&now)).then_some(now)
 }
 
 /// No files need fetching or publishing.
@@ -267,3 +331,6 @@ pub(super) fn units(files: &[PlannedFile]) -> Vec<Vec<usize>> {
     };
     units.into_iter().map(places).collect()
 }
+
+#[cfg(test)]
+mod tests;
