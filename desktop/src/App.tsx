@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconRail } from "./components/IconRail";
 import { StatusBar } from "./components/StatusBar";
 import { Home } from "./pages/Home";
 import { Doctor } from "./pages/Doctor";
 import { Settings } from "./pages/Settings";
 import { useAppStore, type LogLine } from "./store/appStore";
-import { api, events } from "./api/tauri";
+import { api, events, type ServerStatus } from "./api/tauri";
 import { holdLiveLog, loadLogBacklog } from "./lib/serverLog";
 import { formatError } from "./lib/errorText";
 
@@ -47,11 +47,24 @@ export default function App() {
   const pollHost = server.config?.host ?? config.host;
   const pollPort = server.config?.port ?? config.port;
   const phase = server.phase;
+  // A server ion does not manage that answered on the port the poll followed before Home's
+  // configuration moved elsewhere: the status bar keeps naming it while it answers.
+  const [held, setHeld] = useState<{ host: string; port: number; status: ServerStatus } | null>(null);
+  const lastPoll = useRef<{ host: string; port: number; phase: string } | null>(null);
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
-    // A poll answered by ion's own server must not read as an external one.
-    if (phase === "stopped") setServerStatus(null);
+    const previous = lastPoll.current;
+    lastPoll.current = { host: pollHost, port: pollPort, phase };
+    if (phase === "stopped") {
+      // Only a move while ion's slot stayed stopped: the last answer then came from a server ion
+      // does not manage, not from ion's own server that has just exited.
+      const last = useAppStore.getState().serverStatus;
+      const moved = previous !== null && previous.phase === "stopped" && (previous.host !== pollHost || previous.port !== pollPort);
+      if (moved && last?.running && last.autostart == null) setHeld({ host: previous.host, port: previous.port, status: last });
+      // A poll answered by ion's own server must not read as an external one.
+      setServerStatus(null);
+    }
 
     const tick = async () => {
       if (inFlight) return;
@@ -64,6 +77,8 @@ export default function App() {
         if (current()) {
           setServerStatus(status);
           setStatusError(null);
+          // The polled port's own server is the one the bar names now.
+          if (status.running) setHeld(null);
         }
       } catch (e) {
         if (current()) {
@@ -82,6 +97,42 @@ export default function App() {
       clearInterval(id);
     };
   }, [setServerStatus, pollHost, pollPort, phase]);
+
+  // The held server is asked every 3s too, until it gives any other answer or an error, ion's slot
+  // leaves stopped, or the poll returns to its port.
+  const heldHost = held?.host ?? null;
+  const heldPort = held?.port ?? null;
+  useEffect(() => {
+    if (heldHost === null || heldPort === null) return;
+    if (phase !== "stopped" || (heldHost === pollHost && heldPort === pollPort)) {
+      setHeld(null);
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    // Only while this server is still held: the main poll may have let it go meanwhile.
+    const update = (status: ServerStatus | null) => setHeld((current) =>
+      current === null || current.host !== heldHost || current.port !== heldPort ? current
+        : status !== null && status.running && status.autostart == null ? { ...current, status } : null);
+    const tick = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const status = await api.checkServerStatus(heldHost, heldPort);
+        if (!cancelled) update(status);
+      } catch {
+        if (!cancelled) update(null);
+      } finally {
+        inFlight = false;
+      }
+    };
+    tick();
+    const id = setInterval(tick, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [heldHost, heldPort, phase, pollHost, pollPort]);
 
   // Subscribe to server log/lifecycle events from the Rust side. Events from
   // a previous server are stale and ignored, so a late exit cannot mark the
@@ -272,7 +323,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col bg-zinc-900 text-zinc-100 overflow-hidden">
-      <StatusBar errors={errors} />
+      <StatusBar errors={errors} held={held?.status ?? null} />
       <div className="flex flex-1 min-h-0">
         <IconRail />
         <main className="flex flex-1 min-w-0 min-h-0">

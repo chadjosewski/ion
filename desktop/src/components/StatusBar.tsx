@@ -10,11 +10,13 @@ import { fileName } from "./home/TopCard";
 export type StatusTone = "stopped" | "busy" | "unknown" | "running" | "external";
 
 /** What the bar says about the server. It reads only the server state and the status poll, so it
- *  names the running server whatever row Home has selected. */
+ *  names the running server whatever row Home has selected. `held` is the answer of a server ion
+ *  does not manage on the port the poll followed before Home's configuration moved elsewhere. */
 export function statusSummary(
   server: ServerState,
   status: ServerStatus | null,
   autostart: boolean,
+  held: ServerStatus | null = null,
 ): { tone: StatusTone; text: string } {
   if (server.phase !== "stopped") {
     const model = server.config ? fileName(server.config.model_path) : "";
@@ -26,6 +28,9 @@ export function statusSummary(
     const endpoint = server.config ? formatEndpoint(server.config.host, server.config.port) : status?.endpoint ?? "";
     const context = launchContext(server.launch);
     return { tone: "running", text: `Running · ${model} · ${endpoint}${context !== null ? ` · ctx ${context}` : ""}` };
+  }
+  if (!status?.running && held?.running && !held.autostart) {
+    return { tone: "external", text: `Server stopped · External server on ${held.endpoint}` };
   }
   if (!status?.running) return { tone: "stopped", text: "Server stopped · not listening" };
   if (autostart || status.autostart) {
@@ -53,18 +58,20 @@ const TEXT: Record<StatusTone, string> = {
 interface StatusBarProps {
   /** App-level failures to show beneath the bar. */
   errors?: string[];
+  /** A server ion does not manage that still answers on the port Home's configuration moved off. */
+  held?: ServerStatus | null;
 }
 
 /** The top bar: the server's state on the left, the hardware line on the right, app errors beneath.
  *  On macOS the bar is the overlay title bar's drag region. */
-export function StatusBar({ errors = [] }: StatusBarProps): JSX.Element {
+export function StatusBar({ errors = [], held = null }: StatusBarProps): JSX.Element {
   const server = useAppStore((s) => s.server);
   const status = useAppStore((s) => s.serverStatus);
   const platform = useAppStore((s) => s.platform);
   const platformError = useAppStore((s) => s.platformError);
   const overlayTitleBar = platform?.os === "macos";
   const short = useShortWindow();
-  const summary = statusSummary(server, status, status?.autostart != null);
+  const summary = statusSummary(server, status, status?.autostart != null, held);
   const dragStyle = overlayTitleBar ? ({ WebkitAppRegion: "drag" } as React.CSSProperties) : undefined;
 
   const lines = [
