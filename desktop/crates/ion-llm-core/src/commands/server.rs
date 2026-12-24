@@ -3961,12 +3961,15 @@ mod tests {
     #[tokio::test]
     async fn port_check_accepts_a_free_port() {
         let _no_forks = FORKS.write().await;
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        ensure_port_free("127.0.0.1", port).await.unwrap();
+        on_a_free_port(async |port| {
+            let taken = IonError::conflict(port_in_use_message("127.0.0.1", port));
+            match ensure_port_free("127.0.0.1", port).await {
+                Ok(()) => Some(()),
+                Err(error) if error.to_string() == taken.to_string() => None,
+                Err(error) => panic!("{error}"),
+            }
+        })
+        .await;
     }
 
     fn running_slot() -> (
@@ -4148,19 +4151,6 @@ mod tests {
         let _no_forks = FORKS.write().await;
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         let slot = Mutex::new(ServerSlot::default());
-        let port = free_port();
-        let clean = check_launch_in(
-            &ext,
-            &root,
-            &slot,
-            &fine_setup(),
-            &no_sign_in(),
-            config_on("127.0.0.1", port),
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(clean.decision, Decision::admit());
         let missing = setup::Setup::new(setup::SetupReads {
             engine: |_, _| {
                 Ok(Some(setup::Problem::Engine {
@@ -4170,17 +4160,38 @@ mod tests {
             },
             ..setup::SetupReads::fine()
         });
-        let check = check_launch_in(
-            &ext,
-            &root,
-            &slot,
-            &missing,
-            &no_sign_in(),
-            config_on("127.0.0.1", port),
-            false,
-        )
-        .await
-        .unwrap();
+        // The port step comes before the engine step: both checks need the
+        // port still free.
+        let check = on_a_free_port(async |port| {
+            let clean = check_launch_in(
+                &ext,
+                &root,
+                &slot,
+                &fine_setup(),
+                &no_sign_in(),
+                config_on("127.0.0.1", port),
+                false,
+            )
+            .await
+            .unwrap();
+            if reports_the_port_taken(&clean) {
+                return None;
+            }
+            assert_eq!(clean.decision, Decision::admit());
+            let check = check_launch_in(
+                &ext,
+                &root,
+                &slot,
+                &missing,
+                &no_sign_in(),
+                config_on("127.0.0.1", port),
+                false,
+            )
+            .await
+            .unwrap();
+            (!reports_the_port_taken(&check)).then_some(check)
+        })
+        .await;
         assert!(
             check.decision.is_refusal() && !check.decision.transient && !check.decision.blocks_save
         );
