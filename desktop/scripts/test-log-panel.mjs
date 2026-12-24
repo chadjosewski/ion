@@ -55,10 +55,9 @@ const append = useAppStore.getState().appendLog;
 await loadLogBacklog({ serverLog: async () => [{ id: null, stream: "stdout", message: "[ion] server ready", seq: 1 }, { id: null, stream: "stderr", message: "E failed", seq: 2 }] }, append, () => 7);
 assert.equal(useAppStore.getState().logs.length, 2);
 assert.equal(useAppStore.getState().logs[0].ts, 7);
-// a cleared log empties the store, and App.tsx wires the event to it
+// a cleared log empties the store (src/server-events.test.tsx sends the event to both windows)
 useAppStore.getState().clearLogs();
 assert.equal(useAppStore.getState().logs.length, 0);
-assert.match(read("../src/App.tsx"), /loadLogBacklog\(/);
 assert.match(read("../src/components/LogPanel.tsx"), /api\.clearServerLog\(/, "Clear clears the backend buffer");
 // markup
 const panel = renderToStaticMarkup(createElement(LogPanel, { collapsed: false, onToggle() {}, onPopOut() {}, autostart: false }));
@@ -171,13 +170,4 @@ assert.equal(store().logs.length, 500);
 assert.equal(store().logs[0].message, "1002", "the oldest line makes room");
 assert.equal(store().logs.findIndex((l) => l.seq === 1250), 248, "placed between 1249 and 1251");
 store().clearLogs();
-// both windows route live lines through the hold and release it whatever the backlog read does
-for (const file of ["../src/App.tsx", "../src/pages/LogWindow.tsx"]) {
-  const source = read(file);
-  assert.doesNotMatch(source, /onLog\(\s*\(evt\)\s*=>\s*appendLog/, `${file}: live lines wait for the backlog`);
-  assert.match(source, /onLog\(\(evt\) => \{ if \(!disposed\) live\.log\(evt\); \}\)/, file);
-  assert.match(source, /onLogCleared\(\(through\) => \{\s*if \(disposed\) return;\s*clearLogs\(through\);\s*live\.cleared\(through\);/, file);
-  assert.match(source, /loadLogBacklog\(api,[^)]*,\s*live\)/, file);
-  assert.match(source, /\.finally\(\(\)\s*=>\s*live\.release\(\[\]\)\)/, file);
-}
 console.log("log panel: ok");
