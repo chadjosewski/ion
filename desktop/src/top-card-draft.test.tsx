@@ -237,6 +237,26 @@ describe("the network access question", () => {
       expect(notice("bind")).toBeNull();
     });
 
+    it("goes with a new preset that was made, which is sent as confirmed only then", async () => {
+      const create = vi.spyOn(api, "createPreset").mockImplementation(async (_name, _model, _host, _port, _options, confirmed) =>
+        (confirmed ? { ...coding, id: "p9", host: "0.0.0.0" } : { status: "confirm_nonloopback" }));
+      const sent = () => create.mock.calls.map((call) => [call[0], call[2], call[5]]);
+      await renderCard({ card });
+      await press(buttonNamed("Save as new…"));
+      await act(async () => {
+        const name = container.querySelector<HTMLInputElement>('input[aria-label="Preset name"]')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "open");
+        name.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await press(buttonNamed("Save"));
+      expect(notice("bind")).not.toBeNull();
+      expect(sent()).toEqual([["open", "0.0.0.0", false]]);
+      await press(buttonNamed("Confirm save"));
+      expect(sent()).toEqual([["open", "0.0.0.0", false], ["open", "0.0.0.0", true]]);
+      expect(notice("bind")).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+    });
+
     it("goes with a save that was refused", async () => {
       await confirmSave(refused);
       expect(notice("save-refused")).not.toBeNull();
