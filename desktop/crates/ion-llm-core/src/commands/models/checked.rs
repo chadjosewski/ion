@@ -13,13 +13,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::delete_plan::{move_checked, sync_dir, tidy_download_dir};
+use super::download_plan::{units, PlannedFile};
 use super::hf_api::{open_from, HfTreeEntry};
 use super::switch::{self, in_use_or_io, Change, Journal, RealDisk};
 use super::transfer::{cancellable_network, check_cancel, write_download_stream};
 use super::verify::{file_step, is_users_edit, part_step, Digest, FileStep, Hasher};
 use super::{
     is_weight, local_path_for, mlx_folder, model_users, part_key, part_of, split_shard,
-    with_suffix, Env, Loaded, Manifest, PlannedFile, Progress, Stamp, Writing,
+    with_suffix, Env, Loaded, Manifest, Progress, Stamp, Writing,
 };
 use crate::error::ErrorCode;
 use crate::paths::store_lock::{lock_store, Store};
@@ -776,31 +777,6 @@ fn is_spelled(dir: &Path, path: &str) -> IonResult<bool> {
         folder.push(part);
     }
     Ok(true)
-}
-
-/// The files that change together, by their places in `files`: the shards of a
-/// split set, lowest first, or one file alone.
-pub(super) fn units(files: &[PlannedFile]) -> Vec<Vec<usize>> {
-    let mut units: Vec<Vec<(u32, usize)>> = Vec::new();
-    let mut sets = BTreeMap::new();
-    for (i, file) in files.iter().enumerate() {
-        let name = file.local.file_name().and_then(|name| name.to_str());
-        let Some(shard) = name.and_then(split_shard) else {
-            units.push(vec![(0, i)]);
-            continue;
-        };
-        let set: (Option<&Path>, _, _) = (file.local.parent(), shard.base, shard.total);
-        let unit = *sets.entry(set).or_insert_with(|| {
-            units.push(Vec::new());
-            units.len() - 1
-        });
-        units[unit].push((shard.index, i));
-    }
-    let places = |mut unit: Vec<(u32, usize)>| {
-        unit.sort();
-        unit.into_iter().map(|(_, i)| i).collect()
-    };
-    units.into_iter().map(places).collect()
 }
 
 /// Leave out the split sets the repo lists only in part: installing one would

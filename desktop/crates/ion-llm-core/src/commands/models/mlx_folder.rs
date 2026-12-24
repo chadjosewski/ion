@@ -8,9 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::MLX_METADATA;
+use super::download_plan::PlannedFile;
 use super::{
     is_delete_staging, is_downloading, is_mlx_model_dir, local_path_for, part_of, switch, Loaded,
-    LocalModel, Manifest, ModelEntry, PlannedFile, Stamp, MAX_SHARDS,
+    LocalModel, Manifest, ModelEntry, Stamp, MAX_SHARDS,
 };
 use crate::{IonError, IonResult};
 

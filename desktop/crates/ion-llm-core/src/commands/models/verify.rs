@@ -8,9 +8,10 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use super::download_plan::PlannedFile;
 use super::hf_api::HfTreeEntry;
 use super::transfer::check_cancel;
-use super::{is_weight, part_key, with_suffix, Manifest, PlannedFile, Stamp, METADATA_MAX_BYTES};
+use super::{is_weight, part_key, with_suffix, Manifest, Stamp, METADATA_MAX_BYTES};
 use crate::{IonError, IonResult};
 
 /// Files are hashed in blocks of this size; a cancel is seen after each.
