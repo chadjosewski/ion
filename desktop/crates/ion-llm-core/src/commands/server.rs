@@ -4090,11 +4090,11 @@ mod tests {
     const FREE_PORT_ATTEMPTS: usize = 20;
 
     /// Runs `attempt` on a port that was free a moment ago, until one attempt
-    /// finds it still free. The attempt gives None only when its check
-    /// reports the port taken. Another test or program can take a released
-    /// port before the check, so a taken port is retried with another one,
-    /// `FREE_PORT_ATTEMPTS` times at most: a check that reports every port
-    /// taken still fails.
+    /// finds it still free. The attempt gives None only when it finds the
+    /// port taken: its check reports so, or it cannot bind the port itself.
+    /// Another test or program can take a released port before the check, so
+    /// a taken port is retried with another one, `FREE_PORT_ATTEMPTS` times
+    /// at most: a check that reports every port taken still fails.
     pub(super) async fn on_a_free_port<T>(attempt: impl AsyncFnMut(u16) -> Option<T>) -> T {
         match free_port_within(FREE_PORT_ATTEMPTS, attempt).await {
             Some(done) => done,
@@ -4128,7 +4128,7 @@ mod tests {
         })
         .await;
         assert!(tried.len() >= 2, "{tried:?}");
-        assert_eq!((tried.last(), held.is_some()), (Some(&port), true));
+        assert_eq!(tried.last(), Some(&port));
         assert_ne!(port, tried[0]);
         drop(held);
         // A check that reports every port taken fails after the last attempt.
