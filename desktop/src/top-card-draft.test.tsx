@@ -216,6 +216,53 @@ describe("the network access question", () => {
     expect(first).toHaveBeenCalledTimes(1);
   });
 
+  describe("once it is answered", () => {
+    const card = configCard({ ...cfg, host: "0.0.0.0" });
+    const refused = { status: "refused", decision: { ...admit, outcome: "refuse", headline: "Not enough memory." } } as never;
+    /** Save to "coding-32k", its unconfirmed try answered with the question and the confirmed one with `answer`. */
+    async function confirmSave(answer: Awaited<ReturnType<typeof api.updatePreset>>) {
+      const update = vi.spyOn(api, "updatePreset").mockImplementation(async (_id, _name, _model, _host, _port, _options, confirmed) =>
+        (confirmed ? answer : { status: "confirm_nonloopback" }));
+      await renderCard({ card, saved: { ...cfg, host: "0.0.0.0", ctx_size: 4096 } });
+      await press(buttonNamed('Save to "coding-32k"'));
+      expect(notice("bind")).not.toBeNull();
+      expect(update.mock.calls.map((call) => call[6])).toEqual([false]);
+      await press(buttonNamed("Confirm save"));
+      expect(update.mock.calls.map((call) => [call[0], call[3], call[6]])).toEqual([["p1", "0.0.0.0", false], ["p1", "0.0.0.0", true]]);
+      expect(start).not.toHaveBeenCalled();
+    }
+
+    it("goes with a save that was made", async () => {
+      await confirmSave({ ...coding, host: "0.0.0.0" });
+      expect(notice("bind")).toBeNull();
+    });
+
+    it("goes with a save that was refused", async () => {
+      await confirmSave(refused);
+      expect(notice("save-refused")).not.toBeNull();
+      expect(notice("bind")).toBeNull();
+    });
+
+    it("goes with a Start that was made", async () => {
+      await renderCard({ card });
+      await press(buttonNamed("Start server"));
+      await press(buttonNamed("Confirm start"));
+      expect(starts()).toEqual([["0.0.0.0:8080", false], ["0.0.0.0:8080", true]]);
+      expect(notice("bind")).toBeNull();
+    });
+
+    it("goes with a Start that was refused", async () => {
+      await renderCard({ card });
+      await press(buttonNamed("Start server"));
+      expect(notice("bind")).not.toBeNull();
+      start.mockResolvedValue(refused);
+      await press(buttonNamed("Confirm start"));
+      expect(starts()).toEqual([["0.0.0.0:8080", false], ["0.0.0.0:8080", true]]);
+      expect(useAppStore.getState().startOutcome.refusal).not.toBeNull();
+      expect(notice("bind")).toBeNull();
+    });
+  });
+
   describe("of Start the previous configuration", () => {
     const before: ServerConfig = { ...cfg, model_path: "/m/b.gguf", host: "0.0.0.0", port: 9000 };
     async function askForPrevious() {
@@ -230,6 +277,15 @@ describe("the network access question", () => {
       await askForPrevious();
       await press(buttonNamed("Confirm start"));
       expect(start.mock.calls).toEqual([[before, false, "p7"], [before, true, "p7"]]);
+      expect(notice("bind")).toBeNull();
+    });
+
+    it("goes when the confirmed Start of it was refused", async () => {
+      await askForPrevious();
+      start.mockResolvedValue({ status: "refused", decision: { ...admit, outcome: "refuse", headline: "Not enough memory." } } as never);
+      await press(buttonNamed("Confirm start"));
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState().startOutcome.previous?.decision?.headline).toBe("Not enough memory.");
       expect(notice("bind")).toBeNull();
     });
 
