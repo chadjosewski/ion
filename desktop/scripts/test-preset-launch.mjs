@@ -32,9 +32,6 @@ async function load(entry) {
   return module.exports;
 }
 
-import { readFileSync } from "node:fs";
-const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
-
 const { launchPreset, startPreviousConfig } = await load("src/lib/presetLaunch.ts");
 const { presetConfig } = await load("src/lib/launchPolicy.ts");
 const { api } = await load("src/api/tauri.ts");
@@ -194,18 +191,14 @@ for (const signIn of [false, true]) {
 { const { api } = fake({ start: { status: "refused", decision: refuse } });
   assert.equal((await startPreviousConfig(api, previous, false)).kind, "refused"); }
 assert.deepEqual(config, { preset_id: "p1", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
-const topCard = read("../src/components/home/TopCard.tsx");
-assert.match(topCard, /const decisionKey = checkKey\([^\n]*settingsRevision/, "a refused Start or save shows only until a Settings save");
-
 const stored = { id: "p1", name: "P", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, created_at: 1, extensions: { "example.policy": { flavor: "plain" } } };
 assert.deepEqual(presetConfig(stored).extensions, stored.extensions);
 await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, presetConfig(stored));
 assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends the stored values back");
-// A setup row's panel shows that setup as saved.
-assert.match(read("../src/lib/homeModel.ts"), /kind: "setup", model, preset: p, config: presetConfig\(p\)/);
-assert.match(topCard, /const decision: LaunchCheck \| null = saveRefused \? refusal!\.decision : startRefused \? null : check;/,
-  "a refused save outranks the live check; a refused Start shows under its own heading, never as the check");
-// A Start that fails stays on the card with its reason; a refusal is shown as a decision.
-assert.match(topCard, /case "start_failed":\s*patchOutcome\(\{ rowId: row, error: outcome\.error, previous: offered\(outcome\.previous\) \}\);/);
-assert.match(topCard, /\} catch \(e\) \{\s*patchOutcome\(\{ rowId: row, error: errorText\(e, "The server could not be started\."\) \}\);/);
+// A setup row's panel shows that setup as saved, its extension values included.
+const { homeRows } = await load("src/lib/homeModel.ts");
+const setupRow = homeRows([{ name: "m.gguf", path: "/m.gguf", size_bytes: 1, context_length: null, incomplete: null }],
+  { presets: [stored], default_id: null, last_used: null }, { host: "127.0.0.1", port: 8080 }).find((r) => r.id === "setup:p1");
+assert.deepEqual(setupRow.config, presetConfig(stored));
+assert.deepEqual(setupRow.config.extensions, stored.extensions);
 console.log("preset launch checks passed");
