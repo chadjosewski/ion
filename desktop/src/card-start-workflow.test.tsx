@@ -2,9 +2,9 @@
 // The top card's server control, as Home drives it: a check answer for a configuration the panel has
 // since edited never enables Start; a Start clears the log before its launch, and a switch only once
 // its replacing check has let it stop the running server; a Start's outcome belongs to the row it was
-// made on; Stop goes to the server's owner; an unmounted card hears no more exits; and a Start holds
+// made on; Stop goes to the server's owner; a card's effect cleaned up hears no more exits; and a Start holds
 // the check queue, waits for it, launches, releases it and checks the card again, in that order.
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, events, type ExitEvent, type LaunchCheck, type LocalModel, type Preset, type ServerConfig, type ServerState } from "./api/tauri";
@@ -293,26 +293,59 @@ it("offers no Stop for a server ion does not manage", async () => {
 
 // ---- Exits after unmount ----
 
-it("removes its exit listeners when Home unmounts, including one registered only afterwards", async () => {
+/** Records each exit listener Home registers, with its registration held until the test answers it. */
+function heldRegistrations() {
   const listening = new Set<(event: ExitEvent) => void>();
-  const registrations: { handler: (event: ExitEvent) => void; registered: ReturnType<typeof deferred<() => void>> }[] = [];
+  const registrations: { handler: (event: ExitEvent) => void; answer(): void }[] = [];
   vi.mocked(events.onExited).mockImplementation((handler) => {
     listening.add(handler);
     const registered = deferred<() => void>();
-    registrations.push({ handler, registered });
+    registrations.push({ handler, answer: () => registered.resolve(() => { listening.delete(handler); }) });
     return registered.promise;
   });
+  return { listening, registrations };
+}
+
+it("removes its exit listener when Home unmounts", async () => {
+  const { listening, registrations } = heldRegistrations();
   await renderHome();
-  expect(registrations.length).toBeGreaterThan(0);
-  const unlisten = ({ handler }: { handler: (event: ExitEvent) => void }) => () => { listening.delete(handler); };
-  // One registration answers before the unmount, the others only after it.
-  const [early, ...late] = registrations;
-  await act(async () => early.registered.resolve(unlisten(early)));
+  expect(registrations).toHaveLength(1);
+  await act(async () => registrations[0].answer());
+  expect(listening.size).toBe(1);
   await act(async () => root.unmount());
-  for (const registration of late) registration.registered.resolve(unlisten(registration));
   await flush();
   expect(listening.size).toBe(0);
   root = createRoot(container);
+});
+
+it("removes an exit listener whose registration answers only after Home unmounted", async () => {
+  const { listening, registrations } = heldRegistrations();
+  await renderHome();
+  expect(registrations).toHaveLength(1);
+  await act(async () => root.unmount());
+  await act(async () => registrations[0].answer());
+  await flush();
+  expect(listening.size).toBe(0);
+  root = createRoot(container);
+});
+
+it("ignores an exit heard by the listener of an effect already cleaned up", async () => {
+  const handlers: ((event: ExitEvent) => void)[] = [];
+  vi.mocked(events.onExited).mockImplementation(async (handler) => { handlers.push(handler); return () => {}; });
+  // StrictMode runs the card's effects, cleans them up and runs them again: the first listener
+  // belongs to the cleaned-up effect.
+  await act(async () => root.render(<StrictMode><Home /></StrictMode>));
+  await flush();
+  await flush();
+  expect(handlers).toHaveLength(2);
+  const exited: ExitEvent = { id: useAppStore.getState().server.id, code: 1, signal: null, message: "exited with code 1" };
+  const exitNotice = () => container.querySelector('[data-notice="exit"]');
+  await act(async () => handlers[0](exited));
+  await flush();
+  expect(exitNotice()).toBeNull();
+  await act(async () => handlers[1](exited));
+  await flush();
+  expect(exitNotice()?.textContent).toContain("The server stopped: exited with code 1.");
 });
 
 // ---- The order of a Start's calls ----
