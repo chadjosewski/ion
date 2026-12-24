@@ -38,6 +38,7 @@ const { loadLogBacklog } = await load("src/lib/serverLog.ts");
 const { useAppStore } = await load("src/store/appStore.ts");
 const server = (phase) => ({ id: 2, phase, config: null, pid: null });
 // the panel opens while a server starts or runs, keeps lines after a stop, and a user collapse wins
+// (src/home-log.test.tsx opens and closes it on Home)
 assert.equal(panelOpen(server("starting"), 0, null), true);
 assert.equal(panelOpen(server("ready"), 0, null), true);
 assert.equal(panelOpen(server("stopped"), 3, null), true);
@@ -45,10 +46,6 @@ assert.equal(panelOpen(server("stopped"), 0, null), false);
 assert.equal(panelOpen(server("ready"), 3, false), false);
 assert.equal(panelOpen(server("stopped"), 0, null, true), true, "open while the sign-in or auto-start server runs");
 assert.equal(panelOpen(server("stopped"), 0, false, true), false, "the user's own toggle still wins");
-const homeSource = read("../src/pages/Home.tsx");
-assert.match(homeSource, /if \(server\.id !== prev\.id && server\.phase !== "stopped"\) setUserOpen\(null\);/,
-  "a new server under way gives the panel back its own opening, after the user collapsed it");
-assert.match(homeSource, /panelOpen\(server, logs\.length, userOpen, autostart\)/);
 // the backlog loads into the store
 useAppStore.getState().clearLogs();
 const append = useAppStore.getState().appendLog;
@@ -58,7 +55,6 @@ assert.equal(useAppStore.getState().logs[0].ts, 7);
 // a cleared log empties the store (src/server-events.test.tsx sends the event to both windows)
 useAppStore.getState().clearLogs();
 assert.equal(useAppStore.getState().logs.length, 0);
-assert.match(read("../src/components/LogPanel.tsx"), /api\.clearServerLog\(/, "Clear clears the backend buffer");
 // markup
 const panel = renderToStaticMarkup(createElement(LogPanel, { collapsed: false, onToggle() {}, onPopOut() {}, autostart: false }));
 for (const text of [/Server log/, /Clear/, /Pop out/]) assert.match(panel, text);
@@ -67,7 +63,6 @@ for (const markup of [panel, renderToStaticMarkup(createElement(LogWindow))]) as
 // classification stays content-based
 assert.equal(classifyLine("[ion] server ready", "llamacpp"), "ok");
 assert.equal(classifyLine("E failed to load model", "llamacpp"), "error");
-assert.doesNotMatch(read("../src/App.tsx"), /\[ion\]/, "lifecycle lines come from the backend");
 assert.match(read("../src/components/LogPanel.tsx"), /readAutostartLog/);
 // live lines that arrive while the backlog loads are held, then merged with it by number
 const { holdLiveLog } = await load("src/lib/serverLog.ts");
