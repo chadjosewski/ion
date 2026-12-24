@@ -1,7 +1,7 @@
-// Checks the packaging configuration (SDD-02 FR-15) against the code it relies
-// on: the per-OS bundle targets, the license and notices the bundles carry,
-// and that the NSIS hooks name the task, files and folder that task.rs uses,
-// so a rename on one side cannot silently break autostart across upgrades.
+// Checks the packaging configuration (SDD-02 FR-15): the per-OS bundle targets,
+// the license and notices the bundles carry, and the NSIS hooks. That the hooks
+// and task.rs agree, so a rename on one side cannot silently break autostart
+// across upgrades, is checked by the cargo tests in task.rs, which read the hooks.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -79,31 +79,17 @@ assert.match(metainfo, new RegExp(`<id>${json("tauri.conf.json").identifier.repl
 assert.match(metainfo, /<launchable type="desktop-id">ion-llm\.desktop<\/launchable>/);
 assert.match(metainfo, new RegExp(`<summary>${json("tauri.conf.json").bundle.shortDescription}</summary>`));
 
-// The hooks and task.rs agree on the task name, the record and its folder, and
-// the hidden mode the hooks run. scripts/test-installer-hooks.mjs runs the hooks.
+// The names the hooks use for the task, ion's record and its folder.
+// scripts/test-installer-hooks.mjs runs the hooks.
 const hooks = readFileSync(hooksPath, "utf8");
-const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
-assert.match(task, /format!\("ion Server \(\{username\}\)"\)/);
 assert.match(hooks, /StrCpy \$R1 "ion Server \(\$R1\)"/);
 assert.match(hooks, /ReadEnvStr \$R1 USERNAME/);
+// On purpose a check of task.rs's text: the name comes from a PowerShell script,
+// and a test of its answer would have to start PowerShell.
+const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
 assert.match(task, /\$env:USERNAME/, "task.rs names the task after USERNAME");
-assert.ok(task.includes('"autostart.json"'), "task.rs writes autostart.json");
 assert.ok(hooks.includes("${ION_DATA_DIR}\\autostart.json"), "the hooks look for ion's record");
 assert.ok(hooks.includes('!define ION_DATA_DIR "$LOCALAPPDATA\\com.ion-llm.app"'));
-assert.match(read(desktop, "crates", "ion-llm-core", "src", "paths", "data_root.rs"), /config_local_dir\(\)/);
-// The hidden mode: its name, its operations, its exit codes and its time.
-const mode = task.match(/INSTALLER_MODE: &str = "([^"]+)"/)[1];
-assert.ok(hooks.includes(`'"\${EXE}" ${mode} \${OPERATION} "$INSTDIR\\\${MAINBINARYNAME}.exe"'`), "the hooks run task.rs's mode");
-for (const operation of ["end", "remove", "restore"]) {
-  assert.ok(task.includes(`Some("${operation}") => InstallerOperation::`), `task.rs knows ${operation}`);
-}
-for (const [outcome, define] of [["Changed", "CHANGED"], ["Nothing", "NOTHING"], ["NotIons", "NOT_IONS"], ["Failed", "FAILED"]]) {
-  const code = task.match(new RegExp(`^ +${outcome} = (\\d+),$`, "m"))[1];
-  assert.match(hooks, new RegExp(`^!define ION_TASK_${define} ${code}\\r?$`, "m"), `${outcome} is ${code} in the hooks`);
-}
-const toolSeconds = Number(task.match(/const TOOL_TIMEOUT: .*from_secs\((\d+)\)/)[1]);
-const hookTimeout = Number(hooks.match(/!define ION_TASK_TIMEOUT (\d+)/)[1]);
-assert.ok(hookTimeout > 3 * toolSeconds * 1000, "the hooks outwait the mode's three tools");
 // The body of `!macro name`, up to its !macroend.
 const macro = (name) => {
   const match = hooks.match(new RegExp(`^!macro ${name}\\r?\\n([\\s\\S]*?)^!macroend`, "m"));

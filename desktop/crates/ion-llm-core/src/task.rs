@@ -1286,7 +1286,9 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
 
     #[cfg(test)]
     mod tests {
+        use super::super::tests::{hook_define, hook_lines};
         use super::*;
+        use std::collections::BTreeSet;
 
         const INSTALLED_EXE: &str = r"C:\Users\O'Neil & Co\AppData\Local\ion\ion-llm.exe";
 
@@ -1679,6 +1681,96 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             assert_eq!(
                 installer_dispatch(["--installer-task".into(), "run".into(), "x".into()]),
                 Some(12)
+            );
+        }
+
+        /// `hooks.nsh` runs one command. Its words, as Windows splits them, are
+        /// what this mode reads, for each operation a hook asks for.
+        #[test]
+        fn the_installer_mode_answers_every_command_the_hooks_run() {
+            let commands: Vec<&str> = hook_lines()
+                .filter(|line| line.starts_with("nsExec::"))
+                .map(|line| line.split('\'').nth(1).expect("a quoted command"))
+                .collect();
+            let [command] = commands[..] else {
+                panic!("the hooks run {commands:?}");
+            };
+            let asked: BTreeSet<&str> = hook_lines()
+                .filter_map(|line| line.strip_prefix("!insertmacro ION_TASK "))
+                .map(|call| call.rsplit(' ').next().unwrap())
+                .collect();
+            let known = [
+                ("end", InstallerOperation::End),
+                ("remove", InstallerOperation::Remove),
+                ("restore", InstallerOperation::Restore),
+            ];
+            assert_eq!(asked, known.map(|(word, _)| word).into());
+            let folder = INSTALLED_EXE.strip_suffix(r"\ion-llm.exe").unwrap();
+            for (word, operation) in known {
+                let command = command
+                    .replace("${EXE}", INSTALLED_EXE)
+                    .replace("${OPERATION}", word)
+                    .replace("$INSTDIR", folder)
+                    .replace("${MAINBINARYNAME}", "ion-llm");
+                let mut quoted = false;
+                let mut words = command
+                    .split(|c| {
+                        quoted ^= c == '"';
+                        c == ' ' && !quoted
+                    })
+                    .map(|word| OsString::from(word.trim_matches('"')));
+                assert_eq!(words.next().unwrap(), INSTALLED_EXE);
+                // Only read as arguments: running the mode asks the real task.
+                assert_eq!(
+                    installer_args(&words.collect::<Vec<_>>()),
+                    Some(Some((operation, INSTALLED_EXE))),
+                    "{command}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_installer_outcomes_are_the_exit_codes_the_hooks_read() {
+            // The hooks name no code for Unread: they treat any other answer so.
+            for (name, outcome) in [
+                ("ION_TASK_CHANGED", InstallerOutcome::Changed),
+                ("ION_TASK_NOTHING", InstallerOutcome::Nothing),
+                ("ION_TASK_NOT_IONS", InstallerOutcome::NotIons),
+                ("ION_TASK_FAILED", InstallerOutcome::Failed),
+            ] {
+                assert_eq!(hook_define(name), (outcome as i32).to_string(), "{name}");
+            }
+        }
+
+        #[test]
+        fn the_hooks_look_for_the_record_ion_reads() {
+            let looked_for: BTreeSet<&str> = hook_lines()
+                .filter_map(|line| line.strip_prefix("${If} ${FileExists} "))
+                .map(|path| path.trim_matches('"'))
+                .collect();
+            assert_eq!(looked_for.len(), 1, "{looked_for:?}");
+            let path = looked_for.first().unwrap();
+            let file = path.strip_prefix(r"${ION_DATA_DIR}\").unwrap();
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            assert!(read_binding(&root).unwrap().is_some());
+            fs::remove_file(data_dir(&root).unwrap().join(file)).unwrap();
+            assert!(read_binding(&root).unwrap().is_none(), "ion reads {file}");
+        }
+
+        #[test]
+        fn the_hooks_look_in_the_folder_ion_keeps_its_data_in() {
+            // A run that denies known folders cannot look this one up.
+            if std::env::var_os("ION_DENY_KNOWN_FOLDERS").is_some() {
+                return;
+            }
+            // Resolved only: nothing in the user's own folder is touched.
+            let local = std::env::var("LOCALAPPDATA").unwrap();
+            let hooks = hook_define("ION_DATA_DIR").replace("$LOCALAPPDATA", &local);
+            let ion = data_dir(&DataRoot::KnownFolders).unwrap();
+            assert!(
+                same_path(&hooks, &ion.to_string_lossy()),
+                "the hooks look in {hooks}, ion in {}",
+                ion.display()
             );
         }
 
@@ -2406,6 +2498,42 @@ mod tests {
     }
 
     use super::*;
+
+    /// The lines of the installer's hooks, trimmed, without the comments.
+    pub(super) fn hook_lines() -> impl Iterator<Item = &'static str> {
+        include_str!("../../../src-tauri/windows/hooks.nsh")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with(';'))
+    }
+
+    /// What the installer's hooks define `name` as, without its quotes.
+    pub(super) fn hook_define(name: &str) -> &'static str {
+        let values: Vec<&str> = hook_lines()
+            .filter_map(|line| line.strip_prefix("!define ")?.split_once(' '))
+            .filter(|(defined, _)| *defined == name)
+            .map(|(_, value)| value.trim_matches('"'))
+            .collect();
+        let [value] = values[..] else {
+            panic!("the hooks define {name} as {values:?}");
+        };
+        value
+    }
+
+    #[test]
+    fn the_installer_hooks_outwait_the_three_tools_the_hidden_mode_runs() {
+        let waits: u128 = hook_define("ION_TASK_TIMEOUT").parse().unwrap();
+        assert!(waits > 3 * TOOL_TIMEOUT.as_millis(), "{waits} ms");
+    }
+
+    #[test]
+    fn the_installer_hooks_name_the_task_as_ion_does() {
+        let names: Vec<String> = hook_lines()
+            .filter_map(|line| line.strip_prefix("StrCpy $R1 "))
+            .map(|name| name.trim_matches('"').replace("$R1", "Fixture User"))
+            .collect();
+        assert_eq!(names, [task_name("Fixture User").unwrap()]);
+    }
 
     #[test]
     fn a_record_is_taken_at_its_word_only_when_nothing_contradicts_it() {
