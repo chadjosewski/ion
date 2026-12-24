@@ -290,3 +290,6 @@ pub(crate) fn refuse_incomplete(model: &Path) -> IonResult<()> {
         name.to_string_lossy()
     )))
 }
+
+#[cfg(test)]
+mod tests;

@@ -963,3 +963,6 @@ fn mismatch(name: &str, digest: &Digest, actual: &str) -> IonError {
     )
     .with_details(details.map(|(key, hash)| (key.into(), hash.into())).into_iter().collect())
 }
+
+#[cfg(test)]
+mod tests;
