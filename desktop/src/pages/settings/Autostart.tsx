@@ -24,7 +24,7 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
   rebindNote, installDecision, launcherRefusal, policyStop, policyStopError, acknowledgeError, policyStopRefreshing, acknowledging,
   onInstall, onRemove, onRecovery, onTaskStatus, onRebind, onAcknowledge, onRefreshPolicyStop, onRetryPresets }: {
   agent: AutostartStatus | null;
-  /** The status read failed; the page's error says why. */
+  /** The status could not be read: the page's error says why, or the note of a refused install. */
   unread: boolean;
   busy: boolean;
   pathsBusy: boolean;
@@ -65,6 +65,17 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
     agent?.installed && agent.unit && isFailing(agent.unit)
       ? describeFailure(agent, agent.unit, launcherRefusal)
       : null;
+  // The last install's refusal or note, or Stop's. It shows even when the status could not be read.
+  const installAnswer = (
+    <>
+      {installDecision && <div className="mb-4 short:mb-1.5"><DecisionPanel decision={installDecision} /></div>}
+      {installNote && (
+        <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2 short:mb-1.5 short:p-1.5">
+          <FullText lines={lines} text={installNote} />
+        </div>
+      )}
+    </>
+  );
 
   return (
     <SectionCard title="Auto-start on login" help={help}>
@@ -189,12 +200,7 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
             busy={acknowledging}
             onAcknowledge={onAcknowledge}
           />
-          {installDecision && <div className="mb-4 short:mb-1.5"><DecisionPanel decision={installDecision} /></div>}
-          {installNote && (
-            <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2 short:mb-1.5 short:p-1.5">
-              <FullText lines={lines} text={installNote} />
-            </div>
-          )}
+          {installAnswer}
           {presetError ? (
             <div role="alert" className="flex items-start gap-2 text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 short:p-1.5">
               <FullText lines={lines} text={`Could not load saved presets: ${presetError}`} />
@@ -236,13 +242,16 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
           </div>
         </>
       ) : unread ? (
-        <div className="flex items-center justify-between gap-4 text-xs text-zinc-500">
-          The auto-start status could not be read.
-          <button type="button" onClick={() => onTaskStatus()} disabled={busy || pathsBusy}
-            className="px-3 py-1.5 short:py-1 text-xs text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
-            Refresh status
-          </button>
-        </div>
+        <>
+          {installAnswer}
+          <div className="flex items-center justify-between gap-4 text-xs text-zinc-500">
+            The auto-start status could not be read.
+            <button type="button" onClick={() => onTaskStatus()} disabled={busy || pathsBusy}
+              className="px-3 py-1.5 short:py-1 text-xs text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
+              Refresh status
+            </button>
+          </div>
+        </>
       ) : (
         <div className="text-xs text-zinc-500">Loading…</div>
       )}
