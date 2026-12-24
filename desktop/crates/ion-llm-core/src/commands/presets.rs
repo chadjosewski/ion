@@ -1678,11 +1678,13 @@ mod tests {
     const WRITER_DIR: &str = "ION_PRESET_WRITER_DIR";
     const WRITER_ID: &str = "ION_PRESET_WRITER_ID";
     const WRITES: usize = 50;
+    /// Two-writer runs tried before the test gives up on seeing contention.
+    const WRITER_RUNS: usize = 5;
 
     /// The child half of `fr1_two_processes_writing_50_presets_each_lose_none`:
-    /// once both writers are ready, 50 preset creations through the data
-    /// root, with ids `c<writer>-<n>`. Without the parent's variables it does
-    /// nothing.
+    /// once the parent's `go` file appears, 50 preset creations through the
+    /// data root, with ids `c<writer>-<n>`. Without the parent's variables it
+    /// does nothing.
     #[test]
     fn fr1_preset_writer_child() {
         let Some(dir) = std::env::var_os(WRITER_DIR).map(PathBuf::from) else {
@@ -1691,8 +1693,14 @@ mod tests {
         let writer = std::env::var(WRITER_ID).unwrap();
         let root = crate::paths::root_tests::fixed(&dir);
         fs::write(dir.join(format!("ready-{writer}")), b"").unwrap();
-        for other in ["0", "1"] {
-            crate::paths::store_lock::tests::wait_for(&dir.join(format!("ready-{other}")));
+        // Both writers spin rather than sleep, so they leave the barrier
+        // together: 50 uncontended writes can take under 10 ms, less than one
+        // sleeping poll's wake-up delay on a loaded machine.
+        let go = dir.join("go");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !go.exists() {
+            assert!(std::time::Instant::now() < deadline, "go never appeared");
+            std::hint::spin_loop();
         }
         for n in 0..WRITES {
             let mut preset = fixture("127.0.0.1");
@@ -1705,11 +1713,11 @@ mod tests {
         fs::write(dir.join(format!("done-{writer}")), b"").unwrap();
     }
 
-    /// SDD-03 FR-1: two processes on one data folder each create 50 presets
-    /// and the store keeps all 100.
-    #[test]
-    fn fr1_two_processes_writing_50_presets_each_lose_none() {
-        use crate::paths::store_lock::tests::{finish_child, spawn_child};
+    /// One run of two writer processes on a fresh data folder: every preset
+    /// is kept and no temporary file is left. Returns each writer's lock
+    /// waits.
+    fn two_writers_lose_none() -> Vec<u64> {
+        use crate::paths::store_lock::tests::{finish_child, spawn_child, wait_for};
         const CHILD: &str = "commands::presets::tests::fr1_preset_writer_child";
         let dir = TempDir::new("fr1-two-writers");
         let children: Vec<_> = ["0", "1"]
@@ -1724,6 +1732,10 @@ mod tests {
             })
             .into_iter()
             .collect();
+        for writer in ["0", "1"] {
+            wait_for(&dir.path().join(format!("ready-{writer}")));
+        }
+        fs::write(dir.path().join("go"), b"").unwrap();
         for child in children {
             let (status, stderr) = finish_child(child, CHILD, std::time::Duration::from_secs(120));
             assert!(status.success(), "{stderr}");
@@ -1734,7 +1746,8 @@ mod tests {
                 dir.path().join(format!("done-{writer}")).exists(),
                 "writer {writer} ran its fixture"
             );
-            waits.push(fs::read_to_string(dir.path().join(format!("waits-{writer}"))).unwrap());
+            let count = fs::read_to_string(dir.path().join(format!("waits-{writer}"))).unwrap();
+            waits.push(count.trim().parse::<u64>().unwrap());
         }
         let store = list_presets_readonly(&crate::paths::root_tests::fixed(dir.path())).unwrap();
         let ids: std::collections::BTreeSet<_> = store
@@ -1755,13 +1768,29 @@ mod tests {
             ["presets.json", "presets.lock"],
             "no temporary file is left"
         );
-        eprintln!("lock waits by writer: {}", waits.join(", "));
-        // The writers did contend: at least one waited for the other's lock.
-        let waited: u64 = waits
-            .iter()
-            .map(|count| count.trim().parse::<u64>().unwrap())
-            .sum();
-        assert!(waited > 0, "the writers never contended");
+        waits
+    }
+
+    /// SDD-03 FR-1: two processes on one data folder each create 50 presets
+    /// and the store keeps all 100.
+    ///
+    /// Every run must keep all 100. The writers must also have contended, so
+    /// at least one waited for the other's lock. A loaded machine can still
+    /// run them back to back, so the test tries at most `WRITER_RUNS` runs and
+    /// fails only if none of them contended.
+    #[test]
+    fn fr1_two_processes_writing_50_presets_each_lose_none() {
+        let mut runs = Vec::new();
+        for run in 1..=WRITER_RUNS {
+            let waits = two_writers_lose_none();
+            eprintln!("run {run}: lock waits by writer: {waits:?}");
+            let contended = waits.iter().sum::<u64>() > 0;
+            runs.push(waits);
+            if contended {
+                return;
+            }
+        }
+        panic!("the writers never contended in {WRITER_RUNS} runs: {runs:?}");
     }
 
     #[test]
