@@ -259,3 +259,19 @@ it("changes neither the row nor the list when the save fails or is refused after
   expect(container.textContent).not.toContain("Context too large.");
   expect(listed(MADE)).toBe(false);
 });
+
+it("stays on the row, unlisted, and says why when the save is refused or fails there", async () => {
+  await renderHome(A);
+  const refused = heldCreate();
+  await saveAs("Save as preset…");
+  await refused.answered({ status: "refused", decision: { ...admit, outcome: "refuse", headline: "Context too large." } } as Created);
+  expect(selectedId()).toBe(A);
+  expect(container.textContent).toContain("Context too large.");
+
+  const failing = heldCreate();
+  await saveAs("Save as preset…");
+  await failing.failed(new Error("disk full"));
+  expect(selectedId()).toBe(A);
+  expect(container.textContent).toContain("disk full");
+  expect(listed(MADE)).toBe(false);
+});
