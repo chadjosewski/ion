@@ -170,6 +170,8 @@ pub(crate) mod macos {
         assert_eq!(args[1], "-c");
         assert_eq!(args[3].to_string_lossy(), std::process::id().to_string());
         assert!(args[2].to_string_lossy().contains("runpy.run_module"));
+        // The brand is lowercase, also in the message a changed parent prints.
+        assert!(!args[2].to_string_lossy().contains("Ion"));
         let mut command = vec!["python3".into()];
         command.extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
         assert!(super::is_mlx_bootstrap(&command));
