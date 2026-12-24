@@ -17,6 +17,14 @@ All notable changes to ion are recorded here. The format follows
   required environment: a clean Windows PC without developer tools or the
   VC++ runtime, a Windows standard account, a Windows administrator, Ubuntu
   GNOME, Fedora and macOS.
+- On Linux, a PC with an NVIDIA GPU and no AMD GPU, such as a laptop with
+  Intel graphics and an NVIDIA GPU, shows one orange line in the status bar
+  and a **GPU support** warning in Doctor's Hardware column: "NVIDIA GPUs are
+  not supported on Linux yet; ion for Linux supports AMD GPUs". Doctor adds
+  that ion for Linux is tested only on AMD GPUs through Vulkan, and that a
+  Vulkan build of llama.cpp may run but ion does not test it. ion reads each
+  GPU's vendor from `/sys/class/drm` or from `vulkaninfo`; when neither gives
+  the NVIDIA GPU's vendor, no notice shows.
 
 ### Changed
 
@@ -80,6 +88,20 @@ All notable changes to ion are recorded here. The format follows
   drops the oldest lines first. Before, only the number of lines was limited.
   A single line of ion's own longer than 32 KiB is cut, ending in
   `… [cut by ion]`.
+- The Windows setup file and its uninstaller show the ion icon instead of the
+  generic installer icon.
+- On Linux, the auto-start unit ion writes is now described in lowercase, as
+  "ion preset launcher". A unit an earlier version of ion installed stays
+  recognized as ion's. It keeps its "Ion preset launcher" description until
+  ion re-binds the service, for example for a new auto-start default, or it
+  is removed and installed again. v0.2.0 does not accept the new unit and
+  reports its binding as invalid, so remove auto-start before going back to
+  v0.2.0.
+- On a Mac, the message an MLX engine prints when its parent or process group
+  changed before startup now begins with "ion", lowercase. v0.2.0 does not
+  recognize an MLX server that this version started, so it would not protect
+  that server's model from being deleted: stop MLX servers before going back
+  to v0.2.0.
 
 ### Fixed
 
@@ -251,6 +273,16 @@ All notable changes to ion are recorded here. The format follows
   the server and offers only **Cancel**. Before, a preset or Settings entry
   added after the confirmation opened was broken without being named. Renaming
   a preset alone does not ask again.
+- The server log on Home shows its newest line again when you come back from
+  another page. Before, lines that came while Doctor or Settings showed could
+  stay out of view until the next line came. A log you scrolled up is not
+  moved to its end.
+- When the **Port** in Home's configuration moves off the port of a server ion
+  does not manage, the status bar keeps naming that server, for example
+  "Server stopped · External server on 127.0.0.1:8080". Before, it said
+  "Server stopped · not listening" while that server still answered. The line
+  stays until that server stops answering, ion's own server starts, a server
+  answers on the new port, or **Port** goes back to that server's port.
 
 ## [0.2.0] - 2026-12-20
 
