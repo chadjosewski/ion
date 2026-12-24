@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { api, events, type LocalModel, type Preset } from "./api/tauri";
+import { api, events, type HardwareInfo, type LocalModel, type Preset } from "./api/tauri";
 import { SHORT_WINDOW } from "./lib/shortWindow";
 import { TOP_ROW_MIN, TOP_ROW_TALL } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
@@ -57,6 +57,7 @@ const divider = (orientation: "vertical" | "horizontal") =>
 const logToggle = () => [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Server log"))!;
 
 it("splits the left side between the server panel and the log, and gives Your models the whole right side", async () => {
+  vi.spyOn(api, "getHardwareInfo").mockResolvedValue({ gpus: [], total_memory_gb: 16, free_memory_gb: 8 } as unknown as HardwareInfo);
   await act(async () => root.render(<App />));
   await flush();
   await flush();
@@ -67,6 +68,9 @@ it("splits the left side between the server panel and the log, and gives Your mo
   expect(left.contains(divider("horizontal"))).toBe(true);
   expect(divider("horizontal").previousElementSibling!.querySelector('[role="tablist"]')).not.toBeNull();
   expect(divider("horizontal").nextElementSibling!.contains(logToggle())).toBe(true);
+  // The hardware reading is the status bar's: Home shows none.
+  expect(container.textContent).toContain("RAM 8.0/16.0 GB free");
+  expect(container.querySelector("[data-page='home']")!.textContent).not.toContain("RAM");
 });
 
 it("keeps the log in place while the models and presets are still being read", async () => {
