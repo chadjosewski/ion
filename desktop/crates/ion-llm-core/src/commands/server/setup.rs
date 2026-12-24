@@ -398,7 +398,14 @@ mod tests {
             );
             drop(held);
             match setup.refusal(&root, &config, &slot, None).await.unwrap() {
-                Some(refusal) if refusal.findings[0].field == "port" => None,
+                Some(refusal)
+                    if refusal
+                        .findings
+                        .first()
+                        .is_some_and(|finding| finding.field == "port") =>
+                {
+                    None
+                }
                 refusal => {
                     assert!(refusal.is_none(), "{refusal:?}");
                     Some(port)
