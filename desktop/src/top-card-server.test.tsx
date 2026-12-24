@@ -114,6 +114,26 @@ it("keeps what the last Start left while the same server stops", async () => {
   expect(offerShown()).toBe(true);
 });
 
+it("ends a started Start's steps once its server is under way, so they do not come back when it ends", async () => {
+  vi.spyOn(api, "startServer").mockResolvedValue({ status: "started", server_id: 1 } as never);
+  await renderHome();
+  await click(rowButton("setup:p1"));
+  await vi.waitFor(async () => { await flush(); expect(buttonNamed("Start server")?.disabled).toBe(false); }, 5000);
+  await click(buttonNamed("Start server")!);
+  await flush();
+  // Started: the card shows Starting engine until the server reports itself.
+  expect(currentStep()).toContain("Starting engine");
+
+  await act(async () => { useAppStore.setState({ server: { id: 1, phase: "starting", config: aConfig, pid: 10, stop_error: null } }); });
+  await flush();
+  expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+  // The server ends before its exit is reported: the card it leaves shows no Start under way.
+  await act(async () => { useAppStore.setState({ server: { id: 1, phase: "stopped", config: aConfig, pid: null, stop_error: null } }); });
+  await flush();
+  expect(container.querySelector('section[aria-label="Top card"]')).not.toBeNull();
+  expect(steps()).toBeNull();
+});
+
 it("keeps a switch's steps when the server it replaces reports its exit", async () => {
   await switchCard();
   // The switch's own check waits, so the switch is under way.
