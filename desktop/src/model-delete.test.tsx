@@ -2,11 +2,11 @@
 // The model list's delete review, by what it does: a review read after its Cancel, or after a paths
 // change or while paths are busy, arms nothing; a list that goes away tells Home no delete waits;
 // a partial download's delete sends the review the user confirmed; and a structured failure shows
-// its message, not the object.
+// its message, not the object, for the delete and for every other action of the list.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
-import { api, events, type DeletePlan, type LaunchCheck, type LocalModel, type ModelUsage, type Preset, type PresetStore } from "./api/tauri";
+import { api, events, type AutostartQuestion, type DeletePlan, type LaunchCheck, type LocalModel, type ModelUsage, type Preset, type PresetStore } from "./api/tauri";
 import { ModelList, type DeleteConfirmation } from "./components/home/ModelList";
 import { createCheckQueue } from "./lib/checkQueue";
 import { homeRows } from "./lib/homeModel";
@@ -154,6 +154,54 @@ it("shows a structured failure's message, for the review and for the delete", as
   await menu(row(), "Delete model…");
   await click(slotButton("Delete")!);
   expect(alerts()).toEqual(["Could not delete the model. The model file is read-only."]);
+  expect(container.textContent).not.toContain("[object Object]");
+  expect(container.textContent).not.toContain("diagnostic only");
+});
+
+it("shows a structured failure's message when a rename fails", async () => {
+  vi.spyOn(api, "updatePreset").mockRejectedValueOnce(failure("The presets file is read-only."));
+  await renderHome();
+  const row = () => container.querySelector<HTMLElement>('[data-row-id="setup:p1"]')!;
+  await menu(row(), "Rename");
+  const input = row().querySelector<HTMLInputElement>('input[aria-label="New name for coding-32k"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "coding-64k");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await flush();
+  expect(alerts()).toEqual(["Could not rename coding-32k. The presets file is read-only."]);
+  expect(container.textContent).not.toContain("[object Object]");
+  expect(container.textContent).not.toContain("diagnostic only");
+});
+
+it("shows a structured failure's message when Show in folder fails", async () => {
+  vi.spyOn(api, "openModelFolder").mockRejectedValueOnce(failure("No file manager answered."));
+  await renderHome();
+  await menu(container.querySelector<HTMLElement>('[data-row-id="model:/m/b.gguf"]')!, "Show in folder");
+  expect(alerts()).toEqual(["Could not open the folder. No file manager answered."]);
+  expect(container.textContent).not.toContain("[object Object]");
+  expect(container.textContent).not.toContain("diagnostic only");
+});
+
+it("shows a structured failure's message when the question about auto-start cannot be read again", async () => {
+  const asked: AutostartQuestion = {
+    review: "r1", autostart: "bound", preset_name: "coding-32k", running: false, reason: null, presets: [], default_id: null, becomes_default: false,
+  };
+  const removePreset = vi.spyOn(api, "deletePreset")
+    .mockResolvedValueOnce({ status: "confirm_autostart", ...asked })
+    .mockRejectedValueOnce(failure("The task scheduler did not answer."));
+  await renderHome();
+  await menu(container.querySelector<HTMLElement>('[data-row-id="setup:p1"]')!, "Delete preset");
+  expect(notice()?.textContent).toBe("Delete coding-32k?");
+  await click(slotButton("Delete")!);
+  expect(removePreset.mock.calls).toEqual([["p1", undefined]]);
+  // Another page, then Home again: the list reads the question again.
+  await act(async () => { useAppStore.getState().setPage("settings"); });
+  await act(async () => { useAppStore.getState().setPage("home"); });
+  await flush();
+  expect(removePreset.mock.calls[1]).toEqual(["p1", { choice: "ask", review: "r1" }]);
+  expect(alerts()).toEqual(["Could not read auto-start again. The task scheduler did not answer."]);
   expect(container.textContent).not.toContain("[object Object]");
   expect(container.textContent).not.toContain("diagnostic only");
 });

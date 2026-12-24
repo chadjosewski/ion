@@ -377,8 +377,8 @@ assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "setup:p1"),
 // The confirmation is the server panel's: no row shows one.
 const armedSetup = html({ confirming: { ...NO_DELETE, armed: "setup:p1" } });
 assert.doesNotMatch(armedSetup, />Cancel<|Confirm delete|Delete anyway|>Delete</);
-// Confirmations are inline, never window.confirm: in every file of Home's server panel and list.
-for (const name of readdirSync(new URL("../src/components/home/", import.meta.url)).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))) {
+// Confirmations are inline, never window.confirm: in every file of Home's server panel and list, subfolders too.
+for (const name of readdirSync(new URL("../src/components/home/", import.meta.url), { recursive: true }).map((f) => f.replaceAll("\\", "/")).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))) {
   assert.doesNotMatch(read(`../src/components/home/${name}`), /window\.confirm|\bconfirm\(/, `${name}: confirmations are inline, never window.confirm`);
 }
 
