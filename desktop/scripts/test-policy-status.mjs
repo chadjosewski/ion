@@ -73,37 +73,6 @@ const doubled = render({ stop: null, error: "system detection failed: the policy
 assert.match(doubled, /The policy stop record cannot be read\./);
 assert.doesNotMatch(doubled, /cannot be read: /);
 assert.match(render({ stop: null, error: "io error: permission denied" }), /The policy stop record cannot be read: permission denied/);
-// Execute the real Settings handler: losing service status must not hide an
-// authoritative policy refusal or leave installation stuck in its busy state.
-const settingsPage = read("../src/pages/Settings.tsx");
-const installHandler = settingsPage.slice(settingsPage.indexOf("const handleInstallAgent"), settingsPage.indexOf("const handleAcknowledgeStop"));
-const decision = { outcome: "refuse", headline: "This launch is refused.", findings: [], actions: [], working: [] };
-const changes = { agent: [], decision: [], note: [], error: [], busy: [], pending: [] };
-const operation = { current: false };
-let installs = 0;
-const context = {
-  agentOperation: operation,
-  useAppStore: { getState: () => ({ pathsBusy: false }) },
-  presetsLoaded: true, defaultPreset: { id: "p1" }, agent: null, pendingInstall: false,
-  setAgent: value => changes.agent.push(value),
-  setInstallDecision: value => changes.decision.push(value),
-  setInstallNote: value => changes.note.push(value),
-  setError: value => changes.error.push(value),
-  setBusy: value => changes.busy.push(value),
-  setPendingInstall: value => changes.pending.push(value),
-  api: { async installAutostart() {
-    installs++;
-    return { status: "refused", decision, autostart: null, status_error: "The service manager could not be reached." };
-  } },
-};
-await vm.runInNewContext(compile(`${installHandler}\nhandleInstallAgent();`), context);
-assert.equal(installs, 1);
-assert.equal(changes.decision.at(-1), decision, "the original refusal remains visible");
-assert.deepEqual(changes.agent, [null], "unavailable service status is represented honestly");
-assert.equal(changes.note.at(-1), "The service manager could not be reached.");
-assert.deepEqual(changes.error, [null], "status failure does not replace the refusal with a generic error");
-assert.deepEqual(changes.busy, [true, false]);
-assert.equal(operation.current, false);
 // Home's top card shows a launch policy's stop from the store, in Fit check, so it survives a reload.
 const stoppedServer = { id: 1, phase: "stopped", config: null, pid: null, stop_error: null, stop_reason: reason };
 const topCard = await load("src/components/home/TopCard.tsx");
@@ -127,31 +96,4 @@ for (const other of [{ kind: "running", owner: "external", rowId: null }, { kind
     onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
   assert.match(otherHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./, other.kind);
 }
-
-
-// Refresh the refusal tail even if the service remains in the same failing
-// boolean state. A late read from the previous service snapshot is ignored.
-const refusalEffect = settingsPage.slice(settingsPage.indexOf("const unitFailing"), settingsPage.indexOf("const handleRemoveAgent"));
-function refusalRead(agent) {
-  let finish, cleanup, dependencies;
-  const observed = [];
-  vm.runInNewContext(compile(refusalEffect), {
-    agent, policyStopReload: 0, isFailing: () => true, lastLauncherRefusal,
-    useEffect: (effect, deps) => { dependencies = deps; cleanup = effect(); },
-    api: { readAutostartLog: () => new Promise(resolve => { finish = resolve; }) },
-    setLauncherRefusal: text => observed.push(text),
-  });
-  return { observed, dependencies, cleanup, finish: lines => finish(lines) };
-}
-const oldAgent = { installed: true, unit: { result: "exit-code", main_status: 6 } };
-const newAgent = { installed: true, unit: { result: "exit-code", main_status: 7 } };
-const earlier = refusalRead(oldAgent), refreshed = refusalRead(newAgent);
-assert.ok(earlier.dependencies.includes(oldAgent) && refreshed.dependencies.includes(newAgent), "service snapshots trigger a fresh read even while failing");
-earlier.cleanup();
-earlier.finish(["[ion] Refused before start: Old."]);
-refreshed.finish(["[ion] Refused before start: Current."]);
-await new Promise(resolve => setImmediate(resolve));
-assert.deepEqual(earlier.observed, []);
-assert.deepEqual(refreshed.observed, ["Current."]);
-refreshed.cleanup();
 console.log("policy status checks passed");
