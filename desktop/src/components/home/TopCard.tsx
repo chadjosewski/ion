@@ -1160,9 +1160,10 @@ export function TopCardContainer(props: {
   /** Back to the running server, which Home asks about first when changes are unsaved; without it,
    *  `onClearSelection`, which is also how a start clears the selection. */
   onBack?(): void;
-  /** Save as new… or Save as preset… made the preset `id` from the panel's configuration: Home reads
-   *  the presets again and selects it. Without it, `onSaved`. */
-  onCreated?(id: string): void;
+  /** Save as new… or Save as preset… made the preset `id` from the configuration of `from`, the row
+   *  the panel showed at the click: Home reads the presets again and selects the new one if the panel
+   *  still shows that row. Without it, `onSaved`. */
+  onCreated?(id: string, from: string): void;
   /** A click on another row waits on the unsaved changes: the panel asks to save them first
    *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). */
   leaving?: { onProceed(): void; onCancel(): void } | null;
@@ -1786,8 +1787,9 @@ export function TopCardContainer(props: {
           return false;
         }
       }
-      // A new preset holds the panel's configuration: the panel moves to it, unless a click waits.
-      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id);
+      // A new preset holds the configuration of the row it was saved from (`rowId`, as at the click):
+      // the panel moves to it while it shows that row, unless this save is for a click that waits.
+      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id, rowId);
       else onSaved();
       if (target.proceed) props.leaving?.onProceed();
       return true;

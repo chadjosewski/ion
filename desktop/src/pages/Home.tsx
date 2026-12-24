@@ -572,12 +572,13 @@ export function Home(): JSX.Element {
     if (!waits) setDefaultRequest((r) => ({ rowId: id, n: (r?.n ?? 0) + 1 }));
   };
   // A preset just made from the panel's configuration is selected once Home holds it, on the tab
-  // the panel showed: the edits now live there, so nothing is left unsaved. A row chosen meanwhile stays.
-  const onCreated = (id: string) => {
+  // the panel showed: the edits now live there, so nothing is left unsaved. A row other than `from`,
+  // the one the save was made on, shown once the preset is saved or once it is read back stays.
+  const onCreated = (id: string, from: string) => {
     const shownTab = tab;
-    const from = cardRow(cardRef.current);
+    const left = cardRow(cardRef.current) !== from;
     void reload().then((read) => {
-      if (!read?.presets.some((p) => p.id === id) || cardRow(cardRef.current) !== from) return;
+      if (left || !read?.presets.some((p) => p.id === id) || cardRow(cardRef.current) !== from) return;
       go({ id: `setup:${id}` });
       setPanelTab({ panel: `config:setup:${id}`, tab: shownTab });
     });
