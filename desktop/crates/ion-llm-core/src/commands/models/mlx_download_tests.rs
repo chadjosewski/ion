@@ -60,12 +60,29 @@ fn model_names(count: usize, more: &[&str]) -> Vec<String> {
 
 async fn download(hub: &Hub, home: &Home) -> DownloadOutcome {
     let result = home.download_mlx(hub, &RecordingSink::default()).await;
-    result.unwrap()
+    result.unwrap_or_else(|error| failed(hub, &error))
 }
 
 async fn fails(hub: &Hub, home: &Home) -> IonError {
-    let result = home.download_mlx(hub, &RecordingSink::default()).await;
-    result.unwrap_err()
+    match home.download_mlx(hub, &RecordingSink::default()).await {
+        Err(error) => error,
+        Ok(outcome) => panic!(
+            "the download did not fail: {outcome:?}\nhub trouble: {:?}\nfiles fetched: {:?}",
+            hub.trouble(),
+            hub.take_fetched()
+        ),
+    }
+}
+
+/// Fails the test with the error and what the hub saw: whether the request
+/// reached it, and what went wrong with its connections.
+fn failed(hub: &Hub, error: &IonError) -> ! {
+    panic!(
+        "the download failed: {}\nhub trouble: {:?}\nfiles fetched: {:?}",
+        error.detail(),
+        hub.trouble(),
+        hub.take_fetched()
+    )
 }
 
 #[tokio::test]
@@ -571,7 +588,8 @@ async fn a_model_in_use_is_switched_only_after_its_server_stopped() {
         serve_model(&home, None).await;
         hub.take_fetched();
         let sink = RecordingSink::default();
-        home.download_mlx(&hub, &sink).await.unwrap();
+        let result = home.download_mlx(&hub, &sink).await;
+        result.unwrap_or_else(|error| failed(&hub, &error));
         assert!(hub.take_fetched().is_empty());
         assert_eq!(hashed(&sink), 0);
         assert_eq!(read(&home, "config.json"), b"config.json 11");

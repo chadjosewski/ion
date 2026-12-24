@@ -31,6 +31,11 @@ fn http_fixture() {
             std::thread::sleep(Duration::from_millis(10));
             continue;
         };
+        // On Windows an accepted socket inherits the listener's non-blocking
+        // mode. ion's probe looks up the connection's owner before it sends
+        // its request, so a read that did not wait would find nothing yet
+        // and close the connection under it.
+        peer.set_nonblocking(false).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut buf = [0; 1024];
         let n = peer.read(&mut buf).unwrap_or(0);

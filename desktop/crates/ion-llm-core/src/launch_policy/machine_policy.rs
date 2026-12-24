@@ -663,7 +663,8 @@ mod tests {
             purpose: Purpose::Start,
             replacing: None,
         };
-        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Not about the deadline: a busy machine must not reach it.
+        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         let verdict = admit_by(
             &ext,
             std::sync::Arc::new(crate::engine::launch::test_resolved()),
@@ -700,7 +701,8 @@ mod tests {
             purpose: Purpose::Start,
             replacing: None,
         };
-        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Not about the deadline: a busy machine must not reach it.
+        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         let ext = Extensions {
             machine_policy: Some(panics),
             ..Extensions::none()
@@ -781,7 +783,8 @@ mod tests {
             purpose: Purpose::Start,
             replacing: None,
         };
-        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Not about the deadline: a busy machine must not reach it.
+        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         let (verdict, stage) = admit_staged(
             &ext,
             std::sync::Arc::new(crate::engine::launch::test_resolved()),

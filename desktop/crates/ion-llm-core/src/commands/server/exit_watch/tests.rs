@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
-use std::time::Instant;
 
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::watch as watch_channel;
@@ -456,22 +455,39 @@ async fn a_child_reaped_elsewhere_is_released() {
 async fn an_immediate_stop_skips_the_grace_period_and_a_graceful_one_does_not_kill() {
     for (how, signal) in [(How::Graceful, 15), (How::Immediate, 9)] {
         let mut server = Server::start(0, 0).await;
-        let started = Instant::now();
         server.end(how).unwrap().await.unwrap().unwrap();
-        assert!(started.elapsed() < STOP_GRACE);
-        assert_eq!(server.ended().await.signal, Some(signal));
+        // SIGTERM ends this process: a SIGKILL that came without one
+        // skipped the grace period, and one after it would say so.
+        let exit = server.ended().await;
+        assert_eq!(exit.signal, Some(signal), "{how:?}");
+        assert!(
+            !exit.message.contains("after SIGTERM did not stop it"),
+            "{how:?}: {}",
+            exit.message
+        );
     }
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn an_engine_that_ignores_sigterm_is_killed_after_the_grace_period() {
+    let dir = crate::commands::models::test_dirs::TempDir::new("sigterm-trap");
+    let armed = dir.path().join("armed");
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "trap '' TERM; read line"]);
+    command
+        .args(["-c", "trap '' TERM; : > \"$ION_TEST_ARMED\"; read line"])
+        .env("ION_TEST_ARMED", &armed);
     let mut server = Server::start_command(command, 0, 0).await;
-    // Until the shell has set its trap.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let started = Instant::now();
+    // The shell writes the marker once it has set its trap.
+    let set = async {
+        while !armed.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), set)
+        .await
+        .expect("the shell never set its trap");
+    let started = std::time::Instant::now();
     server.stop().await.unwrap();
     assert!(started.elapsed() >= STOP_GRACE);
     assert_eq!(
@@ -484,10 +500,16 @@ async fn an_engine_that_ignores_sigterm_is_killed_after_the_grace_period() {
 async fn a_stop_ends_only_its_own_process() {
     let mut one = Server::start(0, 0).await;
     let mut other = Server::start(0, 0).await;
-    let started = Instant::now();
     one.stop().await.unwrap();
-    assert!(started.elapsed() < STOP_GRACE);
-    one.ended().await;
+    // It ended at the stop, with no force-kill after a grace period.
+    let exit = one.ended().await;
+    assert!(
+        !exit.message.contains("after SIGTERM did not stop it"),
+        "{}",
+        exit.message
+    );
+    #[cfg(unix)]
+    assert_eq!(exit.signal, Some(15));
     assert!(!other.process.gone());
     other.stop().await.unwrap();
     other.ended().await;

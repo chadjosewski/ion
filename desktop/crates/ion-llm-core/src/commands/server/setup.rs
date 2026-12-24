@@ -381,27 +381,38 @@ mod tests {
         let setup = Setup::new(SetupReads::fine());
         let (_dir, root) = crate::paths::root_tests::temp_root("setup-free-port");
         let slot = Mutex::new(ServerSlot::default());
-        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = held.local_addr().unwrap().port();
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
-        assert!(
-            setup
-                .refusal(&root, &config, &slot, None)
-                .await
-                .unwrap()
-                .is_some(),
-            "a taken port is a setup problem"
-        );
-        assert!(
-            !setup.free_at("127.0.0.1", port, Instant::now()),
-            "a taken port is not remembered as free"
-        );
-        drop(held);
-        assert!(setup
-            .refusal(&root, &config, &slot, None)
-            .await
-            .unwrap()
-            .is_none());
+        let port = super::super::tests::on_a_free_port(async |port| {
+            let held = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+            let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
+            assert!(
+                setup
+                    .refusal(&root, &config, &slot, None)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "a taken port is a setup problem"
+            );
+            assert!(
+                !setup.free_at("127.0.0.1", port, Instant::now()),
+                "a taken port is not remembered as free"
+            );
+            drop(held);
+            match setup.refusal(&root, &config, &slot, None).await.unwrap() {
+                Some(refusal)
+                    if refusal
+                        .findings
+                        .first()
+                        .is_some_and(|finding| finding.field == "port") =>
+                {
+                    None
+                }
+                refusal => {
+                    assert!(refusal.is_none(), "{refusal:?}");
+                    Some(port)
+                }
+            }
+        })
+        .await;
         assert!(
             setup.free_at("127.0.0.1", port, Instant::now()),
             "a port that accepted nothing is remembered, briefly"
