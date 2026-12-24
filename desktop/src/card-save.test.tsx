@@ -116,6 +116,8 @@ it("says a refused save was not saved, as no Start's refusal, reads no setups an
   expect(create).toHaveBeenCalledTimes(2);
   expect(sent.with?.refusal).toBeNull();
   expect(notice("save-refused")).toBeNull();
+  // While it is sent, the panel's saves wait.
+  expect(buttonNamed("Save as new…").disabled).toBe(true);
   store = { ...store, presets: [...store.presets, { ...coding, id: "p2", name: "coding-8k" }] };
   await act(async () => second.resolve({ ...coding, id: "p2", name: "coding-8k" }));
   await flush();
@@ -140,6 +142,7 @@ it("clears the last save's error before the next save is sent", async () => {
 it("saves from the unsaved-changes prompt to the selected preset, reads the setups again, then goes on to the row it waited for", async () => {
   // What the last Start left on the preset's row; going on to another row drops it.
   useAppStore.setState({ startOutcome: { rowId: "setup:p1", error: null, refusal: null, previous: { config: { model_path: "/m/old.gguf", host: "127.0.0.1", port: 8080 }, presetId: null, decision: null } } });
+  const create = vi.spyOn(api, "createPreset");
   const update = vi.spyOn(api, "updatePreset").mockImplementation(async (id, name, model_path, host, port, options = {}) => {
     const written: Preset = { ...coding, id, name, model_path, host, port, ctx_size: options.ctx_size ?? null };
     store = { ...store, presets: store.presets.map((p) => (p.id === id ? written : p)) };
@@ -161,6 +164,7 @@ it("saves from the unsaved-changes prompt to the selected preset, reads the setu
   await click([...container.querySelectorAll<HTMLButtonElement>('[data-notice-actions="unsaved"] button')].find((b) => b.textContent === "Save")!);
   await flush();
   expect(update.mock.calls.map((call) => [call[0], call[1], call[5]?.ctx_size])).toEqual([["p1", "coding-32k", 4096]]);
+  expect(create).not.toHaveBeenCalled();
   expect(wentOn[0]).toBe(false);
   expect(rowButton("model:/m/b.gguf").getAttribute("aria-pressed")).toBe("true");
   expect(outcome().previous).toBeNull();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A refusal's action on the top card. Its Settings patch is written first, with only the extension
-// ids it changes and its fields' markers, and Settings are then read again; only then does the form
-// take the action's values. A failed write, or a configuration that changed while it ran, leaves
+// ids it changes and its fields' markers, and the store is told Settings changed; only then does
+// the form take the action's values. A failed write, or a configuration that changed while it ran, leaves
 // the form alone. A Settings field another writer changed asks which value to keep, and the
 // question belongs to the row and the configuration it was met on.
 import { act } from "react";
