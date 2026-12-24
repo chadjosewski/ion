@@ -45,13 +45,13 @@ import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
 import { filesSize, knownSize } from "../../lib/format";
 import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
-import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
+import { checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
-import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
+import { CONTROLS_LABEL, fieldPlace } from "../../lib/unsaved";
 import { useQueueTick } from "../../lib/useQueueTick";
 import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, useAppStore, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
@@ -59,7 +59,9 @@ import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
+import { useAskingReport, useBindConfirmation, type SaveTarget } from "./useBindConfirmation";
 import { useCardOutcome } from "./useCardOutcome";
+import { useConfigDraft, useUnsavedReport } from "./useConfigDraft";
 import { useCopyKey } from "./useCopyKey";
 import { useReadinessRetry } from "./useReadinessRetry";
 import { useRunningChat } from "./useRunningChat";
@@ -1104,14 +1106,6 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
 
 const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 
-/** What a save writes: the selected preset, or `preset` when it names one (`update`), or a new
- *  preset named `name`; `asDefault` then makes the preset written the auto-start default, `proceed`
- *  then takes the click that waited on the unsaved changes on to its row. */
-type SaveTarget = { kind: "update"; preset?: { id: string; name: string }; asDefault?: boolean; proceed?: boolean }
-  | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
-
-type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; save: SaveTarget | null; revision: number };
-
 async function clearLogBeforeLaunch(): Promise<void> {
   try {
     await api.clearServerLog();
@@ -1200,9 +1194,7 @@ export function TopCardContainer(props: {
   }, [listsGroups]);
   const groups = givenGroups ?? ownGroups;
 
-  // An Options edit applies while the card shows the row it was made on, and the configuration it
-  // was made from or the one last passed to onConfigChange. The running card edits its row's
-  // configuration when Home gives it one.
+  // The running card edits its row's configuration when Home gives it one.
   const cardConfig = card.kind === "config" ? card.config : card.kind === "running" ? card.config ?? null : null;
   const cardKey = cardConfig ? stableKey(cardConfig) : "";
   const rowId = card.kind === "empty" || cardConfig === null ? null : card.rowId;
@@ -1213,52 +1205,11 @@ export function TopCardContainer(props: {
   const modelPath = cardConfig?.model_path ?? null;
   const canSetDefault = useAppStore((s) => presetId !== null ? s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId)
     : rowId !== null && !(modelPath !== null && s.defaultPresetId !== null && ownAutoStartPreset(s.presets, modelPath)?.id === s.defaultPresetId));
-  const [edit, setEdit] = useState<{ rowId: string; from: string; config: ServerConfig } | null>(null);
-  const sent = useRef<string | null>(null);
-  const editApplies = edit !== null && edit.rowId === rowId && (edit.from === cardKey || sent.current === cardKey);
-  const current = editApplies ? edit.config : cardConfig;
-  const currentKey = current ? stableKey(current) : "";
-  const editPending = current !== null && currentKey !== cardKey;
-  const currentRef = useRef(current);
-  currentRef.current = current;
-  const rowRef = useRef(rowId);
-  rowRef.current = rowId;
-  const editTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => { if (edit !== null && !editApplies) setEdit(null); }, [edit, editApplies]);
-  useEffect(() => () => { if (editTimer.current !== null) clearTimeout(editTimer.current); }, []);
-  useEffect(() => {
-    if (editTimer.current !== null) clearTimeout(editTimer.current);
-    editTimer.current = null;
-  }, [rowId]);
-
-  const editConfig = (patch: Partial<ServerConfig>) => {
-    const base = currentRef.current;
-    const at = rowRef.current;
-    if (base === null || at === null) return;
-    const next = { ...base, ...patch };
+  const { current, currentKey, editPending, currentRef, rowRef, editConfig, discardDraft } = useConfigDraft({
+    cardConfig, cardKey, rowId, onConfigChange,
     // An edit is the user acting on the card: a kept refusal no longer shows.
-    if (useAppStore.getState().startOutcome.refusal !== null) patchOutcome({ refusal: null });
-    setEdit({ rowId: at, from: cardKey, config: next });
-    currentRef.current = next;
-    if (editTimer.current !== null) clearTimeout(editTimer.current);
-    editTimer.current = setTimeout(() => {
-      editTimer.current = null;
-      if (rowRef.current !== at) return;
-      sent.current = stableKey(next);
-      onConfigChange(next);
-    }, CHECK_DELAY_MS);
-  };
-
-  /** Drops the panel's own draft, and an edit still waiting to reach Home, then goes on: the row it
-   *  goes to can be the running card of the same row, which would otherwise keep the draft. */
-  const discardDraft = (then: () => void) => {
-    if (editTimer.current !== null) clearTimeout(editTimer.current);
-    editTimer.current = null;
-    sent.current = null;
-    currentRef.current = cardConfig;
-    setEdit(null);
-    then();
-  };
+    onEdit: () => { if (useAppStore.getState().startOutcome.refusal !== null) patchOutcome({ refusal: null }); },
+  });
 
   const [hasInvalid, reportValidity, invalidNames] = useInvalidFields();
   const [saving, setSaving] = useState(false);
@@ -1280,7 +1231,6 @@ export function TopCardContainer(props: {
   // A pending Settings conflict belongs to the row it was met on: Use mine must not apply that
   // row's action to another one.
   useEffect(() => { setDefaultNote((n) => (n?.follows ? { note: n.note } : null)); setSettingsConflict(null); }, [rowId]);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A save made on the row `from` whose bind confirmation came when it could no longer be asked there:
   // said on whichever row shows, until the user has been back on that row (`back`) and left it, or
   // saves, starts or stops anything.
@@ -1330,7 +1280,9 @@ export function TopCardContainer(props: {
   const giveUpShown = card.kind === "config" && !editPending && giveUpApplies(giveUp, currentKey, answer);
   useEffect(() => { if (giveUp !== null && !giveUpShown) setGiveUp(null); }, [giveUp, giveUpShown]);
   useEffect(() => { setMeasureOpen(false); }, [currentKey]);
-  useEffect(() => { setConfirmation(null); }, [currentKey, pathsRevision, pathsBusy]);
+  const previous = kept.previous;
+  const bind = useBindConfirmation({ currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
+  const currentConfirmation = bind.current;
   // A pending Settings conflict holds an action worked out for this configuration: once the
   // configuration changes, Use mine must not apply it over the change.
   useEffect(() => { setSettingsConflict(null); }, [currentKey]);
@@ -1389,12 +1341,6 @@ export function TopCardContainer(props: {
   const tone = gate.tone;
   const hints = proposalHints(check?.applied);
 
-  const previous = kept.previous;
-  const currentConfirmation = confirmation && !pathsBusy && confirmation.revision === pathsRevision
-    && (confirmation.action === "previous"
-      ? previous !== null && stableKey(confirmation.config) === stableKey(previous.config)
-      : !hasInvalid && stableKey(confirmation.config) === currentKey)
-    ? confirmation : null;
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   const display = serverDisplay(server, status);
   const owner: RunningServer["owner"] | null = card.kind === "running" ? card.owner
@@ -1426,7 +1372,7 @@ export function TopCardContainer(props: {
    *  the start wrote the last used into, is read again. */
   const onStarted = () => {
     patchOutcome(NO_START_OUTCOME);
-    setConfirmation(null);
+    bind.clear();
     onSaved();
     onClearSelection();
     onServersChanged();
@@ -1437,21 +1383,9 @@ export function TopCardContainer(props: {
   const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
 
   // What the panel's edits change from what the card showed, told to Home so a click elsewhere can ask first.
-  const saved = props.saved ?? cardConfig;
-  const unsaved = saved && current ? unsavedChanges(saved, current) : [];
-  const unsavedKey = JSON.stringify([rowId, unsaved]);
-  const onUnsavedRef = useRef(onUnsaved);
-  onUnsavedRef.current = onUnsaved;
-  useEffect(() => {
-    const [row, changes] = JSON.parse(unsavedKey) as [string | null, string[]];
-    if (row !== null) onUnsavedRef.current?.(row, changes);
-  }, [unsavedKey]);
+  const unsaved = useUnsavedReport(rowId, props.saved ?? cardConfig, current, onUnsaved);
   // A question of the card's own waits on a click, told to Home so the download form never hides it.
-  const asking = currentConfirmation !== null;
-  const onAskingRef = useRef(props.onAsking);
-  onAskingRef.current = props.onAsking;
-  useEffect(() => { onAskingRef.current?.(asking); }, [asking]);
-  useEffect(() => () => onAskingRef.current?.(false), []);
+  useAskingReport(currentConfirmation !== null, props.onAsking);
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
   const invalidPlaces = [...invalidNames].map((name) => fieldPlace(name, groups));
 
@@ -1512,14 +1446,14 @@ export function TopCardContainer(props: {
       const offered = (config: ServerConfig | null) => (config ? { config, presetId: previousId, decision: null } : null);
       switch (outcome.kind) {
         case "confirm":
-          setConfirmation({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
+          bind.ask({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
           break;
         case "started":
           started = true;
           onStarted();
           break;
         case "refused": {
-          setConfirmation(null);
+          bind.clear();
           const after = queue.answer("top")?.checkedAt ?? null;
           if (outcome.decision.transient) {
             // A plain Start's transient refusal is younger than 30 s, so the card is Checking; a
@@ -1582,9 +1516,9 @@ export function TopCardContainer(props: {
       if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
       if (outcome.kind === "confirm") {
-        setConfirmation({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
+        bind.ask({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
-        setConfirmation(null);
+        bind.clear();
         patchOutcome({ previous: { ...prev, decision: outcome.decision } });
       } else {
         started = true;
@@ -1724,7 +1658,7 @@ export function TopCardContainer(props: {
         const now = useAppStore.getState();
         if (rowRef.current === rowId && currentRef.current !== null && stableKey(currentRef.current) === configKey
           && !now.pathsBusy && now.pathsRevision === st.pathsRevision) {
-          setConfirmation({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
+          bind.ask({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
         } else {
           setNotSaved({ text: bindNotSavedText(name, config.host, config.port, setupName ?? fileName(config.model_path), target.asDefault), from: rowId, back: false });
         }
@@ -1738,10 +1672,10 @@ export function TopCardContainer(props: {
         } else {
           patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
         }
-        setConfirmation(null);
+        bind.clear();
         return false;
       }
-      setConfirmation(null);
+      bind.clear();
       if (target.asDefault) {
         try {
           const saved = await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!);
@@ -1916,7 +1850,7 @@ export function TopCardContainer(props: {
             else if (currentConfirmation.action === "previous") void startPrevious(true);
             else if (currentConfirmation.save) void writePreset(currentConfirmation.save, true);
           }}
-          onCancel={() => setConfirmation(null)} />
+          onCancel={bind.clear} />
       ),
     });
   }
