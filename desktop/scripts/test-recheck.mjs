@@ -2,7 +2,6 @@
 // reported only when it changes, and hardware and server revisions ignore what does not matter.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { build } from "esbuild";
@@ -156,11 +155,5 @@ assert.notEqual(serverRevision({ id: 3, phase: "ready" }), serverRevision({ id: 
 const config = { model_path: "/m.gguf", host: "127.0.0.1", port: 8080 };
 assert.equal(checkKey(config, "0:0|1:stopped|h|a"), checkKey(config, "0:0|1:stopped|h|a"));
 assert.notEqual(checkKey(config, "0:0|1:stopped|h|a"), checkKey(config, "0:0|1:stopped|h|b"));
-const hook = readFileSync(new URL("../src/components/useLaunchCheck.ts", import.meta.url), "utf8");
-assert.match(hook, /if \(!active\) return;[\s\S]*?const poller = createRecheckPoller/, "polling runs only while the revision is active");
-assert.match(hook, /if \(key !== "" && !hardwareRead\) \{\s*hardwareRead = true;\s*hardwareWatch\.start\(\);/,
-  "with no provider checking launches (an empty key) the hardware is not read");
-assert.match(hook, /\(poll\) => hardwareWatch\.setPolling\(poll\)/, "the hardware is polled only while the recheck poll runs");
-assert.match(hook, /window\.addEventListener\("focus", wake\)/, "focus asks again once polling has stopped");
-assert.match(hook, /window\.removeEventListener\("focus", wake\);[\s\S]*poller\.stop\(\);\s*hardwareWatch\.stop\(\);/, "ending the revision stops both");
+// When the open form starts, wakes and stops both: src/components/useLaunchCheck.test.tsx.
 console.log("recheck checks passed");
