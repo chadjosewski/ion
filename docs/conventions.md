@@ -287,8 +287,9 @@ rules apply to Home and its components.
   in place (rose fill, a "Confirm …" label, a Cancel button) and the second
   acts. A delete asks in the server panel's notice slot instead: the row's
   menu item puts a question there with **Cancel** and the named action
-  (**Delete**), which acts; its state is in `components/home/ModelList.tsx`
-  and its question in `deleteNotice` in `components/home/TopCard.tsx`. A delete
+  (**Delete**), which acts; its state is in `useDeleteReview`
+  (`components/home/useDeleteReview.ts`) and its question in `deleteNotice`
+  (`components/home/TopCard.tsx`). A delete
   the backend would refuse (a model a server is serving, any model while a
   download runs) is shown as blocked, never as a question. Deleting a model
   that a preset, Settings' Extra arguments or auto-start names takes a
