@@ -8,8 +8,9 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use super::hf_api::HfTreeEntry;
 use super::{
-    check_cancel, is_weight, part_key, with_suffix, HfTreeEntry, Manifest, PlannedFile, Stamp,
+    check_cancel, is_weight, part_key, with_suffix, Manifest, PlannedFile, Stamp,
     METADATA_MAX_BYTES,
 };
 use crate::{IonError, IonResult};
