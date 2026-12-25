@@ -283,6 +283,24 @@ All notable changes to ion are recorded here. The format follows
   "Server stopped · not listening" while that server still answered. The line
   stays until that server stops answering, ion's own server starts, a server
   answers on the new port, or **Port** goes back to that server's port.
+- Choosing another row on Home while a preset is still being saved takes the
+  server panel to that row, and a new preset is still added to the list. When
+  the row you leave has unsaved changes, the panel asks about them as before,
+  and goes on to the row you chose by itself once the save has stored them. If
+  the save fails, is refused or needs your confirmation for network access, the
+  question stays. Before, the panel could jump to the new preset when **Save as
+  preset…** or **Save as new…** finished, and a click that waited on unsaved
+  changes was lost, also after **Save to "name"**.
+- When saving a preset needs your confirmation for network access, for example
+  with Host `0.0.0.0`, and the server panel already shows another row by then,
+  the panel says that the preset was not saved and why, and which row to select
+  to save it again. Before, the preset was not saved either, but the question
+  never showed and nothing said so.
+- In a build of ion that includes a launch policy extension, **Settings →
+  Auto-start on login** shows why the extension refused an **Install** also when
+  ion could not read the auto-start status afterwards, and offers **Refresh
+  status**. Before, the section showed only "Loading…". ion's own installers
+  include no such extension, so this could not happen with them.
 
 ## [0.2.0] - 2026-12-20
 
