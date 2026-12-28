@@ -79,8 +79,8 @@ components and their licenses.
   commit and checks them against the hashes Hugging Face lists. That detects
   wrong bytes, not a repository that itself holds a harmful file. A file listed
   without a hash of its content is checked by size only. The check belongs to
-  the download: ion does not check a model file again when it starts a server,
-  and never checks one you put in the models folder yourself.
+  the download: starting a server does not check the model file, whether ion
+  downloaded it or you put it in the models folder yourself.
 - **Installers are not code-signed.** Windows installers are unsigned and the
   macOS app is signed ad hoc and not notarized; check every download against
   `SHA256SUMS.txt` (see [docs/install.md](docs/install.md)).
