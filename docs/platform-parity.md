@@ -341,6 +341,8 @@ smoke test last passed on. Usability items keep their own native checks in
 | Parent-death cleanup during MLX inference; the Python watcher does not establish a scheduling guarantee by source inspection | macOS | 2026-11-06 | [update sequence](#update-sequence-november-2026-plan) |
 | A llama.cpp preset with non-default typed engine options shows them in the launch log | Windows | 2026-12-13 | [SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32, [UI/UX follow-ups: engine settings](ui-ux-follow-ups.md#implemented--native-checks-open-engine-settings--requested-2026-11-12) |
 | WSL2 access to the engine endpoint | Windows (WSL2) | 2026-11-06 | [Windows serving](windows-serving.md#verification-checkpoints--november-2026) |
+| **Copy API key** reaches another app in a Wayland session on Ubuntu GNOME. A checklist row exists (`ubuntu-gnome.md`); owner to confirm the release results | Linux (Ubuntu GNOME) | v0.3.0 | [Installing ion: on Ubuntu](install.md#on-ubuntu) |
+| ion started from the applications menu finds a `llama-server` in `~/.local/bin`, with no path set in Settings. No checklist row: the install guide builds the engine in `~/llama.cpp` | Linux (Ubuntu GNOME) | v0.3.0 | [Installing ion: on Ubuntu](install.md#on-ubuntu) |
 | The optional MCP image patch with a qualified engine, vision model and projector | llama.cpp engines (optional) | 2026-11-06 | [Linux feature parity: optional MCP image patch](linux-feature-parity.md#optional-mcp-image-patch) |
 
 Linux validation in WSL cannot certify Fedora's GUI or Vulkan driver. Record

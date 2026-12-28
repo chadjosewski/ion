@@ -26,6 +26,7 @@ Result: **pass / fail** (circle one). A failed row is a fail; note why.
 | ion | Open **Doctor**; work through failing rows | No failing row left, or each one listed with what was done; screenshot file name: ______ | |
 | Terminal | During one model download (**+ Download**), `pids=$(pgrep -d, -x ion-llm) && lsof -i -n -P -a -p "$pids"` (CHK-hosts); with `-n` every host shows as an IP address; name each with `getent hosts <address>` (Hugging Face's CDN gives a CDN server name); an address with no reverse name prints nothing: record the bare address | Every line's COMMAND is `ion-llm`; only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
 | ion | Select the downloaded small model, **Start server**; send the request in [Check and start](../../install.md#check-and-start-2) | A non-empty `choices[0].message.content`: ______ | |
+| ion | In a Wayland session (`echo $XDG_SESSION_TYPE` in a terminal prints `wayland`), with the server running, choose **Copy API key**; paste into another app, such as Text Editor, and compare with `cat ~/.local/share/com.ion-llm.app/engine.key` | The paste is the key; record only whether it matches, never the key | |
 | ion | Save a preset, set it as the auto-start default, **Settings → Auto-start on login → Install** | Settings shows the service installed | |
 | Terminal | `systemctl --user is-enabled ion-llm.service` | `enabled` | |
 | GNOME | Sign out and in; then in a terminal `systemctl --user is-active ion-llm.service` and the same request | `active`; a non-empty completion | |

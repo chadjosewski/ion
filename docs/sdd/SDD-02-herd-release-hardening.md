@@ -372,7 +372,7 @@ P5-04 owns no shared contract. It uses a subset of one and owns these local shap
 
 **Licensing.** Dependencies per C-4. Herd's binary ships under D-02.5 with `THIRD-PARTY-NOTICES.md`. llama.cpp (MIT), the NVIDIA runtime and the Linux system libraries are not redistributed by Core or Full: deb and rpm depend on distribution packages. MS-9 downloads the llama.cpp asset at the user's request rather than bundling it; the AppImage (Extended) carries LGPL notices and a source offer.
 
-**Not protected in v0.1.0, and `SECURITY.md` says so:** the engine port against other local processes on MLX nodes and on llama.cpp nodes without a key; an engine binary the user deliberately points Settings at (the Settings path is trusted by design); model files beyond their size check, and MLX downloads not pinned to a commit, until FR-23; unsigned installers until FR-25.
+**Not protected in v0.1.0, and `SECURITY.md` says so:** the engine port against other local processes on MLX nodes and on llama.cpp nodes without a key; an engine binary the user deliberately points Settings at (the Settings path is trusted by design); model files beyond their size check, and MLX downloads not pinned to a commit, until FR-23; unsigned installers until FR-25. (Since 0.3.0, GGUF and MLX downloads come from one commit and are checked against the hashes Hugging Face lists; `SECURITY.md` has the current list.)
 
 ### 4.7 Technology choices
 

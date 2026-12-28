@@ -137,7 +137,9 @@ definition ion saved, so autostart continues at the next sign-in. This
 works when the new version goes into the same folder; after installing into
 another folder, install autostart again in Settings. When the task under
 ion's name is not the one ion installed, the new installer leaves it as it is
-and says so in its details.
+and says so in its details. The uninstallers of v0.1.0 and v0.2.0 do not check
+this: if you changed that task and want to keep it, rename it in Task Scheduler
+first, or choose not to uninstall the previous version.
 
 ### Uninstall
 
