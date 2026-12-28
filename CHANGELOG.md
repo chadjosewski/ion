@@ -221,8 +221,9 @@ a Mac; the entries on the "ion" spelling under Changed say why.
   ion installed. A task under ion's name that runs another program, has other
   arguments, runs as another user or has more than one action, or that cannot
   be read, stays as it is, and the installer's details say what to do. Other
-  changes to the task, such as a start delay, are not kept: the installer
-  registers it as ion saved it. Before, they went by ion's saved files alone.
+  changes to the task, such as a start delay or disabling it, are not kept: the
+  installer registers it as ion saved it. Before, the installer and uninstaller
+  went by ion's saved files alone.
   The uninstallers of v0.1.0 and v0.2.0, which run first in an upgrade from
   those versions, still do.
 - On Windows, **Settings → Auto-start on login** says when the task under ion's

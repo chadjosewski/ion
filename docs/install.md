@@ -138,11 +138,11 @@ works when the new version goes into the same folder; after installing into
 another folder, install autostart again in Settings. When the task under
 ion's name runs another program, has other arguments, runs as another user or
 has more than one action, the new installer leaves it as it is and says so in
-its details. It does not keep other changes to the task, such as a start delay:
-it registers the task as ion saved it. The uninstallers of v0.1.0 and v0.2.0
-check nothing and delete the task even if you changed it. If you changed it,
-first save it with **Export…** in Task Scheduler, so that you can make your
-changes again after the upgrade.
+its details. It does not keep other changes to the task, such as a start delay
+or disabling it: it registers the task as ion saved it. The uninstallers of
+v0.1.0 and v0.2.0 do not look at the registered task and delete it even if you
+changed it. If you changed it, first save it with **Export…** in Task
+Scheduler, so that you can make your changes again after the upgrade.
 
 ### Uninstall
 
@@ -154,8 +154,8 @@ changes again after the upgrade.
    belongs to this installation, and removes the task once ion's files are
    removed. If you cancel when it says ion is running, ion and its task
    stay, and the task's server starts again at the next sign-in. A task
-   changed to run another program, other arguments, as another user or more
-   than one action, or one that Windows does not let ion read, is left as it
+   that runs another program, has other arguments, runs as another user or has
+   more than one action, or that Windows does not let ion read, is left as it
    is; the uninstaller's details then say how to remove it in Task Scheduler.
 3. The uninstaller offers to delete application data. That box removes only
    the window's WebView2 data (`%APPDATA%\io.github.cjosewski.ion-llm` and
