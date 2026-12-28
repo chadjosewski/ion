@@ -9,7 +9,8 @@ name: Release
 #              the tag equals the Cargo version, and CHANGELOG.md has that
 #              version's dated section
 #   notices    regenerates THIRD-PARTY-NOTICES.md once, for every build leg
-#   build      one read-only leg per OS: NSIS, dmg, deb and rpm
+#   build      one read-only leg per OS: NSIS, dmg, deb and rpm; gives the
+#              installers their published names, with a "v" before the version
 #   inventory  read-only: the legs' files are exactly the release's; writes
 #              SHA256SUMS.txt and qualification.md
 #   publish    the only job with a write token; runs no repository code: it
@@ -221,8 +222,11 @@ jobs:
         run: node desktop/scripts/check-windows-imports.mjs "desktop/target/$TARGET/release/ion-llm.exe"
 
       # Only the installers are release assets; the .app is inside the dmg.
-      # The leg fails unless they are exactly this target's, one of each,
-      # named for the tag's version and the target's architecture.
+      # The leg fails unless Tauri wrote exactly this target's, one of each,
+      # named for the tag's version and the target's architecture. Then each
+      # gets its published name, with a "v" before the version, which Tauri
+      # cannot write: ion_0.3.0_x64-setup.exe becomes ion_v0.3.0_x64-setup.exe.
+      # From here on only the published names are accepted.
       - name: Collect the installers
         env:
           TARGET: ${{ matrix.target }}
@@ -234,6 +238,7 @@ jobs:
           files=("$bundle"/nsis/*.exe "$bundle"/dmg/*.dmg "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm)
           mkdir -p release
           [ "${#files[@]}" -eq 0 ] || cp "${files[@]}" release/
+          node desktop/scripts/release-inventory.mjs rename --version "$VERSION" --target "$TARGET" release
           node desktop/scripts/release-inventory.mjs check --version "$VERSION" --target "$TARGET" release
           ls -l release
 
@@ -270,9 +275,10 @@ jobs:
           name: notices
           path: notices
 
-      # Exactly every target's installers and the notices, nothing else; then
-      # the sums, and qualification.md from them (docs/gates/P5-04/README.md).
-      # qualification.md is not in the sums: its rows are filled in later.
+      # Exactly every target's installers, under their published names, and the
+      # notices, nothing else; then the sums, and qualification.md from them
+      # (docs/gates/P5-04/README.md). qualification.md is not in the sums: its
+      # rows are filled in later.
       - name: Check the release files, write SHA256SUMS.txt and qualification.md
         env:
           VERSION: ${{ needs.guard.outputs.version }}

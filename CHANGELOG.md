@@ -6,17 +6,35 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+This release makes downloads, deletes, server starts and auto-start more
+reliable. The main changes:
+
+- Downloads are checked against the hashes Hugging Face lists, and a new
+  version replaces an installed MLX model or split GGUF only as a whole.
+- An interrupted MLX download continues where it stopped.
+- Deleting a model removes only the files its confirmation lists, and a model
+  a running server uses cannot be deleted.
+- When ion cannot confirm that a server is ready or has stopped, it says so and
+  lets you try again.
+- ion starts on a Windows PC without the Microsoft Visual C++ runtime. Its
+  installer now checks the registered sign-in task and changes only the one ion
+  installed; an upgrade from v0.1.0 or v0.2.0 still runs the old uninstaller
+  first.
+- Deleting the preset that auto-start uses asks what auto-start should do.
+- On Linux, **Copy API key**, auto-start **Install** and the search for
+  `llama-server` change to fix three problems found on Ubuntu.
+
+Before going back to v0.2.0, remove auto-start on Linux and stop MLX servers on
+a Mac; the entries on the "ion" spelling under Changed say why.
+
 ### Added
 
 - When a server ion does not manage holds ion's port, its card on Home has
   **Use another port**. It opens the configuration ion would start, on Basics,
   with the Port field ready to change. Before, that card had no control, and
   another port could only be set by picking a model in Your models first.
-- Each release has a `qualification.md` beside its installers. It lists every
-  installer's SHA-256 and the smoke test result for exactly that file in each
-  required environment: a clean Windows PC without developer tools or the
-  VC++ runtime, a Windows standard account, a Windows administrator, Ubuntu
-  GNOME, Fedora and macOS.
 - On Linux, a PC with an NVIDIA GPU and no AMD GPU, such as a laptop with
   Intel graphics and an NVIDIA GPU, shows one orange line in the status bar
   and a **GPU support** warning in Doctor's Hardware column: "NVIDIA GPUs are
@@ -25,6 +43,11 @@ All notable changes to ion are recorded here. The format follows
   Vulkan build of llama.cpp may run but ion does not test it. ion reads each
   GPU's vendor from `/sys/class/drm` or from `vulkaninfo`; when neither gives
   the NVIDIA GPU's vendor, no notice shows.
+- Each release has a `qualification.md` beside its installers. It lists every
+  installer's SHA-256 and the smoke test result for exactly that file in each
+  required environment: a clean Windows PC without developer tools or the
+  VC++ runtime, a Windows standard account, a Windows administrator, Ubuntu
+  GNOME, Fedora and macOS.
 
 ### Changed
 
@@ -34,10 +57,6 @@ All notable changes to ion are recorded here. The format follows
   up to date. The first download of a repo into a folder from an earlier
   version of ion reads the files already there once; later ones do not. A
   download with wrong bytes is discarded and never replaces the installed file.
-- A newer version of a split GGUF replaces the installed one only when all its
-  shards are downloaded and checked, and not while the model is in use. If ion
-  or the computer stops during the change, ion puts the old version back, or
-  finishes the new one, the next time it lists or starts the model.
 - MLX downloads come from one fixed commit and resume, as GGUF downloads do. A
   newer version of an MLX model replaces the installed one only as a whole,
   once every file is downloaded and checked, and not while the model is in
@@ -46,21 +65,27 @@ All notable changes to ion are recorded here. The format follows
   listed under Your models, where it can be deleted; an unfinished update has
   its own row beside the installed version. ion does not start a model folder
   without a `config.json` or a weight file, or in the middle of an update.
-- An MLX model folder in which an earlier version of ion left weight files of
-  two versions is put right by the next download: the weight files that do
-  not belong to the repository's set are kept aside as `.before-update`.
-- After an update, an MLX model folder no longer holds weight files of the
-  earlier version that `mlx_lm` would load with the new ones.
+- A newer version of a split GGUF replaces the installed one only when all its
+  shards are downloaded and checked, and not while the model is in use.
+- If ion or the computer stops while a new version of an MLX model or a split
+  GGUF replaces the old one, ion puts the old version back, or finishes the new
+  one, the next time it lists or starts the model.
 - When a download replaces a file that ion cannot confirm as its own, such as
   one you changed, ion keeps the old file beside the new one with
   `.before-update` added to its name, and the finished message names it with
-  its size. ion never deletes such a file. Once this version of ion has checked
-  a folder, a README or other small file you edit there stays in use as long as
-  the repository does not change it. The first download into a folder from an
-  earlier version may set a file you had already edited aside as
-  `.before-update`. The first update of an MLX model from an earlier version
-  keeps its old weights this way, once, because ion had no record of them.
-  Delete them when you no longer need them.
+  its size. ion never deletes such a file; delete it when you no longer need
+  it. Once this version of ion has checked a folder, a README or other small
+  file you edit there stays in use as long as the repository does not change
+  it. The first download into a folder from an earlier version may set a file
+  you had already edited aside as `.before-update`.
+- The first update of an MLX model from an earlier version of ion keeps its old
+  weights as `.before-update` files, once, because ion had no record of them.
+  Until you delete them they take up disk space beside the new ones.
+- An MLX update leaves no weight files of the earlier version that `mlx_lm`
+  would load with the new ones. A folder in which an earlier version of ion
+  left weight files of two versions is put right by the next download: the
+  weight files that do not belong to the repository's set are kept aside as
+  `.before-update`.
 - A download ends before it changes anything when the repository lists only
   some of the numbered files of a split GGUF, or two weights whose names differ
   only in upper and lower case and the disk cannot hold both. When a quant
@@ -69,6 +94,10 @@ All notable changes to ion are recorded here. The format follows
   repository is no MLX model ion can run, or lacks some of its numbered weight
   files. Weight files with irregular numbers are accepted when the repository's
   index names exactly those files.
+- The installers have a "v" before the version in their names, for example
+  `ion_v0.3.0_x64-setup.exe` and `ion-llm_v0.3.0_amd64.deb`. The version ion
+  and the packages report has none. A script that downloads an installer by its
+  name needs the new one.
 - On Linux, ion's windows have the desktop's own title bar and buttons, which
   follow the desktop's settings; ion no longer adds minimize, maximize and close
   buttons of its own. KDE draws them with the window decoration you chose. Under
@@ -79,17 +108,14 @@ All notable changes to ion are recorded here. The format follows
   `org.gnome.desktop.wm.preferences` key `button-layout`, for example to
   `appmenu:minimize,maximize,close`. GTK's title bar also follows the system's
   light or dark style; the page inside the window stays dark.
-- Building ion from source needs Rust 1.92 or newer.
-- The install guide explains why Ubuntu's App Center can show a greyed
-  **Installed** button for ion's deb, and how to install or upgrade anyway.
-
-- The server log that ion keeps for windows opened during a run, such as
-  **Pop out**, holds at most 1 MiB of text as well as at most 500 lines, and
-  drops the oldest lines first. Before, only the number of lines was limited.
-  A single line of ion's own longer than 32 KiB is cut, ending in
-  `… [cut by ion]`.
 - The Windows setup file and its uninstaller show the ion icon instead of the
   generic installer icon.
+- The Windows installer and uninstaller find and close a running ion through
+  Windows' Restart Manager, and count only the copy in the install folder.
+  Before, they ended every running `ion-llm.exe` of the user. The uninstallers
+  of v0.1.0 and v0.2.0, which run first in an upgrade from those versions,
+  still do. When the installer may not close ion, for example because ion runs
+  as administrator, it stops and tells you to close ion and try again.
 - On Linux, the auto-start unit ion writes is now described in lowercase, as
   "ion preset launcher". A unit an earlier version of ion installed stays
   recognized as ion's. It keeps its "Ion preset launcher" description until
@@ -102,39 +128,46 @@ All notable changes to ion are recorded here. The format follows
   recognize an MLX server that this version started, so it would not protect
   that server's model from being deleted: stop MLX servers before going back
   to v0.2.0.
+- The server log that ion keeps for windows opened during a run, such as
+  **Pop out**, holds at most 1 MiB of text as well as at most 500 lines, and
+  drops the oldest lines first. Before, only the number of lines was limited.
+  A single line of ion's own longer than 32 KiB is cut, ending in
+  `… [cut by ion]`.
+- The install guide explains why Ubuntu's App Center can show a greyed
+  **Installed** button for ion's deb, and how to install or upgrade anyway.
+- Building ion from source needs Rust 1.92 or newer.
 
 ### Fixed
 
 - ion starts on a Windows PC without the Microsoft Visual C++ runtime. Before,
   ion needed that runtime's `MSVCP140.dll`, which the installer does not
-  include: without it ion did not open, and the installer and uninstaller
-  could not restore, end or remove the sign-in task.
-- A download stops when Hugging Face sends more bytes than it lists for a GGUF
-  file, instead of writing them all to disk.
-- Deleting an MLX model also removes the small files ion downloaded with it when
-  it can prove them unchanged. A file Hugging Face keeps in large storage, as
-  many `tokenizer.json` files are, cannot be proven: ion offers it up to 10 MB
-  and keeps it above that, and the folder then stays. When nothing is left in
-  the folder, it goes too.
-- Doctor no longer counts an unfinished download as a model.
-- A repository whose file listing comes in several pages is read whole.
-  Before, only the files on the first page were downloaded.
-- Deleting a model removes only what the confirmation lists. It names every file
-  it deletes (the numbered shards of one set as one entry) with their total
-  size. For an ion download folder or an MLX model folder it also says what
-  stays there, and offers, unticked, the small files that came with the model
-  but may have been changed since (an MLX model's config and tokenizer files, or
-  the README and license of a download from before ion recorded what it
-  fetched). In a download folder that also holds another model's weights or
-  partial download, those small files all stay. A README or other file edited
-  after the download, the user's own files and subfolders, and other models'
-  files stay. ion's own record of a download is not listed, and goes with the
-  folder once nothing else is left in it. Deleting an MLX model no longer
-  removes its whole folder, and a folder with a `config.json` but no
-  `.safetensors` weights is no longer listed as a model. When the files change
-  between the confirmation and the delete, ion deletes nothing and asks to
-  review the delete again. A file whose name ends in `.ion-llm-delete` is no
-  longer replaced by a delete.
+  include: without it ion did not open.
+- Deleting a model removes only what the confirmation lists. Before, deleting
+  an MLX model removed its whole folder, your own files included, and deleting
+  a GGUF model could remove a README you had edited. The confirmation names
+  every file it deletes (the numbered shards of one set as one entry) with
+  their total size; small files ion downloaded with the model are among them
+  when ion can prove them unchanged. For an ion download folder or an MLX model
+  folder it also says what stays there, and offers, unticked, small files that
+  came with the model but that ion cannot prove unchanged: an MLX model's
+  config and tokenizer files, or the README and license of a download from
+  before ion recorded what it fetched. In an MLX model folder, a tokenizer file
+  that Hugging Face keeps in large storage, as many `tokenizer.json` files are,
+  can never be proven: it is offered up to 10 MB, and above that it stays, and
+  the folder with it. In a download folder that also holds another model's
+  weights or partial download, all these small files stay. Other files edited
+  after the download, your own files and subfolders, and other models' files
+  stay too. ion's own record of the download is not listed; it goes with the
+  folder once nothing else is left in it.
+- ion checks a delete again right before it runs. When the files changed after
+  the confirmation opened, or what uses the model did (which presets load it
+  and whether one of them is the default, Settings' Extra arguments,
+  auto-start, or a running server), ion deletes nothing, and Home shows the
+  confirmation again, saying that it changed and what uses the model now. When
+  a server started using the model, the confirmation names the server and offers
+  only **Cancel**. Before, a preset or Settings entry added after the
+  confirmation opened was broken without being named. Renaming a preset alone
+  does not ask again.
 - A model cannot be deleted while a running server uses it as a draft model or
   as another extra file: a vision projector, extra shards, a LoRA adapter, a
   control vector, or `mlx_lm.server`'s draft model or adapter. Before, ion knew
@@ -149,6 +182,61 @@ All notable changes to ion are recorded here. The format follows
 - Two sets of GGUF shards in one folder with the same base name but different
   shard counts are two models: a server that uses one no longer blocks deleting
   the other. A partial download of a set in use is now protected with it.
+- A folder with a `config.json` but no `.safetensors` weights is no longer
+  listed as a model, and Doctor no longer counts an unfinished download as one.
+- A file whose name ends in `.ion-llm-delete` is no longer replaced by a delete.
+- ion reports a server as stopped only once it has seen its process end. Before,
+  when waiting for the process or ending it failed, ion said the server had
+  stopped and let another one start, although the first could still hold the
+  port and the GPU memory. Now the status bar says that the stop is not
+  confirmed, and Home says why, with the process id. ion keeps checking and
+  starts no other server until the process has ended, and **Stop** tries again
+  each time. On Windows, a rare error while waiting for the engine no longer
+  crashes the sign-in launcher.
+- When a starting server's readiness checks end without an answer, after 30
+  minutes or because ion could not set up its check, Home and the status bar
+  say **Readiness unknown**, and Home offers **Retry** beside **Stop**. Retry
+  checks the same engine process again and starts nothing, so the model does
+  not load again. On Windows, a Retry counts an answer only when it comes from
+  the engine process ion started. Before, ion only wrote a line in the server
+  log, Home kept showing the server as starting, and the only way on was to
+  stop the server and start it again, which loaded the model again.
+- Deleting a preset no longer leaves auto-start pointing at nothing. When the
+  installed auto-start starts that preset, ion asks what it should do instead:
+  start another preset (the default is offered first) or be removed. **Clear
+  all presets** offers to remove it. ion changes auto-start first and keeps the
+  presets when that fails, for example a re-bind while its server runs. When
+  the deleted preset was the default, the chosen one becomes the default. If
+  ion cannot tell what auto-start starts, for example because somebody changed
+  the task or service to run a script, it says so before it deletes. When
+  auto-start is no longer installed but ion still has a record for that preset,
+  ion clears the record first, without asking, so that a later install over
+  this version does not bring it back.
+- **Settings → Auto-start on login** says when auto-start is bound to a preset
+  that no longer exists, which made every sign-in start fail, and offers
+  **Re-bind to default** and **Remove**. This also covers a presets file chosen
+  in Settings → Paths that lacks the preset.
+- The Windows installer and uninstaller look at the registered sign-in task
+  before they stop, remove or restore it, and change it only when it is the one
+  ion installed. A task under ion's name that runs another program, has other
+  arguments, runs as another user or has more than one action, or that cannot
+  be read, stays as it is, and the installer's details say what to do. Other
+  changes to the task, such as a start delay or disabling it, are not kept: the
+  installer registers it as ion saved it. Before, the installer and uninstaller
+  went by ion's saved files alone.
+  The uninstallers of v0.1.0 and v0.2.0, which run first in an upgrade from
+  those versions, still do.
+- On Windows, **Settings → Auto-start on login** says when the task under ion's
+  name is not the one ion installed, or when it is gone from Task Scheduler
+  although ion had installed it, and how to fix it. Before, the first showed an
+  error and a section that kept loading, and the second looked as if auto-start
+  had never been installed. On every platform, the section offers **Refresh
+  status** after a failed status read.
+- The sign-in launcher waits at most 10 seconds for its recovery setting and
+  then serves once, and a stop during that read ends it at once. When the
+  preset binding check cannot finish in time or cannot read Settings, the
+  launcher now exits with 1, a failure it may restart, instead of 4, a refused
+  binding.
 - On Windows, a port in one of Windows' excluded port ranges is refused before
   the start, by Home's launch check, by Start and by the sign-in launcher,
   which logs why it stopped. The message gives the PowerShell command that
@@ -171,92 +259,6 @@ All notable changes to ion are recorded here. The format follows
   folder. When `PATH` has no `~/.local/bin`, ion looks there after its known
   build trees and before `PATH`, as a login shell does; otherwise `PATH`'s
   order decides.
-- ion reports a server as stopped only once it has seen its process end. Before,
-  when waiting for the process or ending it failed, ion said the server had
-  stopped and let another one start, although the first could still hold the
-  port and the GPU memory. Now the status bar says that the stop is not
-  confirmed, and Home says why, with the process id. ion keeps checking and
-  starts no other server until the process has ended, and **Stop** tries again
-  each time.
-- The Windows installer and uninstaller look at the registered sign-in task
-  before they stop, remove or restore it, and change it only when it is the one
-  ion installed. A task under ion's name that somebody changed, or that cannot
-  be read, stays as it is, and the installer's details say what to do. Before,
-  they went by ion's saved files alone. The uninstallers of v0.1.0 and v0.2.0,
-  which run first in an upgrade from those versions, still do.
-- **Settings → Auto-start on login** says when the task under ion's name is not
-  the one ion installed, or when it is gone from Task Scheduler although ion
-  had installed it, and how to fix it. Before, the first showed an error and
-  a section that kept loading, and the second looked as if auto-start had
-  never been installed. After a failed status read it offers **Refresh status**.
-- Deleting a preset no longer leaves auto-start pointing at nothing. When the
-  installed auto-start starts that preset, ion asks what it should do instead:
-  start another preset (the default is offered first) or be removed. **Clear
-  all presets** offers to remove it. ion changes auto-start first and keeps the
-  presets when that fails, for example a re-bind while its server runs. When
-  the deleted preset was the default, the chosen one becomes the default. If
-  ion cannot tell what auto-start starts, for example because somebody changed
-  the task or service to run a script, it says so before it deletes. When
-  auto-start is no longer installed but ion still has a record for that preset,
-  ion clears the record first, without asking, so that a later install over
-  this version does not bring it back.
-- **Settings → Auto-start on login** says when auto-start is bound to a preset
-  that no longer exists, which made every sign-in start fail, and offers
-  **Re-bind to default** and **Remove**. This also covers a presets file chosen
-  in Settings → Paths that lacks the preset.
-
-- A line of engine output longer than 8 KiB shows in the server log cut,
-  ending in `… [cut by ion]`, as soon as it passes that length; ion reads the
-  rest of the line and drops it. Before, ion kept a line in memory until it
-  ended, so an engine that printed one very long line, or a line that never
-  ended, made ion's memory grow without limit. A cut line keeps the log level
-  its start shows. Long single-line output, such as a verbose request dump,
-  now arrives cut, and progress written with `\r` alone no longer shows its
-  final status once it passes 8 KiB. This applies to a server started from
-  ion's window.
-- A download of every file in a repository, with no quant filter, goes ahead
-  only for what its confirmation showed, and fetches the files as they were
-  then. If the repository changed after the size was shown, or the models
-  folder is another one, ion downloads nothing. It says the download changed
-  since you reviewed it and shows the new file count and size to confirm
-  again. Before, the confirming click downloaded whatever the repository held
-  at that moment, even files added after you reviewed it.
-- When a starting server's readiness checks end without an answer, after 30
-  minutes or because ion could not set up its check, Home and the status bar
-  say **Readiness unknown**, and Home offers **Retry** beside **Stop**. Retry
-  checks the same engine process again and starts nothing, so the model does
-  not load again. On Windows, a Retry counts an answer only when it comes from
-  the engine process ion started. Before, ion only wrote a line in the server
-  log, Home kept showing the server as starting, and the only way on was to
-  stop the server and start it again, which loaded the model again.
-- Start, deleting a model, **Save paths** and the switch to a downloaded
-  model's new version no longer wait indefinitely when earlier model or path
-  work stalls, for example a read of a settings or presets file on a network
-  share that stopped answering. After 5 seconds (30 for the switch) they say
-  that ion is still finishing an earlier model or path change and that nothing
-  was changed. An open delete or copy confirmation stays open, so the same
-  click can be tried again. ion cannot interrupt a read that has already
-  begun, so the message comes back until the share answers again or ion is
-  restarted.
-- A Start that reports that engine preparation timed out makes no further
-  change afterwards. Before, its stalled preparation could still finish an
-  interrupted model update or create ion's own API key file after the message.
-- The sign-in launcher waits at most 10 seconds for its recovery setting and
-  then serves once, and a stop during that read ends it at once. When the
-  preset binding check cannot finish in time or cannot read Settings, the
-  launcher now exits with 1, a failure it may restart, instead of 4, a refused
-  binding.
-- Saving Settings no longer undoes a change made elsewhere after the page read
-  them: in another ion window, by an action that a launch policy extension
-  offers on Home, by **Use ion default** or an auto-start action, or by hand in
-  `settings.json`. **Save defaults** writes only the fields you changed, and
-  the page then shows the others as the file now holds them. When a field you
-  changed was also changed elsewhere to another value, nothing is saved.
-  Server defaults then lists each such field with the other value and yours,
-  offers **Keep theirs** and **Use mine**, and saves again once every field has
-  a choice. Such an action on Home that meets the same case asks the same way
-  on its notice line. Before, a save wrote every field from the copy the page
-  had read, so it silently put back older values.
 - A model download that is running when ion's window reloads, for example
   after Ctrl+R or F5, shows again within a second or two, with its progress
   and **Cancel download**, and Cancel stops that download. Before, the
@@ -264,25 +266,40 @@ All notable changes to ion are recorded here. The format follows
   of it and offered no way to cancel it; starting another download only said
   that one was already active. A reload just as a download ends shows its
   result or nothing, never a download stuck in progress.
-- The check a model delete makes before it runs now also covers what uses the
-  model: which presets load it and whether one of them is the default,
-  Settings' Extra arguments, auto-start, and whether a server runs it. When any
-  of these changed after you opened the confirmation, ion deletes nothing, and
-  Home shows the confirmation again, saying that it changed, with what uses
-  the model now. When a server started using the model, the confirmation names
-  the server and offers only **Cancel**. Before, a preset or Settings entry
-  added after the confirmation opened was broken without being named. Renaming
-  a preset alone does not ask again.
-- The server log on Home shows its newest line again when you come back from
-  another page. Before, lines that came while Doctor or Settings showed could
-  stay out of view until the next line came. A log you scrolled up is not
-  moved to its end.
-- When the **Port** in Home's configuration moves off the port of a server ion
-  does not manage, the status bar keeps naming that server, for example
-  "Server stopped · External server on 127.0.0.1:8080". Before, it said
-  "Server stopped · not listening" while that server still answered. The line
-  stays until that server stops answering, ion's own server starts, a server
-  answers on the new port, or **Port** goes back to that server's port.
+- A download of every file in a repository, with no quant filter, goes ahead
+  only for what its confirmation showed, and fetches the files as they were
+  then. If the repository changed after the size was shown, or the models
+  folder is another one, ion downloads nothing. It says the download changed
+  since you reviewed it and shows the new file count and size to confirm
+  again. Before, the confirming click downloaded whatever the repository held
+  at that moment, even files added after you reviewed it.
+- A repository whose file listing comes in several pages is read whole.
+  Before, only the files on the first page were downloaded.
+- A download stops when Hugging Face sends more bytes than it lists for a GGUF
+  file, instead of writing them all to disk.
+- Saving Settings no longer undoes a change made elsewhere after the page read
+  them: in another ion window, by **Use ion default** or an auto-start action,
+  or by hand in `settings.json`. **Save defaults** writes only the fields you
+  changed, and the page then shows the others as the file now holds them. When
+  a field you changed was also changed elsewhere to another value, nothing is
+  saved. Server defaults then lists each such field with the other value and
+  yours, offers **Keep theirs** and **Use mine**, and saves again once every
+  field has a choice. Before, a save wrote every field from the copy the page
+  had read, so it silently put back older values. The same holds for a Settings
+  change that a launch policy extension offers on Home, which asks on Home's
+  notice line.
+- Start, deleting a model and **Save paths** no longer wait indefinitely when
+  earlier model or path work stalls, for example a read of a settings or
+  presets file on a network share that stopped answering. After 5 seconds they
+  say that ion is still finishing an earlier model or path change and that
+  nothing was changed; the switch to a downloaded model's new version does so
+  after 30 seconds. An open delete or copy confirmation stays open, so the same
+  click can be tried again. ion cannot interrupt a read that has already
+  begun, so the message comes back until the share answers again or ion is
+  restarted.
+- A Start that reports that engine preparation timed out makes no further
+  change afterwards. Before, its stalled preparation could still create ion's
+  own API key file after the message.
 - Choosing another row on Home while a preset is still being saved takes the
   server panel to that row, and a new preset is still added to the list. When
   the row you leave has unsaved changes, the panel asks about them as before,
@@ -296,11 +313,30 @@ All notable changes to ion are recorded here. The format follows
   the panel says that the preset was not saved and why, and which row to select
   to save it again. Before, the preset was not saved either, but the question
   never showed and nothing said so.
-- In a build of ion that includes a launch policy extension, **Settings →
-  Auto-start on login** shows why the extension refused an **Install** also when
-  ion could not read the auto-start status afterwards, and offers **Refresh
-  status**. Before, the section showed only "Loading…". ion's own installers
-  include no such extension, so this could not happen with them.
+- When the **Port** in Home's configuration moves off the port of a server ion
+  does not manage, the status bar keeps naming that server, for example
+  "Server stopped · External server on 127.0.0.1:8080". Before, it said
+  "Server stopped · not listening" while that server still answered. The line
+  stays until that server stops answering, ion's own server starts, a server
+  answers on the new port, or **Port** goes back to that server's port.
+- A line of engine output longer than 8 KiB shows in the server log cut,
+  ending in `… [cut by ion]`, as soon as it passes that length; ion reads the
+  rest of the line and drops it. Before, ion kept a line in memory until it
+  ended, so an engine that printed one very long line, or a line that never
+  ended, made ion's memory grow without limit. A cut line keeps the log level
+  its start shows. Long single-line output, such as a verbose request dump,
+  now arrives cut, and progress written with `\r` alone no longer shows its
+  final status once it passes 8 KiB. This applies to a server started from
+  ion's window.
+- The server log on Home shows its newest line again when you come back from
+  another page. Before, lines that came while Doctor or Settings showed could
+  stay out of view until the next line came. A log you scrolled up is not
+  moved to its end.
+- In a build of ion that includes a launch policy extension, which ion's own
+  installers do not, **Settings → Auto-start on login** shows why the extension
+  refused an **Install** also when ion could not read the auto-start status
+  afterwards, and offers **Refresh status**. Before, the section showed only
+  "Loading…".
 
 ## [0.2.0] - 2026-12-20
 

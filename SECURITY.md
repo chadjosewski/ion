@@ -68,19 +68,19 @@ Every GitHub Action is pinned to a full commit SHA. Dependencies are locked
 `SHA256SUMS.txt`, and `THIRD-PARTY-NOTICES.md` lists the third-party
 components and their licenses.
 
-## Not protected in v0.2.0
+## Not protected in v0.3.0
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send
   requests to a loopback MLX engine.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
-- **Model files** are checked by size only in v0.2.0, and MLX downloads are
-  not pinned to a commit. A tampered download is not detected. Versions after
-  v0.2.0 fetch GGUF and MLX files from one commit and check them against the
-  hashes Hugging Face lists; that detects wrong bytes, not a repository that
-  itself holds a harmful file, and a file listed without a hash of its content
-  is still checked by size only.
+- **What a model repository holds.** ion fetches GGUF and MLX files from one
+  commit and checks them against the hashes Hugging Face lists. That detects
+  wrong bytes, not a repository that itself holds a harmful file. A file listed
+  without a hash of its content is checked by size only. The check belongs to
+  the download: starting a server does not check the model file, whether ion
+  downloaded it or you put it in the models folder yourself.
 - **Installers are not code-signed.** Windows installers are unsigned and the
   macOS app is signed ad hoc and not notarized; check every download against
   `SHA256SUMS.txt` (see [docs/install.md](docs/install.md)).

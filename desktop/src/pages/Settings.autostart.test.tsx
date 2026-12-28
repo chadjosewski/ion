@@ -351,7 +351,7 @@ it("names a task that is not ion's, says how to fix it, and offers no change to 
 
   const note = container.querySelector('[role="alert"]')?.textContent;
   expect(note).toContain('The task "ion Server (fixture)" in Task Scheduler is not the one ion installed');
-  expect(note).toContain("rename or delete that task in Task Scheduler");
+  expect(note).toContain("delete that task in Task Scheduler (choose Export there first to keep a copy)");
   expect(button("Install")!.disabled).toBe(true);
   for (const label of ["Remove", "Stop task", "Re-bind to default"]) expect(button(label)).toBeUndefined();
 

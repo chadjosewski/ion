@@ -121,10 +121,11 @@ see the [install guide](docs/install.md#windows) and the
 
 Release builds come only from `.github/workflows/release.yml`, run by a `v*` tag
 on a commit of `main` whose CI passed. It stops unless each build produced
-exactly its installers, named for the tag's version, and creates a draft
-release with the installers, `SHA256SUMS.txt`, `THIRD-PARTY-NOTICES.md` and
-`qualification.md`, which records each installer's SHA-256 and its smoke test
-result in each required environment ([checklists](docs/gates/P5-04/README.md#promoting-the-draft)).
+exactly its installers, named for the tag's version, gives them their published
+names (`ion_v<version>_x64-setup.exe`), and creates a draft release with them,
+`SHA256SUMS.txt`, `THIRD-PARTY-NOTICES.md` and `qualification.md`, which
+records each installer's SHA-256 and its smoke test result in each required
+environment ([checklists](docs/gates/P5-04/README.md#promoting-the-draft)).
 
 ## Roadmap
 

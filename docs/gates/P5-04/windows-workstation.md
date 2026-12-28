@@ -36,7 +36,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 2. Download and verify
 
-- [ ] Downloaded `ion_<version>_x64-setup.exe` and `SHA256SUMS.txt` from the release page
+- [ ] Downloaded `ion_v<version>_x64-setup.exe` and `SHA256SUMS.txt` from the release page
 - [ ] `Get-FileHash` check from docs/install.md printed: ______ (expect `<file>: OK`)
 
 ## 3. Install over the previous build

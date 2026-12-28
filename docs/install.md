@@ -18,10 +18,13 @@ connect to it directly. Every setting and file mentioned here is described in
 
    | Platform | File |
    | --- | --- |
-   | Windows 10 or 11, x64 | `ion_<version>_x64-setup.exe` |
-   | macOS, Apple Silicon | `ion_<version>_aarch64.dmg` |
-   | Fedora and other rpm distributions, x86_64 | `ion-llm-<version>-1.x86_64.rpm` |
-   | Debian, Ubuntu and other deb distributions, x86_64 | `ion-llm_<version>_amd64.deb` |
+   | Windows 10 or 11, x64 | `ion_v<version>_x64-setup.exe` |
+   | macOS, Apple Silicon | `ion_v<version>_aarch64.dmg` |
+   | Fedora and other rpm distributions, x86_64 | `ion-llm-v<version>-1.x86_64.rpm` |
+   | Debian, Ubuntu and other deb distributions, x86_64 | `ion-llm_v<version>_amd64.deb` |
+
+   v0.2.0 and earlier releases have no `v` in these names, for example
+   `ion_0.2.0_x64-setup.exe`; for them, leave it out in the commands below.
 
 2. Check the download against the sums file. Each command prints the
    installer's name followed by `OK`, or a mismatch; do not install a file
@@ -33,7 +36,7 @@ connect to it directly. Every setting and file mentioned here is described in
    - Windows PowerShell, in that folder:
 
      ```powershell
-     $file = Get-Item .\ion_*_x64-setup.exe
+     $file = Get-Item .\ion_v*_x64-setup.exe
      $expected = (Select-String -Path .\SHA256SUMS.txt -Pattern $file.Name -SimpleMatch).Line.Split(' ')[0]
      if ((Get-FileHash $file -Algorithm SHA256).Hash -eq $expected) { "$($file.Name): OK" } else { "$($file.Name): MISMATCH" }
      ```
@@ -51,9 +54,9 @@ ion for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
 
 ### Install
 
-1. Run `ion_<version>_x64-setup.exe`. The installer is not code-signed, so
+1. Run `ion_v<version>_x64-setup.exe`. The installer is not code-signed, so
    Windows SmartScreen may show **Windows protected your PC**. Choose
-   **More info**, check that the app is `ion_<version>_x64-setup.exe`, then
+   **More info**, check that the app is `ion_v<version>_x64-setup.exe`, then
    choose **Run anyway**. Smart App Control or a company policy can block
    unsigned installers outright; ion cannot be installed on such a machine
    until signed releases are available.
@@ -133,8 +136,13 @@ uninstaller removes its task and the new installer creates it again from the
 definition ion saved, so autostart continues at the next sign-in. This
 works when the new version goes into the same folder; after installing into
 another folder, install autostart again in Settings. When the task under
-ion's name is not the one ion installed, the new installer leaves it as it is
-and says so in its details.
+ion's name runs another program, has other arguments, runs as another user or
+has more than one action, the new installer leaves it as it is and says so in
+its details. It does not keep other changes to the task, such as a start delay
+or disabling it: it registers the task as ion saved it. The uninstallers of
+v0.1.0 and v0.2.0 do not look at the registered task and delete it even if you
+changed it. If you changed it, first save it with **Export…** in Task
+Scheduler, so that you can make your changes again after the upgrade.
 
 ### Uninstall
 
@@ -145,9 +153,10 @@ and says so in its details.
    choose **Uninstall**. The uninstaller stops ion's sign-in task if it
    belongs to this installation, and removes the task once ion's files are
    removed. If you cancel when it says ion is running, ion and its task
-   stay, and the task's server starts again at the next sign-in. A task that
-   somebody changed, or that Windows does not let ion read, is left as it is;
-   the uninstaller's details then say how to remove it in Task Scheduler.
+   stay, and the task's server starts again at the next sign-in. A task
+   that runs another program, has other arguments, runs as another user or has
+   more than one action, or that Windows does not let ion read, is left as it
+   is; the uninstaller's details then say how to remove it in Task Scheduler.
 3. The uninstaller offers to delete application data. That box removes only
    the window's WebView2 data (`%APPDATA%\io.github.cjosewski.ion-llm` and
    `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never ion's own data. That
@@ -180,7 +189,7 @@ ion for macOS serves MLX models with mlx-lm's server, which it starts as
 
 ### Install
 
-1. Open `ion_<version>_aarch64.dmg`. macOS first shows ion's license
+1. Open `ion_v<version>_aarch64.dmg`. macOS first shows ion's license
    agreement; choose **Agree**. Then drag **ion** to **Applications**.
 2. Open ion from Applications. The app is signed ad hoc, not by an
    identified developer, and not notarized, so macOS refuses the first open
@@ -299,8 +308,8 @@ Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU. On Ubuntu, read the
 Installing a package needs administrator rights; ion itself runs as your
 user.
 
-- Fedora: `sudo dnf install ./ion-llm-<version>-1.x86_64.rpm`
-- Debian and Ubuntu: `sudo apt install ./ion-llm_<version>_amd64.deb`
+- Fedora: `sudo dnf install ./ion-llm-v<version>-1.x86_64.rpm`
+- Debian and Ubuntu: `sudo apt install ./ion-llm_v<version>_amd64.deb`
 
 On Ubuntu, install from a terminal with that command. If ion is already
 installed, App Center may show a greyed **Installed** button instead of
@@ -455,12 +464,6 @@ ion sends no telemetry and has no update check.
   may fall off the screen. At 125% scaling the 1920 × 1080 display has room.
   How each platform shows the window on such a screen has not yet been checked
   on the machines themselves.
-- **MLX downloads are not pinned or resumable in v0.2.0.** They fetch the
-  repository's current files rather than a fixed commit, write them over the
-  installed ones, and start an unfinished file over. An update that is
-  interrupted can leave a model that no longer works; download it again.
-  GGUF downloads are pinned and resume. The next release downloads MLX models
-  the same way and replaces the installed version only as a whole.
 - **No VRAM-fit warning on Windows.** ion does not warn before starting a
   model that does not fit in GPU memory. Planned in SDD-01 FR-24.
 - **An engine can outlive a crashed ion on macOS.** If ion ends abnormally,
@@ -474,16 +477,18 @@ ion sends no telemetry and has no update check.
 
 ### On Ubuntu
 
-These were found in v0.1.0. v0.2.0 does not change them; they are planned for
-the next release.
+v0.1.0 and v0.2.0 have three problems on Ubuntu that v0.3.0 changes:
 
-- **Copy API key** may not reach the clipboard in a Wayland session. Print the
-  key in a terminal and copy it from there:
-  `cat ~/.local/share/com.ion-llm.app/engine.key`
-- **Settings → Auto-start on login → Install** can refuse the folder
-  `~/.config/systemd/user`, because Ubuntu's defaults can leave it writable by
-  your group. Run `chmod g-w ~/.config/systemd/user`, then choose **Install**
-  again.
-- ion opened from the applications menu may not find a `llama-server` in
-  `~/.local/bin`. Set its full path in **Settings → Paths → llama-server
-  binary**.
+- **Copy API key** did not reach other apps in a Wayland session. v0.3.0 copies
+  the key another way; automated tests do not cover that copy on an Ubuntu
+  desktop. If a paste gives nothing, print the key in a terminal and copy it
+  from there: `cat ~/.local/share/com.ion-llm.app/engine.key`
+- **Settings → Auto-start on login → Install** refused the folder
+  `~/.config/systemd/user` that it had just created, because Ubuntu's defaults
+  left it writable by your group. v0.3.0 creates it without that permission. A
+  folder that is already there and that other users can write to, for example
+  one an earlier version created, is still refused: run the `chmod go-w`
+  command the message gives, then choose **Install** again.
+- ion opened from the applications menu did not find a `llama-server` in
+  `~/.local/bin`. v0.3.0 looks there too. A path set in **Settings → Paths →
+  llama-server binary** still comes first.
