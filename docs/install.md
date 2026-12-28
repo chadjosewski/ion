@@ -300,8 +300,8 @@ NVIDIA GPUs are not supported on Linux yet: on a PC with an NVIDIA GPU and no
 AMD GPU, the status bar and Doctor's Hardware column say so. ion reads the
 GPU vendors from `/sys/class/drm` and from `vulkaninfo` (vulkan-tools).
 The smoke tests ran the rpm on Fedora 45 (v0.1.0 and v0.2.0) and the deb on
-Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU. On Ubuntu, read the
-[known issues](#on-ubuntu) first.
+Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU; for v0.3.0 neither checklist was run. On
+Ubuntu, read the [known issues](#on-ubuntu) first.
 
 ### Install
 
