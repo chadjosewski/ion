@@ -215,8 +215,8 @@ Settings also says when the task and ion's record do not fit:
 - **The task is not the one ion installed.** A task under ion's name exists,
   but its program, arguments, user or number of actions differ from ion's
   record, or ion has no record of one. ion neither changes nor deletes it.
-  Rename or delete it in Task Scheduler, choose **Refresh status**, then
-  **Install**.
+  Delete it in Task Scheduler (**Export…** there first keeps a copy), choose
+  **Refresh status**, then **Install**.
 - **The task is gone.** ion's record says auto-start is installed, but no task
   is registered, for example because it was deleted in Task Scheduler.
   **Install** registers it again for the auto-start default; **Keep off**
@@ -311,9 +311,9 @@ writes no log.
 
 The uninstallers of v0.1.0 and v0.2.0 do not look at the registered task: when
 you upgrade from one of them and let it uninstall first, it ends and deletes
-the task under ion's name even if somebody changed it. If you changed that task
-and want to keep it, rename it in Task Scheduler before the upgrade, or choose
-not to uninstall first.
+the task under ion's name even if somebody changed it. If you changed that task,
+save it with **Export…** in Task Scheduler before the upgrade, so that you can
+make your changes again afterwards.
 
 After every install, with or without a task, the installer also tells Windows
 that icons may have changed. Without that, the taskbar button keeps the icon of

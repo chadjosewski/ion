@@ -218,10 +218,13 @@ a Mac; the entries on the "ion" spelling under Changed say why.
   in Settings → Paths that lacks the preset.
 - The Windows installer and uninstaller look at the registered sign-in task
   before they stop, remove or restore it, and change it only when it is the one
-  ion installed. A task under ion's name that somebody changed, or that cannot
-  be read, stays as it is, and the installer's details say what to do. Before,
-  they went by ion's saved files alone. The uninstallers of v0.1.0 and v0.2.0,
-  which run first in an upgrade from those versions, still do.
+  ion installed. A task under ion's name that runs another program, has other
+  arguments, runs as another user or has more than one action, or that cannot
+  be read, stays as it is, and the installer's details say what to do. Other
+  changes to the task, such as a start delay, are not kept: the installer
+  registers it as ion saved it. Before, they went by ion's saved files alone.
+  The uninstallers of v0.1.0 and v0.2.0, which run first in an upgrade from
+  those versions, still do.
 - On Windows, **Settings → Auto-start on login** says when the task under ion's
   name is not the one ion installed, or when it is gone from Task Scheduler
   although ion had installed it, and how to fix it. Before, the first showed an

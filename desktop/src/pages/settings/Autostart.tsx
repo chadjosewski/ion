@@ -154,7 +154,7 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
           )}
           {agent.problem === "not_ions" && (
             <div role="alert" className={`${ORANGE_NOTE} mb-2 short:mb-1.5`}>
-              <FullText lines={3} text={`The task "${agent.label}" in Task Scheduler is not the one ion installed, so ion does not change it. To use auto-start, rename or delete that task in Task Scheduler, choose Refresh status, then Install.`} />
+              <FullText lines={3} text={`The task "${agent.label}" in Task Scheduler is not the one ion installed, so ion does not change it. To use auto-start, delete that task in Task Scheduler (choose Export there first to keep a copy), choose Refresh status, then Install.`} />
             </div>
           )}
           {agent.problem === "missing" && (

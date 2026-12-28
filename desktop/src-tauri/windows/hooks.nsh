@@ -142,7 +142,7 @@
     ${If} $R2 == ${ION_TASK_CHANGED}
       !insertmacro ION_DETAIL `Restored the sign-in task "$R1".`
     ${ElseIf} $R2 == ${ION_TASK_NOT_IONS}
-      !insertmacro ION_WARN `The task "$R1" is not the one ion installed, so it was left as it is. To use auto-start, rename or delete it in Windows Task Scheduler, then choose Install in ion's Settings, Auto-start on login.`
+      !insertmacro ION_WARN `The task "$R1" is not the one ion installed, so it was left as it is. To use auto-start, delete it in Windows Task Scheduler (choose Export there first to keep a copy), then choose Install in ion's Settings, Auto-start on login.`
     ${ElseIf} $R2 == ${ION_TASK_FAILED}
       !insertmacro ION_WARN `The sign-in task "$R1" could not be restored. Choose Install in ion's Settings, Auto-start on login.`
     ${ElseIf} $R2 != ${ION_TASK_NOTHING}
