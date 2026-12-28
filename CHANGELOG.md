@@ -18,8 +18,10 @@ reliable. The main changes:
   a running server uses cannot be deleted.
 - When ion cannot confirm that a server is ready or has stopped, it says so and
   lets you try again.
-- ion starts on a Windows PC without the Microsoft Visual C++ runtime, and its
-  installer changes only the sign-in task ion installed.
+- ion starts on a Windows PC without the Microsoft Visual C++ runtime. Its
+  installer now checks the registered sign-in task and changes only the one ion
+  installed; an upgrade from v0.1.0 or v0.2.0 still runs the old uninstaller
+  first.
 - Deleting the preset that auto-start uses asks what auto-start should do.
 - On Linux, **Copy API key**, auto-start **Install** and the search for
   `llama-server` change to fix three problems found on Ubuntu.
@@ -108,6 +110,12 @@ a Mac; the entries on the "ion" spelling under Changed say why.
   light or dark style; the page inside the window stays dark.
 - The Windows setup file and its uninstaller show the ion icon instead of the
   generic installer icon.
+- The Windows installer and uninstaller find and close a running ion through
+  Windows' Restart Manager, and count only the copy in the install folder.
+  Before, they ended every running `ion-llm.exe` of the user. The uninstallers
+  of v0.1.0 and v0.2.0, which run first in an upgrade from those versions,
+  still do. When the installer may not close ion, for example because ion runs
+  as administrator, it stops and tells you to close ion and try again.
 - On Linux, the auto-start unit ion writes is now described in lowercase, as
   "ion preset launcher". A unit an earlier version of ion installed stays
   recognized as ion's. It keeps its "Ion preset launcher" description until
@@ -143,21 +151,23 @@ a Mac; the entries on the "ion" spelling under Changed say why.
   folder it also says what stays there, and offers, unticked, small files that
   came with the model but that ion cannot prove unchanged: an MLX model's
   config and tokenizer files, or the README and license of a download from
-  before ion recorded what it fetched. A tokenizer file that Hugging Face keeps
-  in large storage, as many `tokenizer.json` files are, can never be proven: it
-  is offered up to 10 MB, and above that it stays. In a download folder that
-  also holds another model's weights or partial download, all these small files
-  stay. Other files edited after the download, your own files and subfolders,
-  and other models' files stay too. The folder goes once nothing but ion's own
-  record of the download is left in it.
+  before ion recorded what it fetched. In an MLX model folder, a tokenizer file
+  that Hugging Face keeps in large storage, as many `tokenizer.json` files are,
+  can never be proven: it is offered up to 10 MB, and above that it stays, and
+  the folder with it. In a download folder that also holds another model's
+  weights or partial download, all these small files stay. Other files edited
+  after the download, your own files and subfolders, and other models' files
+  stay too. ion's own record of the download is not listed; it goes with the
+  folder once nothing else is left in it.
 - ion checks a delete again right before it runs. When the files changed after
   the confirmation opened, or what uses the model did (which presets load it
   and whether one of them is the default, Settings' Extra arguments,
   auto-start, or a running server), ion deletes nothing, and Home shows the
-  confirmation again, saying that it changed. When a server started using the
-  model, the confirmation names the server and offers only **Cancel**. Before,
-  a preset or Settings entry added after the confirmation opened was broken
-  without being named. Renaming a preset alone does not ask again.
+  confirmation again, saying that it changed and what uses the model now. When
+  a server started using the model, the confirmation names the server and offers
+  only **Cancel**. Before, a preset or Settings entry added after the
+  confirmation opened was broken without being named. Renaming a preset alone
+  does not ask again.
 - A model cannot be deleted while a running server uses it as a draft model or
   as another extra file: a vision projector, extra shards, a LoRA adapter, a
   control vector, or `mlx_lm.server`'s draft model or adapter. Before, ion knew
@@ -181,7 +191,8 @@ a Mac; the entries on the "ion" spelling under Changed say why.
   port and the GPU memory. Now the status bar says that the stop is not
   confirmed, and Home says why, with the process id. ion keeps checking and
   starts no other server until the process has ended, and **Stop** tries again
-  each time.
+  each time. On Windows, a rare error while waiting for the engine no longer
+  crashes the sign-in launcher.
 - When a starting server's readiness checks end without an answer, after 30
   minutes or because ion could not set up its check, Home and the status bar
   say **Readiness unknown**, and Home offers **Retry** beside **Stop**. Retry
