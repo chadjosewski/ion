@@ -6,15 +6,15 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 
 ## Status
 
-v0.2.0 is the current release; v0.1.0 was the first. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on.
+v0.3.0 is the current release; v0.1.0 was the first. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware for this release or an earlier one; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on. For v0.3.0 the checklists were run on Windows only, with an administrator account and on a clean PC; the maintainer reports testing the other environments and approved exceptions for them, which the release's [`qualification.md`](https://github.com/chadjosewski/ion/releases/download/v0.3.0/qualification.md) names.
 
-| Platform | Package | Engine | v0.2.0 |
+| Platform | Package | Engine | v0.3.0 |
 | --- | --- | --- | --- |
-| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | released; v0.2.0 smoke-tested on Windows 11 with an administrator account, the standard account only for v0.1.0 |
-| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; v0.2.0 smoke-tested on macOS 27 |
-| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; v0.2.0 smoke-tested on Fedora 45 |
-| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; v0.1.0 smoke-tested on Ubuntu 26.04 LTS, v0.2.0 not yet; see the [known issues](docs/install.md#known-issues) |
-| Linux (NVIDIA) | – | vLLM | planned; not in v0.2.0 |
+| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | released; v0.3.0 smoke-tested on Windows 11 with an administrator account and on a clean PC (Windows Sandbox), the standard account last for v0.1.0 |
+| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; last smoke-tested for v0.2.0, on macOS 27 |
+| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; last smoke-tested for v0.2.0, on Fedora 45 |
+| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; last smoke-tested for v0.1.0, on Ubuntu 26.04 LTS; see the [known issues](docs/install.md#known-issues) |
+| Linux (NVIDIA) | – | vLLM | planned; not in v0.3.0 |
 
 Native checks still open are listed in [outstanding native checks](docs/platform-parity.md#outstanding-native-checks).
 

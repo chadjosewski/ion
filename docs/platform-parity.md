@@ -324,8 +324,7 @@ smoke test last passed on. Usability items keep their own native checks in
 
 | Check | Platform | Open since | Described in |
 | --- | --- | --- | --- |
-| Real sign-out and sign-in start the auto-start server. Checklist rows exist (`windows-workstation.md` §8, `windows-standard-account.md` §5, `macos.md` §7, `fedora.md` §7), and a macOS restart-and-login run is recorded under [native startup and migration](#native-startup-and-migration); owner to confirm the release results | Windows, macOS, Fedora | 2026-11-06 | [Windows autostart](windows-autostart.md) |
-| Closing ion's window with a model loaded ends the engine. The workstation checklist's quit row (§9) is close to it; owner to confirm | Windows | 2026-11-06 | [Windows autostart](windows-autostart.md) |
+| Real sign-out and sign-in start the auto-start server. Passed for v0.3.0 on Windows with an administrator account, across a restart. Checklist rows exist for the rest (`windows-standard-account.md` §5, `macos.md` §7, `fedora.md` §7), and a macOS restart-and-login run is recorded under [native startup and migration](#native-startup-and-migration); owner to confirm the release results | Windows (standard account), macOS, Fedora | 2026-11-06 | [Windows autostart](windows-autostart.md) |
 | macOS regression of the Windows autostart work. macOS is smoke-tested for v0.2.0 (README table); owner to confirm | macOS | 2026-11-06 | [Windows autostart](windows-autostart.md) |
 | Settings' task controls on an installed build: **Stop task** and the other controls. Install and Remove have checklist rows; Stop task has none | Windows | 2026-11-06 | [Windows autostart: status, stop and removal](windows-autostart.md#status-stop-and-removal) |
 | Release-console observation: no console window shows for a release build's launcher or engine | Windows | 2026-11-06 | [conventions: Windows](conventions.md#windows) |
