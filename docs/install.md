@@ -458,12 +458,6 @@ ion sends no telemetry and has no update check.
   may fall off the screen. At 125% scaling the 1920 × 1080 display has room.
   How each platform shows the window on such a screen has not yet been checked
   on the machines themselves.
-- **MLX downloads are not pinned or resumable in v0.2.0.** They fetch the
-  repository's current files rather than a fixed commit, write them over the
-  installed ones, and start an unfinished file over. An update that is
-  interrupted can leave a model that no longer works; download it again.
-  GGUF downloads are pinned and resume. The next release downloads MLX models
-  the same way and replaces the installed version only as a whole.
 - **No VRAM-fit warning on Windows.** ion does not warn before starting a
   model that does not fit in GPU memory. Planned in SDD-01 FR-24.
 - **An engine can outlive a crashed ion on macOS.** If ion ends abnormally,
@@ -477,16 +471,18 @@ ion sends no telemetry and has no update check.
 
 ### On Ubuntu
 
-These were found in v0.1.0. v0.2.0 does not change them; they are planned for
-the next release.
+v0.1.0 and v0.2.0 have three problems on Ubuntu that v0.3.0 changes:
 
-- **Copy API key** may not reach the clipboard in a Wayland session. Print the
-  key in a terminal and copy it from there:
-  `cat ~/.local/share/com.ion-llm.app/engine.key`
-- **Settings → Auto-start on login → Install** can refuse the folder
-  `~/.config/systemd/user`, because Ubuntu's defaults can leave it writable by
-  your group. Run `chmod g-w ~/.config/systemd/user`, then choose **Install**
-  again.
-- ion opened from the applications menu may not find a `llama-server` in
-  `~/.local/bin`. Set its full path in **Settings → Paths → llama-server
-  binary**.
+- **Copy API key** did not reach other apps in a Wayland session. v0.3.0 copies
+  the key another way; automated tests do not cover that copy on an Ubuntu
+  desktop. If a paste gives nothing, print the key in a terminal and copy it
+  from there: `cat ~/.local/share/com.ion-llm.app/engine.key`
+- **Settings → Auto-start on login → Install** refused the folder
+  `~/.config/systemd/user` that it had just created, because Ubuntu's defaults
+  left it writable by your group. v0.3.0 creates it without that permission. A
+  folder that is already there and that other users can write to, for example
+  one an earlier version created, is still refused: run the `chmod go-w`
+  command the message gives, then choose **Install** again.
+- ion opened from the applications menu did not find a `llama-server` in
+  `~/.local/bin`. v0.3.0 looks there too. A path set in **Settings → Paths →
+  llama-server binary** still comes first.
