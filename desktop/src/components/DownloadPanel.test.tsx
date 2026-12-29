@@ -291,6 +291,22 @@ it("asks again when the repository changed, and keeps the choice while it is off
   expect(pictures().value).toBe("mmproj-F16.gguf");
 });
 
+it("an offer for a catalog entry takes the custom repo's place until it is cancelled; one for a custom repo does not", async () => {
+  const download = await quantForm(offer());
+  const inputs = () => all<HTMLInputElement>("input[type=text]");
+  expect(inputs()).toHaveLength(0);
+  await act(async () => button("Cancel")!.click());
+  expect(inputs().map((input) => input.value)).toEqual(["", "Q4_K_M"]);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(inputs()[0], "owner/custom");
+    inputs()[0].dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  download.mockReset().mockResolvedValueOnce(offer());
+  await act(async () => button("Start download")!.click());
+  expect(offerBox()).not.toBeNull();
+  expect(inputs().map((input) => input.value)).toEqual(["owner/custom", "Q4_K_M"]);
+});
+
 it("an offer is for the quant it was asked for", async () => {
   const download = await quantForm(offer());
   await act(async () => all<HTMLButtonElement>("[data-quant]")[1].click());

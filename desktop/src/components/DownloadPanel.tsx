@@ -302,31 +302,35 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
         </div>
       )}
 
-      <div className="shrink-0 space-y-1">
-        <label htmlFor={repoId} className="block truncate text-[11px] text-zinc-400">Or enter a custom Hugging Face repo id</label>
-        <input
-          id={repoId}
-          type="text"
-          placeholder="owner/repo-name"
-          value={customRepo}
-          onChange={(e) => setCustomRepo(e.target.value)}
-          className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
-        />
-        {isLlama && (
-          <>
-            <label htmlFor={quantId} title="Quant filter for the custom repo (blank downloads every file)"
-              className="block truncate text-[11px] text-zinc-400">Quant filter for the custom repo (blank downloads every file)</label>
-            <input
-              id={quantId}
-              type="text"
-              placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
-              value={customQuant}
-              onChange={(e) => setCustomQuant(e.target.value)}
-              className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
-            />
-          </>
-        )}
-      </div>
+      {/* The offer for a catalog entry takes this block's place, so the form fits the shortest window with a
+          full page of cards too. Typing here would drop the offer anyway; its Cancel brings the block back. */}
+      {(!pendingPicture || customRepo) && (
+        <div className="shrink-0 space-y-1">
+          <label htmlFor={repoId} className="block truncate text-[11px] text-zinc-400">Or enter a custom Hugging Face repo id</label>
+          <input
+            id={repoId}
+            type="text"
+            placeholder="owner/repo-name"
+            value={customRepo}
+            onChange={(e) => setCustomRepo(e.target.value)}
+            className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
+          />
+          {isLlama && (
+            <>
+              <label htmlFor={quantId} title="Quant filter for the custom repo (blank downloads every file)"
+                className="block truncate text-[11px] text-zinc-400">Quant filter for the custom repo (blank downloads every file)</label>
+              <input
+                id={quantId}
+                type="text"
+                placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
+                value={customQuant}
+                onChange={(e) => setCustomQuant(e.target.value)}
+                className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
+              />
+            </>
+          )}
+        </div>
+      )}
 
       {pendingAll && (
         <div className="shrink-0 rounded border border-orange-500/20 bg-orange-500/5 px-2 py-1">

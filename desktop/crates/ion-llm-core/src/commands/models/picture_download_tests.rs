@@ -537,6 +537,27 @@ async fn a_file_ion_did_not_download_is_never_replaced() {
     }
 }
 
+/// Who fetched it by hand before has it already: nothing to download.
+#[tokio::test]
+async fn the_right_file_put_there_by_hand_is_taken_as_it_is() {
+    let (hub, home) = (hub_with(&[PICTURE]).await, Home::new("pic-byhand"));
+    installed(&home, &[(PICTURE, &picture())], None);
+    let offer = ask(&hub, &home, "Q4_K_M").await;
+    assert_eq!(states(&offer), [(PICTURE, PictureState::InPlace)]);
+    let outcome = accept(&hub, &home, "Q4_K_M").await.unwrap();
+    match outcome {
+        DownloadOutcome::Finished {
+            picture_file: Some(file),
+            note: None,
+            ..
+        } => assert_eq!(file, PICTURE),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(hub.take_fetched(), [MODEL, "README.md"]);
+    assert_eq!(read(&home, PICTURE), picture());
+    assert_eq!(paired(&home, MODEL), Some(at(&home, PICTURE)));
+}
+
 /// Runs `act` when the picture file's transfer is reported.
 struct AtPicture<F: Fn()>(F);
 
