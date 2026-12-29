@@ -475,6 +475,23 @@ describe("a Settings conflict of an action", () => {
     expect(errorNotice()).toBeNull();
   });
 
+  it("writes nothing, and asks no more, for a choice made on a card that has no configuration", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const write = deferred<Settings>();
+    const update = vi.spyOn(api, "updateSettings").mockReturnValueOnce(write.promise).mockImplementation(async (value) => value);
+    await renderCard();
+    await press("Use 4,096 tokens");
+    // A server ion does not manage is shown by the time the write is refused.
+    await renderCard({ card: { kind: "running", owner: "external", rowId: null } });
+    await act(async () => write.reject(conflictError));
+    await flush();
+    await act(async () => buttonNamed("Use mine")?.click());
+    await flush();
+    expect(conflictShown()).toBe(false);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().serverBusy).toBe(false);
+  });
+
   it("drops the question on another row, even one with the same configuration", async () => {
     await conflicted();
     expect(conflictShown()).toBe(true);
