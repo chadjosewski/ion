@@ -35,6 +35,9 @@ All notable changes to ion are recorded here. The format follows
 - A server whose model name looks like an option, such as `--alias -m`, no
   longer hides its model file from the check that keeps a model in use from
   being deleted.
+- On a Mac, `--kv-bits`, `--kv-group-size` and `--quantized-kv-start` in Extra
+  arguments are now refused before the start. The MLX server does not have them,
+  so a start with one of them always failed.
 
 ### Security
 
