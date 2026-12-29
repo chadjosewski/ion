@@ -123,7 +123,7 @@ Each setup:
 | `created_at` | number | Seconds since 1970 (UTC). |
 | `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
-| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, **Model name** from **Basics**, and the [picture file](#picture-file), which has no field on the screen yet; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)), and `mmproj` `--mmproj` (see [Picture file](#picture-file)). |
+| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** and **Picture file** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)), and `mmproj` `--mmproj` (see [Picture file](#picture-file)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
 | `options_confirmed` | object, optional | What was confirmed of the [options that act on this computer](#options-that-act-on-this-computer): `confirmed_at` (when), `host` (for which address) and `grants` (what was allowed: tool names, folders and files, and a hash in place of a value that can hold keys). Another host, or a launch that allows more, needs a new answer. An answer ion cannot read counts as none. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
@@ -249,8 +249,9 @@ models; nothing was measured on a graphics card.
 ## Picture file
 
 llama.cpp only. A model that can look at pictures comes as two files: the model
-and a smaller one, the multimodal projector, often named `mmproj-….gguf`. A
-setup names the second one in its `advanced` options in `presets.json`:
+and a smaller one, the multimodal projector, often named `mmproj-….gguf`.
+**Picture file** on Basics, in Home's server panel, chooses the second one for a
+setup. It is saved in the setup's `advanced` options in `presets.json`:
 
 ```json
 "advanced": { "mmproj": "D:\\models\\SmolVLM\\mmproj-SmolVLM-256M-Instruct-Q8_0.gguf" }
@@ -260,11 +261,24 @@ ion then starts llama-server with `--mmproj` and that file, and clients can send
 pictures in `/v1/chat/completions`. The behaviour below was tested with
 llama.cpp b12110.
 
-- The key is absent by default, and ion never adds it. A setup without it starts
+- The key is absent by default, and ion never adds it by itself. A setup without it starts
   as before, also when a projector lies beside the model.
-- It must be the full path. ion has no field for it on the screen yet. A saved
-  value is kept when the setup is edited and saved, and is named **Picture
-  file** among the unsaved changes.
+- The list has the files ion found near the model that may belong to it, with
+  **(best guess)** at the likeliest one by its name, its place and its precision,
+  when ion can tell. **None** is the default. **Path** beside it takes the full path of
+  any other file, and **List** goes back.
+- A saved file that is gone or refused stays in the field until another one,
+  **None** or **Reset** is chosen. The reason shows beside it once a check or a
+  start has refused the file.
+- The field shows when the engine build has `--mmproj`, or when a file is saved.
+- **Vision**, or a small picture where the list is narrow, marks each model on
+  Home for which ion found such a file. It says that the file is there, not that
+  the two work together or how well the model sees.
+- When a preset names a picture file, Doctor has a line **Picture files** under
+  Models. It judges each of those files as a start would, together with the
+  Extra arguments and the engine's options, and names the presets whose file is
+  missing or refused, with the reason. A file that cannot be read within ten
+  seconds, for example on a network drive that does not answer, is named too.
 - Before a start, at Check and at sign-in, ion reads the start of the file and
   refuses one that is missing, cannot be read, is not a GGUF file, is cut off, or
   is a model instead of a projector. It also refuses a projector whose width is
@@ -289,8 +303,10 @@ llama.cpp b12110.
   (`--fit`). ion itself neither measures it nor says that a setup fits. With a
   launch policy extension that checks the fit, that answer is the extension's,
   and only it can say whether the picture file is counted.
-- A delete names the setups that use the picture file and waits while a server
-  uses it. Deleting a model leaves projectors named `mmproj…` in its folder.
+- A complete projector with `mmproj` in its name is not listed as a model, so ion
+  offers no delete for it. One with another name is listed; its delete names the
+  setups that use it and waits while a server uses it. Deleting a model leaves the
+  projectors in its folder.
 
 Pictures come from whoever can use the server. ion checks none of them; the
 engine reads them. An address in a request (`http://` or `https://`) makes the
@@ -299,6 +315,42 @@ that it cannot read as a picture goes to `ffprobe`, when that program is
 installed. A request cannot name a file on this computer: llama-server refuses
 that without `--media-path`, which ion does not offer. Leave it out of Extra
 arguments, and let only people you trust use such a server.
+
+### Downloading the picture file
+
+When a Hugging Face repository has a picture file, **Start download** for one
+quant first shows what it offers, and nothing is downloaded yet. The same step
+fetches the picture file later for a model that is already there. A repository
+without one, a blank quant filter (every file) and MLX downloads have no such
+step.
+
+- The list names each picture file with its precision, its size and what is in
+  the folder under its name. A file counts as one when its name contains
+  `mmproj` and ends in `.gguf`, and when ion would find it for this model. The
+  text below adds up what is still to download and how long that takes at
+  100 Mbit/s.
+- ion preselects a file that is already there, whole or partly, unless its name
+  points to another model; else the likeliest by name, folder and precision. When
+  nothing says that a file belongs to the model, none is preselected. **No picture file** downloads the model alone.
+- The picture file comes from the same version of the repository and is checked
+  like the model's files. It is fetched last: when it fails or is cancelled, the
+  model is complete, and the message names the missing file. Start the same
+  download again to continue it.
+- All quants of a repository share one folder, so the second one uses the picture
+  file that is there.
+- A file of that name that ion did not download, or that was changed since, is
+  never replaced: it cannot be chosen, or the download stops there and says so.
+  An older version ion downloaded itself is replaced; the list says so when ion
+  can tell before the download.
+- When only picture files match a quant, nothing is downloaded, and ion says so.
+  A blank quant filter downloads every file of such a repository.
+- When the installed model has a newer version, **Only the picture file** leaves
+  the model as it is.
+- Downloading changes no setup. Pictures stay off until a setup names the file.
+- While the picture file is only partly downloaded, **Your models** lists it as an
+  incomplete vision projector, which can be deleted there. A whole one is not
+  listed. It stays, with its folder, when the models there are deleted; remove it
+  by hand when you no longer need it.
 
 ## Extra arguments
 

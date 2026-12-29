@@ -10,6 +10,7 @@ import {
   api,
   events,
   type DownloadErrorEvent,
+  type DownloadCancelled,
   type DownloadFinished,
   type DownloadProgress,
   type DownloadSnapshot,
@@ -41,7 +42,7 @@ type Handlers = {
   progress?: (evt: DownloadProgress) => void;
   finished?: (evt: DownloadFinished) => void;
   error?: (evt: DownloadErrorEvent) => void;
-  cancelled?: (evt: { request_id: string | null; repo_id: string }) => void;
+  cancelled?: (evt: DownloadCancelled) => void;
 };
 let on: Handlers;
 
@@ -153,6 +154,16 @@ it("restores progress and Cancel download after the store is reset mid-transfer"
   expect(cancel.mock.calls).toEqual([["r1"]]);
   await fire(() => on.cancelled!({ request_id: "r1", repo_id: "owner/model" }));
   expect(status()?.textContent).toContain("Download cancelled.");
+});
+
+it("an adopted download's end events bring its picture file and what a cancel left out", async () => {
+  vi.spyOn(api, "getDownloadState").mockResolvedValueOnce(snapshot()).mockResolvedValue(null);
+  await mount();
+  await fire(() => on.finished!({ ...finished("r1"), picture_file: "mmproj-F16.gguf" }));
+  expect(status()?.textContent).toContain("Picture file on Basics: mmproj-F16.gguf");
+  await act(async () => useAppStore.setState({ download: { ...snapshot(), request_id: "r2", status: "downloading" } }));
+  await fire(() => on.cancelled!({ request_id: "r2", repo_id: "owner/model", note: "Its picture file is missing." }));
+  expect(status()?.textContent).toContain("Its picture file is missing.");
 });
 
 it("a transfer that finishes while the resync is in flight stays complete", async () => {

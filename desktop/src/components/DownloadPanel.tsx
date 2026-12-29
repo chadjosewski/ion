@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type JSX } from "react";
-import { api, type CatalogEntry, type WholeRepoPlan } from "../api/tauri";
+import { api, type CatalogEntry, type OfferedPicture, type PictureChoice, type PictureOffer, type WholeRepoPlan } from "../api/tauri";
 import { errorText } from "../lib/errorText";
 import { formatBytes } from "../lib/format";
 import { usePanelNeed, type OnNeed } from "../lib/panelNeed";
@@ -33,13 +33,54 @@ interface PendingAll {
   changed: boolean;
 }
 
+/** The picture files a repository offers with one of its quants, waiting for the click that says which
+ *  one to fetch, if any. `path` is the one shown as chosen; `changed` as in `PendingAll`. */
+interface PendingPicture {
+  repo: string;
+  quant: string;
+  offer: PictureOffer;
+  path: string | null;
+  changed: boolean;
+}
+
+/** A picture file as the list names it. What tells files apart comes first: the name may be cut. */
+function pictureText(file: OfferedPicture): string {
+  const state = {
+    new: file.bytes_left < file.size_bytes ? `${formatBytes(file.bytes_left)} left` : null,
+    in_place: "already here",
+    older: "replaces the older one here",
+    taken: "another file here has this name",
+  }[file.state];
+  return [file.precision, formatBytes(file.size_bytes), state, file.path].filter(Boolean).join(" · ");
+}
+
+/** How long `bytes` take over a line of 100 Mbit/s, which the text names. */
+function timeText(bytes: number): string {
+  const minutes = (bytes * 8) / 100e6 / 60;
+  if (minutes < 1) return "under a minute at 100 Mbit/s";
+  if (minutes < 90) return `about ${Math.round(minutes)} ${Math.round(minutes) === 1 ? "minute" : "minutes"} at 100 Mbit/s`;
+  return `about ${(minutes / 60).toFixed(1)} hours at 100 Mbit/s`;
+}
+
+/** What a click on the download button fetches: the model, the picture file, the sum and its time. */
+function offerText({ offer, path }: PendingPicture): string {
+  const left = offer.files.find((file) => file.path === path)?.bytes_left ?? 0;
+  const total = offer.model_bytes + left;
+  const model = offer.model_bytes > 0
+    ? `${offer.installed ? "update of the model" : "model"} ${formatBytes(offer.model_bytes)}`
+    : "model already here";
+  const picture = path === null ? "no picture file" : left > 0 ? `picture file ${formatBytes(left)}` : "picture file already here";
+  const sum = total > 0 ? `To download: ${formatBytes(total)}, ${timeText(total)}` : "Nothing to download";
+  return `${sum} (${model}, ${picture}).`;
+}
+
 /** The download form, which Home's server panel shows in place of a row's content: catalog, quant,
- *  custom repo and the whole-repo confirmation, each held to a fixed height (lists paged, long
+ *  custom repo and, below them, the whole-repo confirmation or the choice of a picture file, each held to a fixed height (lists paged, long
  *  texts cut with the whole text on focus). The download itself lives in the store, and
  *  `DownloadStatus` shows its progress and result. */
 export function DownloadPanel({ onClose, onAsk, onNeed }: {
   onClose: () => void;
-  /** The whole-repo confirmation is asked: Home shows the form again if a row was chosen meanwhile. */
+  /** The whole-repo confirmation or the picture file is asked: Home shows the form again if a row was chosen meanwhile. */
   onAsk?: () => void;
   onNeed?: OnNeed;
 }): JSX.Element {
@@ -62,10 +103,12 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
   const [customQuant, setCustomQuant] = useState("Q4_K_M");
   const [error, setError] = useState<string | null>(null);
   const [pendingAll, setPendingAll] = useState<PendingAll | null>(null);
+  const [pendingPicture, setPendingPicture] = useState<PendingPicture | null>(null);
   const downloadRequest = useRef<string | null>(null);
   const confirmationRevision = useRef(0);
   const repoId = useId();
   const quantId = useId();
+  const pictureId = useId();
 
   // The catalog can arrive after the panel opens: select its first entry then.
   useEffect(() => {
@@ -76,15 +119,17 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog]);
 
-  // A changed selection or destination needs a fresh whole-repo size check.
+  // A changed selection or destination needs a fresh look at the repository.
   useEffect(() => {
     confirmationRevision.current += 1;
     setPendingAll(null);
+    setPendingPicture(null);
   }, [customRepo, customQuant, selectedRepo, selectedQuant, pathsRevision, pathsBusy]);
 
   const selectedEntry = catalog.find((c) => c.repo_id === selectedRepo);
 
-  const handleStartDownload = async () => {
+  /** Start the download, or send back what was reviewed. `onlyPicture` leaves the installed model as it is. */
+  const handleStartDownload = async (onlyPicture = false) => {
     const store = useAppStore.getState();
     if (store.pathsBusy || store.download?.status === "downloading" || downloadRequest.current) return;
     const repo = customRepo.trim() || selectedRepo;
@@ -102,6 +147,11 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
     setError(null);
     const reviewed = quant === null && pendingAll?.repo === repo ? pendingAll.plan : null;
     setPendingAll(null);
+    const offered = quant !== null && pendingPicture?.repo === repo && pendingPicture.quant === quant ? pendingPicture : null;
+    setPendingPicture(null);
+    const picture: PictureChoice = offered
+      ? { choice: "reviewed", path: offered.path, only: onlyPicture, plan_id: offered.offer.plan_id }
+      : { choice: "ask" };
     const pendingDownload: DownloadState = {
       request_id: requestId,
       repo_id: repo,
@@ -119,6 +169,8 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
     try {
       const outcome = reviewed
         ? await api.downloadModel(repo, quant, true, requestId, reviewed)
+        : quant !== null
+        ? await api.downloadModel(repo, quant, false, requestId, undefined, picture)
         : await api.downloadModel(repo, quant, false, requestId);
       const current = useAppStore.getState();
       if (current.download?.request_id !== requestId) return;
@@ -132,11 +184,24 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
           setPendingAll({ repo, plan: { total_files, total_bytes, revision: commit, plan_id }, changed: outcome.changed === true });
           onAsk?.();
         }
+      } else if (outcome.status === "choose_picture") {
+        // As above: nothing was transferred, and only this selection may use the offer.
+        setDownload(null);
+        if (quant !== null && revision === current.pathsRevision && !current.pathsBusy && confirmation === confirmationRevision.current) {
+          const { files, chosen, model_bytes, installed, plan_id } = outcome;
+          // What the user chose before the repository changed stays chosen, if it is still offered.
+          const again = offered && (offered.path === null || files.some((f) => f.path === offered.path && f.state !== "taken"));
+          setPendingPicture({
+            repo, quant, offer: { files, chosen, model_bytes, installed, plan_id },
+            path: again ? offered.path : chosen, changed: outcome.changed === true,
+          });
+          onAsk?.();
+        }
       } else if (outcome.status === "cancelled") {
-        current.patchDownload(requestId, { status: "cancelled" });
+        current.patchDownload(requestId, { status: "cancelled", note: outcome.note });
       } else {
         // IPC is authoritative even when a terminal event was missed.
-        current.patchDownload(requestId, { status: "finished", already_present: outcome.already_present, note: outcome.note });
+        current.patchDownload(requestId, { status: "finished", already_present: outcome.already_present, note: outcome.note, picture_file: outcome.picture_file });
       }
     } catch (e) {
       const current = useAppStore.getState();
@@ -147,6 +212,9 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
       if (downloadRequest.current === requestId) downloadRequest.current = null;
     }
   };
+
+  const pictureLeft = pendingPicture?.offer.files.find((f) => f.path === pendingPicture.path)?.bytes_left ?? 0;
+  const offeredBytes = (pendingPicture?.offer.model_bytes ?? 0) + pictureLeft;
 
   return (
     <section ref={panel} aria-label="Download a new model"
@@ -234,31 +302,35 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
         </div>
       )}
 
-      <div className="shrink-0 space-y-1">
-        <label htmlFor={repoId} className="block truncate text-[11px] text-zinc-400">Or enter a custom Hugging Face repo id</label>
-        <input
-          id={repoId}
-          type="text"
-          placeholder="owner/repo-name"
-          value={customRepo}
-          onChange={(e) => setCustomRepo(e.target.value)}
-          className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
-        />
-        {isLlama && (
-          <>
-            <label htmlFor={quantId} title="Quant filter for the custom repo (blank downloads every file)"
-              className="block truncate text-[11px] text-zinc-400">Quant filter for the custom repo (blank downloads every file)</label>
-            <input
-              id={quantId}
-              type="text"
-              placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
-              value={customQuant}
-              onChange={(e) => setCustomQuant(e.target.value)}
-              className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
-            />
-          </>
-        )}
-      </div>
+      {/* The offer for a catalog entry takes this block's place, so the form fits the shortest window with a
+          full page of cards too. Typing here would drop the offer anyway; its Cancel brings the block back. */}
+      {(!pendingPicture || customRepo) && (
+        <div className="shrink-0 space-y-1">
+          <label htmlFor={repoId} className="block truncate text-[11px] text-zinc-400">Or enter a custom Hugging Face repo id</label>
+          <input
+            id={repoId}
+            type="text"
+            placeholder="owner/repo-name"
+            value={customRepo}
+            onChange={(e) => setCustomRepo(e.target.value)}
+            className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
+          />
+          {isLlama && (
+            <>
+              <label htmlFor={quantId} title="Quant filter for the custom repo (blank downloads every file)"
+                className="block truncate text-[11px] text-zinc-400">Quant filter for the custom repo (blank downloads every file)</label>
+              <input
+                id={quantId}
+                type="text"
+                placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
+                value={customQuant}
+                onChange={(e) => setCustomQuant(e.target.value)}
+                className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
+              />
+            </>
+          )}
+        </div>
+      )}
 
       {pendingAll && (
         <div className="shrink-0 rounded border border-orange-500/20 bg-orange-500/5 px-2 py-1">
@@ -277,10 +349,38 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
         </div>
       )}
 
+      {pendingPicture && (
+        <div data-picture-offer className="shrink-0 space-y-1 rounded border border-sky-500/20 bg-sky-500/5 px-2 py-1">
+          {pendingPicture.changed && (
+            <FullText stop="cut" className="text-[11px] text-orange-400" text="The repository changed since you reviewed it. Nothing was downloaded." />
+          )}
+          <div className="flex items-baseline gap-2 text-[11px]">
+            <label htmlFor={pictureId} className="shrink-0 font-semibold">Picture file</label>
+            <FullText stop="cut" className="flex-1 text-zinc-400"
+              text="A model needs one to read pictures. Downloading it does not turn pictures on." />
+          </div>
+          <select
+            id={pictureId}
+            value={pendingPicture.path ?? ""}
+            title={pendingPicture.path ?? undefined}
+            onChange={(e) => setPendingPicture({ ...pendingPicture, path: e.currentTarget.value || null })}
+            className="block h-7 w-full min-w-0 truncate rounded border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-300"
+          >
+            <option value="">No picture file</option>
+            {pendingPicture.offer.files.map((file) => (
+              <option key={file.path} value={file.path} disabled={file.state === "taken"}>{pictureText(file)}</option>
+            ))}
+          </select>
+          <div data-picture-sum>
+            <FullText stop="cut" lines={2} className="text-[11px] text-zinc-400" text={offerText(pendingPicture)} />
+          </div>
+        </div>
+      )}
+
       <div className="flex shrink-0 gap-2">
         <button
           type="button"
-          onClick={handleStartDownload}
+          onClick={() => void handleStartDownload()}
           disabled={download?.status === "downloading" || pathsBusy}
           className={`px-4 py-1.5 text-sm disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg ${
             pendingAll
@@ -292,10 +392,18 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
             ? download.stage === "preparing" ? "Preparing..." : "Downloading..."
             : pendingAll
             ? `Confirm: download all ${formatBytes(pendingAll.plan.total_bytes)}`
+            : pendingPicture
+            ? offeredBytes > 0 ? `Download ${formatBytes(offeredBytes)}` : "Check files"
             : "Start download"}
         </button>
-        {pendingAll && (
-          <button type="button" onClick={() => setPendingAll(null)} className={SECONDARY_BUTTON}>
+        {pendingPicture?.offer.installed && pendingPicture.offer.model_bytes > 0 && pendingPicture.path !== null && (
+          <button type="button" onClick={() => void handleStartDownload(true)} disabled={download?.status === "downloading" || pathsBusy}
+            title="Fetch only the picture file and leave the installed model as it is" className={SECONDARY_BUTTON}>
+            Only the picture file{pictureLeft > 0 && ` (${formatBytes(pictureLeft)})`}
+          </button>
+        )}
+        {(pendingAll || pendingPicture) && (
+          <button type="button" onClick={() => { setPendingAll(null); setPendingPicture(null); }} className={SECONDARY_BUTTON}>
             Cancel
           </button>
         )}
@@ -394,7 +502,11 @@ export function DownloadStatus(): JSX.Element | null {
         <FullText stop="cut" lines={2} className="text-zinc-400"
           text={`${download.already_present ? "No files needed downloading. " : ""}Select the installed model under Your models, then click Start server.`} />
       )}
-      {download.status === "finished" && download.note && (
+      {download.status === "finished" && download.picture_file && (
+        <FullText stop="cut" lines={2} className="text-zinc-400"
+          text={`No setup was changed. To use pictures, choose this under Picture file on Basics: ${download.picture_file}`} />
+      )}
+      {(download.status === "finished" || download.status === "cancelled") && download.note && (
         <FullText stop="cut" lines={2} className="text-orange-400" text={download.note} />
       )}
       {download.status === "error" && (

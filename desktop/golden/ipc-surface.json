@@ -205,7 +205,8 @@
         "quant",
         "confirm_all",
         "request_id",
-        "plan"
+        "plan",
+        "picture"
       ],
       "returns": "IonResult<DownloadOutcome>"
     },

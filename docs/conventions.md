@@ -170,21 +170,21 @@ Preserve unrelated local changes.
   differently, and the note under the options are each held to one line with
   `FullText`, so a longer text never makes the tab higher. Host and Port never
   share a line, and beside a mark that is a note they get more of theirs, so
-  any IPv4 address stays readable at the panel's narrowest; Model name, in the
-  same group, follows them in both. In its worst state with the panel at its
-  narrowest, the tab leaves room for one more row on llama.cpp: 35 px at
-  1100 × 696, where a row takes 25, and 45 px at 1100 × 978, where it takes
-  34. The second is why Basics' gaps, the warning that a host is reachable from
-  other computers and the Extra arguments warning are tighter from 978 px up
-  than the usual look there, the two warnings in Settings > Server defaults too.
-  Measure at both sizes: at 978 px the panel gets less than `TOP_ROW_TALL`
-  while the status bar shows an error. `tests/panel-bounds.test.tsx` fails when
-  Basics shows anything that is not a field row, a text held to one line or one
-  of the few fixed texts it lists, or more than one row is added on llama.cpp
-  (two on MLX); measure in a browser before changing that list or those
-  numbers. It does not render the auto-start button or the notice about ion's
-  own defaults, and it cannot see the gaps: a change to those needs the
-  browser measurement too.
+  any IPv4 address stays readable at the panel's narrowest; Model name and
+  Picture file, in the same group, follow them in both. In its worst state with
+  the panel at its narrowest, the tab has no room for a further row on
+  llama.cpp: it leaves 10 px at 1100 × 696, where a row takes 25, and 11 px at
+  1100 × 978, where it takes 34. The second is why Basics' gaps, the warning
+  that a host is reachable from other computers and the Extra arguments warning
+  are tighter from 978 px up than the usual look there, the two warnings in
+  Settings > Server defaults too. Measure at both sizes: at 978 px the panel
+  gets less than `TOP_ROW_TALL` while the status bar shows an error.
+  `tests/panel-bounds.test.tsx` fails when Basics shows anything that is not a
+  field row, a text held to one line or one of the few fixed texts it lists, or
+  a row is added on llama.cpp (three on MLX); measure in a browser before
+  changing that list or those numbers. It does not render the auto-start button
+  or the notice about ion's own defaults, and it cannot see the gaps: a change
+  to those needs the browser measurement too.
 - **Generation: every field on one line.** The note beside the thinking limit is
   held to its row with `FullText`. In its worst state with the panel at its
   narrowest, llama.cpp's twelve rows leave room for three more: 91 px at
@@ -357,7 +357,10 @@ rules apply to Home and its components.
   sends back still matches: the commit, file count and byte total, and a
   `plan_id` hash of the destination and every file's identity. Otherwise the
   answer is the new plan marked `changed`, and `confirm_all` without a
-  matching plan downloads nothing. A refusal the UI acts on by its kind is a
+  matching plan downloads nothing. A download of one quant that asks for picture
+  files (`picture`) gets `choose_picture` when the repository has some, and
+  sends its choice back with the offer's `plan_id` in the same way; a call
+  without `picture` leaves out those whose name starts with `mmproj`. A refusal the UI acts on by its kind is a
   typed conflict: the error envelope's `details.kind` names it (`paths_busy`,
   `review_changed`, `settings_conflict`), facts about it are sibling keys of
   `details`, and the UI reads them through `src/lib/conflictKind.ts`, never

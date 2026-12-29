@@ -180,6 +180,8 @@ struct HubState {
     page: usize,
     /// The tree page that answers 500, from 0.
     broken_page: Option<usize>,
+    /// The path and query of every request, in order.
+    requests: Vec<String>,
     /// "<path> <range>" of each request for a file, in order.
     fetched: Vec<String>,
     /// The commit each request for a file named, in order.
@@ -256,6 +258,11 @@ impl Hub {
         std::mem::take(&mut self.state.lock().unwrap().fetched)
     }
 
+    /// Every request since the last call, with its query.
+    pub fn take_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().requests)
+    }
+
     /// The commits the file requests since the last call named.
     pub fn take_fetched_at(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().unwrap().fetched_at)
@@ -269,6 +276,7 @@ impl Hub {
 }
 
 fn answer(hub: &mut HubState, head: &str) -> Answer {
+    hub.requests.push(request_path(head).into());
     let (path, query) = request_path(head)
         .split_once('?')
         .unwrap_or((request_path(head), ""));
@@ -426,6 +434,7 @@ impl Home {
             token: None,
             whole_folder: false,
             available: |_| Ok(u64::MAX / 2),
+            picture: None,
         }
     }
 

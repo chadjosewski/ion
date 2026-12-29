@@ -1238,6 +1238,7 @@ async fn download_model_at(
         confirm_all,
         request_id: None,
         plan,
+        picture: None,
     };
     let sink: Arc<dyn EventSink> = sink.clone();
     download_from(&source, home.state.clone(), sink, request)
@@ -1332,6 +1333,7 @@ async fn download_tracked(
         confirm_all: None,
         request_id: Some("r1".into()),
         plan: None,
+        picture: None,
     };
     download_from(&source, home.state.clone(), sink, request).await
 }
@@ -1382,7 +1384,7 @@ async fn the_snapshot_ends_before_a_terminal_event_leaves() {
     let sink = ReadsTheState::new(downloads, true);
     let outcome = download_tracked(&hub, &home, downloads, sink.clone(), Some("Q4_K_M")).await;
     assert!(
-        matches!(outcome, Ok(DownloadOutcome::Cancelled)),
+        matches!(outcome, Ok(DownloadOutcome::Cancelled { note: None })),
         "{outcome:?}"
     );
     assert_ends_before_its_terminal_event(&sink.take(), "download://cancelled");
@@ -1580,6 +1582,7 @@ async fn requested(
         confirm_all: None,
         request_id: Some("r1".into()),
         plan: None,
+        picture: None,
     };
     let sink: Arc<dyn EventSink> = sink.clone();
     download_from(&source, home.state.clone(), sink, request).await
@@ -1687,7 +1690,7 @@ async fn a_cancel_before_the_folder_is_created_leaves_none() {
         let available = cancelled_meanwhile;
         let outcome = requested(&hub, &home, &DOWNLOADS_HERE, &sink, quant, available).await;
         assert!(
-            matches!(outcome, Ok(DownloadOutcome::Cancelled)),
+            matches!(outcome, Ok(DownloadOutcome::Cancelled { note: None })),
             "{quant:?}: {outcome:?}"
         );
         match &sink.take()[..] {

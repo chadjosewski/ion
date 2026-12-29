@@ -514,13 +514,41 @@ export interface WholeRepoPlan {
   plan_id: string;
 }
 
+/** A picture file (projector) of the repository, offered with one quant of it. `state` is what the
+ *  model's folder has under its name: nothing or a part of it, a file of its size, an older version
+ *  ion downloaded, or a file ion did not download, which is never replaced. */
+export interface OfferedPicture {
+  path: string;
+  size_bytes: number;
+  bytes_left: number;
+  precision: string | null;
+  state: "new" | "in_place" | "older" | "taken";
+}
+
+/** The repository's picture files, the likeliest first. `chosen` is the path ion would take, null when
+ *  nothing says one belongs to the model; `installed`: the model's weights are all in the folder. */
+export interface PictureOffer {
+  files: OfferedPicture[];
+  chosen: string | null;
+  model_bytes: number;
+  installed: boolean;
+  plan_id: string;
+}
+
+/** What a download_model call for one quant says about picture files: report them first, or which one
+ *  the user took from the offer with this `plan_id`. `only` leaves the installed model as it is. */
+export type PictureChoice =
+  | { choice: "ask" }
+  | { choice: "reviewed"; path: string | null; only: boolean; plan_id: string };
+
 /** What download_model did: finished, (llama.cpp, no quant filter) waiting for confirmation of its
- *  plan, or cancelled. `changed` marks a confirmation whose plan no longer matched: nothing was
- *  downloaded, and this is the new plan to review. */
+ *  plan, waiting for the choice of a picture file, or cancelled. `changed` marks a confirmation or
+ *  choice whose plan no longer matched: nothing was downloaded, and this is the new one to review. */
 export type DownloadOutcome =
-  | { status: "finished"; local_path: string; already_present: boolean; note?: string }
+  | { status: "finished"; local_path: string; already_present: boolean; note?: string; picture_file?: string }
   | ({ status: "confirm_all"; changed?: boolean } & WholeRepoPlan)
-  | { status: "cancelled" };
+  | ({ status: "choose_picture"; changed?: boolean } & PictureOffer)
+  | { status: "cancelled"; note?: string };
 
 export interface CatalogEntry {
   repo_id: string;
@@ -597,6 +625,15 @@ export interface DownloadFinished {
   local_path: string;
   already_present: boolean;
   /** What to know about files ion left in the model folder; absent when there is nothing. */
+  note?: string;
+  /** The repository path of the picture file the user chose, now in the folder. No setup names it yet. */
+  picture_file?: string;
+}
+
+/** `note` says what is complete and what is missing, when only the picture file is. */
+export interface DownloadCancelled {
+  request_id: string | null;
+  repo_id: string;
   note?: string;
 }
 
@@ -915,9 +952,10 @@ export const api = {
   checkHfAuth: () => invoke<boolean>("check_hf_auth"),
 
   /** With `confirmAll`, `plan` is the whole-repo plan the user reviewed; it downloads only while
-   *  the plan still matches. */
-  downloadModel: (repoId: string, quant: string | null, confirmAll = false, requestId?: string, plan?: WholeRepoPlan) =>
-    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll, requestId, plan }),
+   *  the plan still matches. `picture` counts for one quant only; without it the repository's
+   *  picture files are left out. */
+  downloadModel: (repoId: string, quant: string | null, confirmAll = false, requestId?: string, plan?: WholeRepoPlan, picture?: PictureChoice) =>
+    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll, requestId, plan, ...(picture && { picture }) }),
 
   /** Stop the running download; what it has written stays to resume from. */
   cancelDownload: (requestId?: string) => invoke<boolean>("cancel_download", { requestId }),
@@ -1087,7 +1125,7 @@ export const events = {
     listen<DownloadErrorEvent>("download://error", (e) => handler(e.payload)),
 
   onDownloadCancelled: (
-    handler: (evt: { request_id: string | null; repo_id: string }) => void
+    handler: (evt: DownloadCancelled) => void
   ): Promise<UnlistenFn> =>
-    listen<{ request_id: string | null; repo_id: string }>("download://cancelled", (e) => handler(e.payload)),
+    listen<DownloadCancelled>("download://cancelled", (e) => handler(e.payload)),
 };

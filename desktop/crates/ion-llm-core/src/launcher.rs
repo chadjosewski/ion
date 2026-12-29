@@ -1185,6 +1185,8 @@ mod tests {
         for file in [&engine, &model] {
             fs::write(file, b"fixture").unwrap();
         }
+        #[cfg(unix)]
+        fs::set_permissions(&engine, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let config_dir = root.config_dir().unwrap();
         fs::create_dir_all(&config_dir).unwrap();
         let settings = serde_json::json!({ "llama_server_path": engine });

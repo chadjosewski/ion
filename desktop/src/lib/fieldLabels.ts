@@ -42,11 +42,8 @@ export const GENERATION_LABELS = [
 /** The value of `spec_type` that Repeated text's On stands for. */
 export const REPEATED_TEXT = "ngram-mod";
 
-/** The one of these options that Basics shows, between Port and the launch options. */
+/** The two of these options that Basics shows, between Port and the launch options. */
 export const MODEL_NAME_LABEL = "Model name";
-
-/** Another one, stored with Basics' fields. The panel has no row for it yet: a value from a preset
- *  or settings file is kept and named among the unsaved changes. */
 export const PICTURE_FILE_LABEL = "Picture file";
 
 export type RuntimeKey = (typeof RUNTIME_LABELS)[number][0];

@@ -4,6 +4,7 @@
 // golden tests produce byte for byte.
 import type {
   DownloadErrorEvent,
+  DownloadCancelled,
   DownloadFinished,
   DownloadOutcome,
   DownloadProgress,
@@ -19,7 +20,6 @@ import type {
   ServerState,
   StartStatus,
   StopReason,
-  events,
 } from "./tauri";
 
 const configPlain: ServerConfig = {
@@ -188,8 +188,8 @@ export const downloadError: DownloadErrorEvent = {
   message: "Example failure. Retry the download.",
 };
 
-/** download://cancelled, whose payload type is inline in `events.onDownloadCancelled`. */
-export const downloadCancelled: Parameters<Parameters<typeof events.onDownloadCancelled>[0]>[0] = {
+/** download://cancelled */
+export const downloadCancelled: DownloadCancelled = {
   repo_id: "example/repo",
   request_id: "request-1",
 };
@@ -260,6 +260,25 @@ export const downloadOutcomeConfirmAll: DownloadOutcome = {
 };
 export const downloadOutcomeConfirmAllChanged: DownloadOutcome = { ...downloadOutcomeConfirmAll, changed: true };
 export const downloadOutcomeCancelled: DownloadOutcome = { status: "cancelled" };
+export const downloadOutcomeChoosePicture: DownloadOutcome = {
+  status: "choose_picture",
+  files: [
+    { path: "mmproj-F16.gguf", size_bytes: 4096, bytes_left: 1024, precision: "F16", state: "new" },
+    { path: "vision/mmproj.gguf", size_bytes: 8192, bytes_left: 8192, precision: null, state: "older" },
+  ],
+  chosen: "mmproj-F16.gguf",
+  model_bytes: 8192,
+  installed: false,
+  plan_id: "89abcdef0123456789abcdef0123456789abcdef",
+  changed: true,
+};
+export const downloadOutcomeFinishedPicture: DownloadOutcome = {
+  status: "finished",
+  local_path: "/models/example__repo",
+  already_present: false,
+  picture_file: "mmproj-F16.gguf",
+};
+export const downloadOutcomeCancelledPicture: DownloadOutcome = { status: "cancelled", note: "Example note." };
 
 /** get_download_state while a download runs */
 export const downloadState: DownloadSnapshot = {

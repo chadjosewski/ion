@@ -10,6 +10,8 @@ In Models, **Cancel** stops the current download and keeps downloaded data. Star
 
 Every file comes from the one commit the repository had when the download began. Partial files and their manifests are retained for resume. A file counts as downloaded only when its content has the hash Hugging Face lists; without a listed hash, only a file ion itself received whole counts. ion checks a file already in the folder once and records the result, so later downloads do not read it again unless its size or time changes. A file with wrong content is discarded, and the installed file stays. The shards of a split set are replaced together, once all of them are downloaded and checked; while a server uses the model, ion refuses the replacement and keeps the checked files for the next attempt. A replacement cut off by a crash is undone or finished when ion next lists, starts, deletes or downloads the model.
 
+With one quant of a GGUF repository that has a picture file (projector), the form first offers it, and downloads it last when it is chosen. See [Downloading the picture file](configuration.md#downloading-the-picture-file).
+
 A replaced file goes only when ion can prove that it wrote it. Otherwise ion renames it with `.before-update` at the end, names it with its size in the finished message, and never deletes it. The message appears after every download into that folder while such files are there. Once this version of ion has checked a folder, a small file you edit there, such as a README, stays in use while the repository's version is unchanged. The first download into a folder from an earlier version may set a file you had already edited aside as `.before-update`.
 
 An MLX model changes only as a whole, once every file of the new version is downloaded and checked. Until then the installed version stays as it is and can be started, and a first download is not listed as a model that can be loaded. An unfinished MLX download has its own row, from which it can be deleted without the installed version. The same rules apply to replaced files, to a model in use and to a change cut off by a crash. In addition:
@@ -67,7 +69,7 @@ The intended setup is:
 
 1. Build and qualify a compatible llama.cpp engine with the patch applied. Keep the current engine available until the replacement passes its checks.
 2. Obtain a vision-capable model and its matching multimodal projector (`mmproj`), and configure the MCP server that supplies image results.
-3. Point ion's engine path at the qualified executable. Name the projector in the preset ([Picture file](configuration.md#picture-file)) or in **Extra arguments**, and supply the MCP options that build supports in **Extra arguments**, in Settings or the preset. ion has no dedicated MCP controls; changing the engine path alone is insufficient.
+3. Point ion's engine path at the qualified executable. Choose the projector as **Picture file** on Basics ([Picture file](configuration.md#picture-file)) or name it in **Extra arguments**, and supply the MCP options that build supports in **Extra arguments**, in Settings or the preset. ion has no dedicated MCP controls; changing the engine path alone is insufficient.
 4. Open the engine's built-in chat and verify an actual MCP image result reaches the model and produces a grounded response. A visible image in the browser alone does not prove the model consumed it.
 
 An engine upgrade, vision-model selection, projector configuration and live MCP validation remain separate work. The new **Open chat** button does not by itself satisfy them.

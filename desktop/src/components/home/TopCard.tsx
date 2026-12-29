@@ -28,6 +28,7 @@ import { MlxAccessNotice, MlxChatButton, MlxChatConnection, MlxConnectionDetails
 import { MlxOptionsFields } from "../MlxOptionsFields";
 import { ModelNameField } from "../ModelNameField";
 import { OpenChatButton } from "../OpenChatButton";
+import { PictureFileField } from "../PictureFileField";
 import { ServingDiagnostics } from "../ServingDiagnostics";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
 import { CONFIRM_DELAY_MS, DelayedButton } from "../ui/DelayedButton";
@@ -1243,7 +1244,7 @@ export function TopCardContainer(props: {
   const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
   // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
   // panel; the engine's supported options are read once, when a tab that needs them first opens
-  // (Basics needs them for llama.cpp's Model name).
+  // (Basics needs them for llama.cpp's Model name and Picture file).
   const panelKey = JSON.stringify([card.kind === "running" ? `running:${rowId ?? ""}` : rowId ?? card.kind, pathsRevision, engine]);
   const [advancedFor, setAdvancedFor] = useState<string | null>(null);
   if (current !== null && ((tab === "basics" && isLlama) || tab === "runtime" || tab === "generation" || tab === "placement") && advancedFor !== panelKey) setAdvancedFor(panelKey);
@@ -1253,6 +1254,7 @@ export function TopCardContainer(props: {
   };
   const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
 
+  const model = current ? models.find((m) => m.path === current.model_path) : undefined;
   const basics = current === null ? null : (
     <div className="space-y-2 short:space-y-1">
       {canSetDefault && (
@@ -1266,6 +1268,7 @@ export function TopCardContainer(props: {
       <ConnectionFields host={current.host} port={current.port} onChange={editConfig} onValidity={reportValidity} portId={PORT_FIELD_ID}
         disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected}>
         {isLlama && <ModelNameField {...advancedProps} advanced={advanced} mark={marks["advanced/model_alias"]} tone={tone} />}
+        {isLlama && <PictureFileField {...advancedProps} advanced={advanced} mark={marks["advanced/mmproj"]} tone={tone} found={model?.picture_files} />}
       </ConnectionFields>
       <NonLoopbackWarning host={current.host} isMlx={isMlx} />
       {isMlx && <MlxAccessNotice />}
@@ -1285,7 +1288,6 @@ export function TopCardContainer(props: {
     placement: advancedShown ? <PlacementGroupFields {...advancedProps} advanced={advanced} /> : null,
   };
 
-  const model = current ? models.find((m) => m.path === current.model_path) : undefined;
   const exitShown = exit !== null && exit.id === server.id && server.phase === "stopped" ? exit.view : null;
   const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
     .filter(Boolean).join(" ");

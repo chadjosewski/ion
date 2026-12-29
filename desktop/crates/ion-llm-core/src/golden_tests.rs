@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::commands::models::{
     download_cancelled_payload, download_started_payload, DownloadErrorEvent, DownloadFinished,
     DownloadKind, DownloadOutcome, DownloadProgress, DownloadSnapshot, DownloadStage,
-    WholeRepoPlan,
+    OfferedPicture, PictureOffer, PictureState, WholeRepoPlan,
 };
 use crate::commands::server::{
     stop_server, ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus,
@@ -385,6 +385,7 @@ fn download_finished() {
         local_path: "/models/example__repo".into(),
         already_present: false,
         note: None,
+        picture_file: None,
     };
     check(
         &event,
@@ -552,6 +553,7 @@ fn download_outcome_finished() {
         local_path: "/models/example__repo".into(),
         already_present: true,
         note: None,
+        picture_file: None,
     };
     check(
         &outcome,
@@ -598,9 +600,66 @@ fn download_outcome_confirm_all_changed() {
 #[test]
 fn download_outcome_cancelled() {
     check(
-        &DownloadOutcome::Cancelled,
+        &DownloadOutcome::Cancelled { note: None },
         golden!("download-outcome.cancelled.json"),
         golden!("download-outcome.cancelled.min.json"),
+    );
+}
+
+#[test]
+fn download_outcome_choose_picture() {
+    let file =
+        |path: &str, size_bytes, bytes_left, precision: Option<&str>, state| OfferedPicture {
+            path: path.into(),
+            size_bytes,
+            bytes_left,
+            precision: precision.map(str::to_owned),
+            state,
+        };
+    let outcome = DownloadOutcome::ChoosePicture {
+        offer: PictureOffer {
+            files: vec![
+                file(
+                    "mmproj-F16.gguf",
+                    4096,
+                    1024,
+                    Some("F16"),
+                    PictureState::New,
+                ),
+                file("vision/mmproj.gguf", 8192, 8192, None, PictureState::Older),
+            ],
+            chosen: Some("mmproj-F16.gguf".into()),
+            model_bytes: 8192,
+            installed: false,
+            plan_id: "89abcdef0123456789abcdef0123456789abcdef".into(),
+        },
+        changed: true,
+    };
+    check(
+        &outcome,
+        golden!("download-outcome.choose-picture.json"),
+        golden!("download-outcome.choose-picture.min.json"),
+    );
+}
+
+#[test]
+fn download_outcome_with_a_picture_file() {
+    check(
+        &DownloadOutcome::Finished {
+            local_path: "/models/example__repo".into(),
+            already_present: false,
+            note: None,
+            picture_file: Some("mmproj-F16.gguf".into()),
+        },
+        golden!("download-outcome.finished.picture.json"),
+        golden!("download-outcome.finished.picture.min.json"),
+    );
+    check(
+        &DownloadOutcome::Cancelled {
+            note: Some("Example note.".into()),
+        },
+        golden!("download-outcome.cancelled.picture.json"),
+        golden!("download-outcome.cancelled.picture.min.json"),
     );
 }
 
@@ -687,6 +746,7 @@ fn every_event_has_its_inventory_name_and_its_payload_bytes() {
                 local_path: "/models/example__repo".into(),
                 already_present: false,
                 note: None,
+                picture_file: None,
             }),
             golden!("download-finished.min.json"),
         ),
