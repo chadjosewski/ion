@@ -953,7 +953,7 @@ impl Probe {
 /// the caller wants the grammar; otherwise nothing runs and the launch gets neither.
 /// The flags are kept only with Recommended flags on: off, ion adds none of them,
 /// --log-prefix included.
-pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog> {
+pub(crate) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog> {
     let probe = probed(bin);
     if probe.grammar.is_none() {
         return Err(probe.options_error());

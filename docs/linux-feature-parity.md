@@ -69,7 +69,7 @@ The intended setup is:
 
 1. Build and qualify a compatible llama.cpp engine with the patch applied. Keep the current engine available until the replacement passes its checks.
 2. Obtain a vision-capable model and its matching multimodal projector (`mmproj`), and configure the MCP server that supplies image results.
-3. Point ion's engine path at the qualified executable. Name the projector in the preset ([Picture file](configuration.md#picture-file)) or in **Extra arguments**, and supply the MCP options that build supports in **Extra arguments**, in Settings or the preset. ion has no dedicated MCP controls; changing the engine path alone is insufficient.
+3. Point ion's engine path at the qualified executable. Choose the projector as **Picture file** on Basics ([Picture file](configuration.md#picture-file)) or name it in **Extra arguments**, and supply the MCP options that build supports in **Extra arguments**, in Settings or the preset. ion has no dedicated MCP controls; changing the engine path alone is insufficient.
 4. Open the engine's built-in chat and verify an actual MCP image result reaches the model and produces a grounded response. A visible image in the browser alone does not prove the model consumed it.
 
 An engine upgrade, vision-model selection, projector configuration and live MCP validation remain separate work. The new **Open chat** button does not by itself satisfy them.

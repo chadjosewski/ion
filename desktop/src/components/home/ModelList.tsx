@@ -157,6 +157,8 @@ export interface ModelListViewProps {
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
 const MENU_BUTTON = "px-2 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded border border-zinc-700";
 const CHIP = "shrink-0 whitespace-nowrap px-1.5 rounded border text-[10px]";
+/** What the Vision chip means, which a list too narrow for the word draws as a small picture: ion knows that a file is there, not what the model makes of a picture. */
+const VISION = "ion found a picture file that may belong to this model. With it chosen as Picture file on Basics, clients can send pictures. ion has not tried the pair.";
 /** Every row and incomplete download is one line, of one height. */
 const ROW = "group flex h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded px-2 text-xs @max-md/list:gap-1.5";
 /** A row's dialog: its content is held to a few lines, so it never needs to scroll. */
@@ -400,6 +402,14 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
                 </span>
               )}
               {row.kind === "model" && row.model.size_bytes > 0 && <span className="shrink-0 whitespace-nowrap text-[11px] text-zinc-400 mono">{gb(row.model.size_bytes)}</span>}
+              {row.kind === "model" && (row.model.picture_files?.files.length ?? 0) > 0 && (
+                <span data-vision title={VISION} className={`${CHIP} relative border-zinc-700 text-zinc-300 @max-sm/list:border-0 @max-sm/list:px-0`}>
+                  <span className="@max-sm/list:sr-only">Vision</span>
+                  <svg aria-hidden viewBox="0 0 12 12" fill="none" stroke="currentColor" className="hidden h-3 w-3 @max-sm/list:block">
+                    <rect x="0.5" y="1.5" width="11" height="9" rx="1.5" /><circle cx="3.75" cy="4.5" r="1" /><path d="M1 9.5 5 6l2 1.75L9 5.5l2.5 2.5" />
+                  </svg>
+                </span>
+              )}
               <span className={`ml-auto flex items-center gap-1.5 whitespace-nowrap ${editing ? "@max-xl/list:hidden" : ""} ${missing === null ? statusWidth(view, running) : "min-w-0"}`}>
                 {missing !== null
                   ? <FullText text={missing} className="text-orange-400" />

@@ -4,6 +4,18 @@
 
 Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zustand.
 
+## At a glance
+
+| | |
+| --- | --- |
+| **What it is** | A desktop app that downloads open-weight models, starts and supervises a local inference engine, checks the hardware and starts a saved setup at sign-in |
+| **Status** | Released: [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0), December 28, 2026, for Windows, macOS and Linux (see Status for what was smoke-tested) |
+| **Engines** | llama.cpp `llama-server` on Windows (NVIDIA, CUDA) and Linux (AMD, Vulkan); MLX `mlx_lm.server` on macOS (Apple Silicon); vLLM planned |
+| **Design** | ion is not in the request path: clients call the engine's OpenAI-compatible API directly, and ion never sees prompts or completions. One `InferenceEngine` seam in Rust per engine |
+| **Reliability** | Engines run in a Windows Job Object so none outlive ion; downloads are checked against Hugging Face's hashes and swap a model only when complete; unconfirmed server state is reported, not guessed |
+| **Testing** | CI on Windows, Linux and macOS (on the v0.3.0 commit: 1,098, 1,082 and 957 Rust tests, 738 frontend tests each); written smoke-test checklists on real hardware; a qualification file per release |
+| **More** | Project page with screenshots: <https://aia-portfolio.cjosewski.workers.dev/projects/ion> · design study: <https://aia-portfolio.cjosewski.workers.dev/posts/ion> |
+
 ## Status
 
 v0.3.0 is the current release; v0.1.0 was the first. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware for this release or an earlier one; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on. For v0.3.0 the checklists were run on Windows only, with an administrator account and on a clean PC; the maintainer reports testing the other environments and approved exceptions for them, which the release's [`qualification.md`](https://github.com/chadjosewski/ion/releases/download/v0.3.0/qualification.md) names.
