@@ -372,6 +372,30 @@ engine; no shell runs and nothing is expanded.
   visible in the process list. ion never writes a key value to its log or to
   `last_used`.
 
+## MLX runs without downloads
+
+macOS only. The MLX server loads the model that a request names, and would
+download one that is not on the disk. ion therefore starts it with
+`HF_HUB_OFFLINE=1`, from Home and at sign-in, and takes `MLXLM_USE_MODELSCOPE`,
+which chooses another download site, out of its environment. Downloads you start
+in ion are not affected.
+
+- A client can still name another model that is on the disk, by its folder or, if
+  it is in the Hugging Face cache, by its repository name. The server answers a
+  request for any other model with an error.
+- `--draft-model` in Extra arguments takes a model folder, or the name of a
+  repository that is already in the Hugging Face cache. With any other name the
+  start does not succeed. Download the model first, then name its folder.
+- `--adapter-path` takes a folder, as before. The server never downloaded
+  adapters.
+- `HF_HUB_OFFLINE=0` in ion's environment has no effect, although the server's own
+  error message suggests it. There is no setting that allows the downloads.
+
+A start says so when this changes something you set up: a `--draft-model` that is
+no folder on this computer, `HF_HUB_OFFLINE` turned off, or ModelScope turned on.
+The line is in the server log after a start from Home, and in ion's log after a
+start at sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
+
 ## Web pages that may read the answers
 
 A web page open in your browser can send requests to a server on this

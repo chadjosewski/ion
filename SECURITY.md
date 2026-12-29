@@ -44,6 +44,9 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   answers](docs/configuration.md#web-pages-that-may-read-the-answers)). An
   engine without the option, llama-server before b10010 or mlx-lm before
   0.31.2, still starts, and ion's log says that nothing is limited.
+- In versions after v0.3.0, ion starts the MLX engine without downloads, so a
+  request cannot make it fetch a model from the internet (see [MLX runs without
+  downloads](docs/configuration.md#mlx-runs-without-downloads)).
 - To reach an engine from another machine, prefer an SSH forward to the
   loopback port over binding to `0.0.0.0`.
 
@@ -84,11 +87,24 @@ components and their licenses.
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send
-  requests to a loopback MLX engine and read its answers.
+  requests to a loopback MLX engine and read its answers. Such a request can
+  also name another model, as the next point says.
+- **Requests that name another model** to an MLX engine. The engine loads the
+  model a request names, not only the one you started, and a model can hold
+  Python code, which mlx-lm before 0.32 runs without asking, as your account.
+  - In v0.3.0 and earlier, the engine also downloads a model that is not on the
+    disk. A program on the Mac, or a web page open in a browser on it, could
+    therefore make the engine run code from the internet.
+  - Later versions of ion start the engine without downloads, which stops that.
+  - A model already on the disk is still loaded, from any folder your account
+    can read or from the Hugging Face cache, and its Python code can still run
+    with mlx-lm before 0.32. The version ion recommends, 0.31.2, is one of
+    these. With `--trust-remote-code` in Extra arguments it can run with every
+    version. Keep only model folders whose source you trust.
 - **Web pages that use a loopback MLX engine without reading its answers.** The
-  limit on web pages is kept by the browser, on the answers: a page you visit
-  can still send a request that makes the engine work, which costs time and
-  power.
+  limit on web pages is kept by the browser, on the answers: where the browser
+  lets a page you visit send a request at all, the engine carries it out. That
+  costs time and power, and the request can name another model, as said above.
 - **Web pages that point their own name at this computer** (DNS rebinding).
   To the browser such a page and a loopback MLX engine then have one address,
   so the page can read the answers. MLX does not check the name it is called
@@ -101,7 +117,9 @@ components and their licenses.
   wrong bytes, not a repository that itself holds a harmful file. A file listed
   without a hash of its content is checked by size only. The check belongs to
   the download: starting a server does not check the model file, whether ion
-  downloaded it or you put it in the models folder yourself.
+  downloaded it or you put it in the models folder yourself. An MLX model can
+  hold Python code, which mlx-lm before 0.32 runs when it loads the model, also
+  when you start that model yourself. ion does not look for such code.
 - **Installers are not code-signed.** Windows installers are unsigned and the
   macOS app is signed ad hoc and not notarized; check every download against
   `SHA256SUMS.txt` (see [docs/install.md](docs/install.md)).
