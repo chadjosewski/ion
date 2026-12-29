@@ -777,7 +777,13 @@ fn without_plain_url_credentials(text: &str) -> String {
 /// The options whose value is a secret, as llama.cpp names them: the record
 /// hides their values, also when glued to one, and the key check's messages
 /// cut a word glued to one, as to one of its key options (`net::KEY_OPTIONS`).
-pub(crate) const SECRET_OPTIONS: [&str; 3] = ["--api-key", "--hf-token", "-hft"];
+pub(crate) const SECRET_OPTIONS: [&str; 5] = [
+    "--api-key",
+    "--hf-token",
+    "-hft",
+    "--mcp-servers-json",
+    "--connect-code",
+];
 
 /// Whether `option` is one of `SECRET_OPTIONS`, as llama.cpp reads it
 /// (`as_read`).
@@ -789,9 +795,16 @@ fn secret_option(option: &str) -> bool {
 /// otherwise with the user information of its URLs redacted.
 fn shown_value(name: &str, value: &str) -> String {
     let name = name.to_uppercase();
-    if ["KEY", "TOKEN", "SECRET", "PASSWORD"]
-        .into_iter()
-        .any(|word| name.contains(word))
+    if [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "MCP_SERVERS_JSON",
+        "CONNECT_CODE",
+    ]
+    .into_iter()
+    .any(|word| name.contains(word))
     {
         REDACTED.to_string()
     } else {
@@ -1033,6 +1046,32 @@ mod tests {
             .iter()
             .all(|l| !l.contains("sk-underscore") && !l.contains("hf_underscore")));
     }
+    /// The JSON of MCP servers and the code of `--connect` can open other
+    /// accounts and this server: no record or log line shows them.
+    #[test]
+    fn mcp_json_and_the_connect_code_stay_out_of_the_record() {
+        let mut r = test_resolved();
+        r.groups[2].words.extend([
+            "--mcp-servers-json".to_string(),
+            r#"{"env":{"KEY":"canary-1"}}"#.into(),
+            "--mcp_servers_json={canary-2}".into(),
+            "--connect-code".into(),
+            "canary-3".into(),
+        ]);
+        for name in ["LLAMA_ARG_MCP_SERVERS_JSON", "LLAMA_ARG_CONNECT_CODE"] {
+            r.inherited.push((name.into(), "canary-4".into()));
+        }
+        let launch = assemble(&r);
+        let json = serde_json::to_string(&launch.record).unwrap();
+        assert!(json.contains("--mcp-servers-json") && json.contains("LLAMA_ARG_CONNECT_CODE"));
+        assert!(!json.contains("canary"), "{json}");
+        let lines = launch.record.log_lines();
+        assert!(
+            lines.iter().all(|line| !line.contains("canary")),
+            "{lines:?}"
+        );
+    }
+
     #[test]
     fn preset_membership_changes_neither_command_nor_stop_identity() {
         let baseline = test_resolved();
