@@ -736,6 +736,9 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         &request.config.extensions,
         &resolved.settings_extensions,
     );
+    for note in crate::engine::mlx_options::download_notes(&resolved.notes) {
+        launcher_event(Level::WARN, note);
+    }
     logging::launch_arguments(Component::Launcher, None, &admitted.launch().record.args);
     if let Some(warning) = resolved.pages_warning {
         launcher_event(Level::WARN, warning);
