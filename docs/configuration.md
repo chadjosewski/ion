@@ -200,7 +200,7 @@ models; nothing was measured on a graphics card.
 | Answer, in tokens per second | Without | With On |
 | --- | --- | --- |
 | Code repeated with one change | 15 to 28 | 28 to 80 |
-| Ordinary text, one request at a time | 9 to 30 | 11 to 18 |
+| Ordinary text, one request at a time | 9 to 30 | 11 to 20 |
 | Ordinary text, while other requests repeated text | 14 to 16 | 7 to 11 |
 
 - For an ordinary answer the engine made no guess, so there was nothing to gain.
@@ -219,7 +219,9 @@ models; nothing was measured on a graphics card.
 - Each parallel slot needs room for 65 tokens in one batch. With less, b12110
   stops in the middle of an answer, so ion refuses to start: raise **Batch
   size** or lower **Parallel slots**. The default Batch size, 2048, is enough
-  for 31 slots. ion counts automatic slots as four, and does not see a batch
+  for 31 slots. With `--embedding` or `--rerank` in Extra arguments the engine
+  uses **Micro-batch size** as the batch too; its default, 512, is enough for 7
+  slots. ion counts automatic slots as four, and does not see a batch
   size or a number of slots that a llama.cpp `config.ini` sets.
 - The engine adds up what is set in several places instead of using one. So
   `--spec-type` or `--spec-default` in Extra arguments is refused beside On. A

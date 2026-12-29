@@ -37,20 +37,33 @@ fn resolved() -> Resolved {
     resolved
 }
 
-async fn check(ext: &Extensions, resolved: &Resolved, purpose: Purpose, on: bool) -> Decision {
+fn request(purpose: Purpose, on: bool) -> Request {
     let mut config = LaunchView::for_test().config;
     config.advanced = Some(Box::new(crate::engine::advanced::AdvancedOptions {
         seed: Some(1),
         spec_type: on.then(|| "ngram-mod".into()),
         ..Default::default()
     }));
-    let request = Request {
+    Request {
         config,
         purpose,
         replacing: None,
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    check_by(ext, Arc::new(resolved.clone()), request, deadline).await
+    }
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+async fn check(ext: &Extensions, resolved: &Resolved, purpose: Purpose, on: bool) -> Decision {
+    let resolved = Arc::new(resolved.clone());
+    check_by(ext, resolved, request(purpose, on), deadline()).await
+}
+
+async fn starts(ext: &Extensions, resolved: &Resolved, on: bool) -> bool {
+    let resolved = Arc::new(resolved.clone());
+    let verdict = admit_by(ext, resolved, request(Purpose::Start, on), deadline()).await;
+    !matches!(verdict, Verdict::Refused(_))
 }
 
 /// llama-server adds the values up, so the launch would guess in two ways.
@@ -122,8 +135,24 @@ async fn an_inherited_batch_or_slot_count_counts_and_the_launch_comes_before_it(
     assert!(!check(&ext, &small, Purpose::Check, false)
         .await
         .is_refusal());
+    assert!(!starts(&ext, &small, true).await);
+    assert!(starts(&ext, &small, false).await);
     small.groups[1].words = vec!["--batch-size".into(), "65".into()];
     assert!(!check(&ext, &small, Purpose::Check, true).await.is_refusal());
+    assert!(starts(&ext, &small, true).await);
+    // A variable can turn the engine's embedding mode on, with its batch of 512.
+    let mut embeds = resolved();
+    embeds.inherited = vec![
+        ("LLAMA_ARG_N_PARALLEL".into(), "8".into()),
+        ("LLAMA_ARG_EMBEDDINGS".into(), "1".into()),
+    ];
+    let refused = check(&ext, &embeds, Purpose::Check, true).await;
+    let text = &refused.headline;
+    assert!(text.contains("Micro-batch size of at least 520"), "{text}");
+    embeds.inherited[1].1 = "0".into();
+    assert!(!check(&ext, &embeds, Purpose::Check, true)
+        .await
+        .is_refusal());
 }
 
 #[tokio::test]

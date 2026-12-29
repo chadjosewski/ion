@@ -2217,8 +2217,9 @@ mod tests {
         }
     }
 
-    /// The numbers are the ones b12110 was tried with: it stopped in the
-    /// middle of an answer at each refused one and answered at each other.
+    /// b12110 stopped in the middle of an answer with a batch of 64 and one
+    /// slot, 200 and four, and a micro-batch of 64, or eight slots, with
+    /// `--embedding`; it answered with 65, 260, 65 and seven slots.
     #[test]
     fn repeated_text_needs_a_batch_that_holds_the_guesses_of_every_slot() {
         let catalog = llama_catalog(HELP);
@@ -2242,11 +2243,14 @@ mod tests {
             (Some(200), None, &[], 260),
             (Some(31), Some(1), &shorter, 32),
             (None, Some(32), &[], 2080),
+            (None, Some(8), &["--embedding"], 520),
+            (None, Some(8), &["--reranking"], 520),
+            (None, Some(1), &["--embedding", "-ub", "64"], 65),
             (None, None, &["-b", "64", "-np", "1"], 65),
         ] {
             let error = check(batch, parallel, extra).unwrap_err();
             assert!(
-                error.contains(&format!("Batch size of at least {needed} ")),
+                error.contains(&format!("atch size of at least {needed} ")),
                 "{error}"
             );
         }
@@ -2257,6 +2261,9 @@ mod tests {
             (Some(260), None, &[]),
             (Some(32), Some(1), &shorter),
             (None, Some(31), &[]),
+            (None, Some(7), &["--embedding"]),
+            (None, Some(1), &["--embedding", "-ub", "65"]),
+            (None, Some(1), &["-ub", "64"]),
             (None, None, &["-b", "64", "-np", "1", "-b", "65"]),
         ] {
             assert_eq!(check(batch, parallel, extra), Ok(()), "{batch:?}");
