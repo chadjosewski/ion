@@ -6,10 +6,11 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { api, events, type Decision, type LaunchCheck, type Preset, type ServerConfig, type ServerState, type Settings } from "./api/tauri";
+import { api, events, type Decision, type DecisionAction, type LaunchCheck, type Preset, type ServerConfig, type ServerState, type Settings } from "./api/tauri";
 import { LAST_START_REFUSED, TopCardContainer } from "./components/home/TopCard";
 import type { CheckQueue } from "./lib/checkQueue";
 import type { TopCard } from "./lib/homeModel";
+import { CHECK_DELAY_MS } from "./lib/launchCheck";
 import { Home } from "./pages/Home";
 import { NO_START_OUTCOME, useAppStore } from "./store/appStore";
 
@@ -31,7 +32,10 @@ const running = (config: ServerConfig = cfg, rowId = "setup:p1", setupName = "co
 const OUTSIDE: TopCard = { kind: "running", owner: "external", rowId: null };
 const own: ServerState = { id: 3, phase: "ready", pid: 42, stop_error: null, config: before };
 const preset = (id: string, name: string): Preset => ({ id, name, model_path: cfg.model_path, host: cfg.host, port: cfg.port, ctx_size: 8192, created_at: 1 });
+const apply: DecisionAction = { label: "Use 4,096 tokens", patch: [{ field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }] };
+const settingsOnly: DecisionAction = { label: "Only in Settings", patch: [{ field: "settings/ctx_size", value: 4096 }] };
 const admit = { outcome: "admit", transient: false, blocks_save: false, headline: "", findings: [], actions: [], working: [], applied: [] } as unknown as LaunchCheck;
+const tight = { ...admit, outcome: "refuse", headline: "Needs less.", actions: [apply, settingsOnly] } as unknown as LaunchCheck;
 const tooLarge: Decision = { ...admit, outcome: "refuse", headline: "Not enough memory." };
 const reading: Decision = { ...tooLarge, transient: true, headline: "Still reading the model." };
 type Answer = Awaited<ReturnType<typeof api.startServer>>;
@@ -41,6 +45,10 @@ const started = { status: "started", server_id: 4 } as Answer;
 const asks = { status: "confirm_nonloopback" } as Answer & Written;
 const refused = (decision: Decision) => ({ status: "refused", decision }) as Answer & Written;
 const settings = { default_host: "127.0.0.1", default_port: 8080, ctx_size: 8192, revision: "r0", extensions: {} } as unknown as Settings;
+const settingsConflict = { error: { code: "conflict", retryable: true, message: "Settings changed elsewhere.", details: {
+  kind: "settings_conflict", revision: "r1", current: { ctx_size: 9000, revision: "r1" }, base_known: true,
+  conflicts: [{ field: "ctx_size", base: 8192, theirs: 9000, yours: 4096 }],
+} } };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -58,6 +66,7 @@ let told: string[];
 let start: MockInstance<typeof api.startServer>;
 let update: MockInstance<typeof api.updatePreset>;
 let setDefault: MockInstance<typeof api.setDefaultPreset>;
+let updateSettings: MockInstance<typeof api.updateSettings>;
 
 const queueOf = (check: LaunchCheck = admit): CheckQueue => ({
   setConfigs() {}, setRevision() {}, stop() {}, subscribe: () => () => {}, hold() {}, idle: async () => {}, recheck() {},
@@ -80,7 +89,7 @@ beforeEach(() => {
   start = vi.spyOn(api, "startServer").mockResolvedValue(started);
   update = vi.spyOn(api, "updatePreset").mockResolvedValue(preset("p1", "coding"));
   setDefault = vi.spyOn(api, "setDefaultPreset").mockResolvedValue({ rebound: true, note: null });
-  vi.spyOn(api, "updateSettings").mockImplementation(async (value) => value);
+  updateSettings = vi.spyOn(api, "updateSettings").mockImplementation(async (value) => value);
   shown = {
     card: FIRST, saved: { ...cfg, ctx_size: 4096 }, queue: queueOf(), groups: [], signIn: null, signInConfig: null, tab: "basics",
     onConfigChange: (config) => told.push(`context ${config.ctx_size}`), onSaved: () => told.push("saved"),
@@ -540,6 +549,43 @@ describe("a start that is made", () => {
     await settle(() => set({ server: { ...own, id: 4, phase: "starting" } }));
     expect(notice("error")).toBeNull();
   });
+});
+
+describe("a change of an action", () => {
+  const ACTION = "Use 4,096 tokens";
+  const context = async () => { await show({ tab: "basics" }); const value = container.querySelector<HTMLInputElement>("#ctx_size")!.value; await show({ tab: "fit" }); return value; };
+  beforeEach(() => { shown = { ...shown, queue: queueOf(tight), tab: "fit" }; });
+
+  it("that ends on another row with the same configuration leaves that row's form, and says what is missing", async () => {
+    await late<Settings>(updateSettings, ACTION, SECOND, (at) => at.resolve(settings));
+    const text = 'Settings hold the change, but this configuration does not: another row was chosen first. Choose "Use 4,096 tokens" again.';
+    expect(notice("late")).toBe(`coding: ${text}`);
+    expect(await context()).toBe("8192");
+    await wait(CHECK_DELAY_MS + 50);
+    expect(told).toEqual([]);
+    await choose(FIRST);
+    expect(notice("error")).toBe(text);
+    expect(await context()).toBe("8192");
+  });
+
+  it("that only sets Settings leaves nothing to say", async () => {
+    await late<Settings>(updateSettings, "Only in Settings", SECOND, (at) => at.resolve(settings));
+    expect([notice("late"), notice("error")]).toEqual([null, null]);
+  });
+
+  for (const other of [SECOND, rowCard("setup:p3", "other", { ...cfg, ctx_size: 2048, port: 9999 }), OUTSIDE]) {
+    it(`that met another change in Settings asks nothing on ${other === SECOND ? "a row with the same configuration" : other === OUTSIDE ? "the running server's card" : "another row"}, and says that nothing was changed`, async () => {
+      await late<Settings>(updateSettings, ACTION, other, (at) => at.reject(settingsConflict));
+      expect(named("Use mine")).toBeUndefined();
+      expect(notice("late")).toBe('coding: Nothing was changed: another window or program changed Context size in Settings. Choose "Use 4,096 tokens" again.');
+      await choose(FIRST);
+      expect(named("Use mine")).toBeUndefined();
+      expect(updateSettings).toHaveBeenCalledTimes(1);
+      await wait(CHECK_DELAY_MS + 50);
+      expect(told).toEqual([]);
+    });
+  }
+
 });
 
 describe("a new auto-start default", () => {

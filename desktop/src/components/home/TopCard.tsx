@@ -1157,7 +1157,7 @@ export function TopCardContainer(props: {
   const bind = useBindConfirmation({ rowId, startable: card.kind === "config", currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
   const currentConfirmation = bind.current;
   const { settingsConflictState, handleAction, chooseSettingsConflict } = useDecisionAction({
-    current, currentKey, currentRef, rowId, editConfig, setError, patchOutcome,
+    current, currentKey, currentRef, rowId, editConfig, outcome,
   });
   const {
     decisionKey, saveRefused, startDecision, lastStartRefusal, view, target, preview, check, decision, marks, tone, hints,

@@ -24,6 +24,9 @@ All notable changes to ion are recorded here. The format follows
   and the panel names that row when something did not happen. "Not saved" also
   no longer goes missing while a server is being started or stopped.
 - A row you choose while a server starts stays chosen when that start succeeds.
+- When a decision action's change to Settings ends, or meets a change made
+  elsewhere, after you chose another row, it no longer changes or asks about that
+  row. The panel says what was not done.
 
 ### Security
 
