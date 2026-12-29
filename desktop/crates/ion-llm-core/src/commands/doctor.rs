@@ -1096,7 +1096,7 @@ fn picture_files_check(
         problems.is_empty(),
         CheckStatus::Warn,
         detail,
-        "ion does not start such a preset. On Home, open it and choose another Picture file on Basics, or None. Other presets are not affected.",
+        "ion does not start such a preset. Correct what the reason names, or open the preset on Home and clear its Picture file on Basics.",
     ))
 }
 
@@ -2264,7 +2264,10 @@ mod tests {
         ];
         let found = row(&bad, Some("")).unwrap();
         assert_eq!(found.status, CheckStatus::Warn);
-        assert!(found.hint.unwrap().contains("None"));
+        // Another file is no way out of each problem; none is.
+        let hint = found.hint.unwrap();
+        assert!(hint.contains("clear its Picture file"), "{hint}");
+        assert!(!hint.contains("another"), "{hint}");
         let detail = found.detail;
         assert!(
             detail.starts_with(&format!("“b”, “d”: The picture file is missing: {gone}.")),
