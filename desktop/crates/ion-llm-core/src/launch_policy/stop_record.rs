@@ -193,7 +193,7 @@ mod tests {
         };
         use EnvAction::{Inherited, Removed, Set};
         let home = ("HF_HOME", Inherited);
-        let before = of("mlx", &[home.clone()]);
+        let before = of("mlx", std::slice::from_ref(&home));
         let recorded = crate::launch_policy::fingerprint(&(&before, &none, &none));
         let ours = [("HF_HUB_OFFLINE", Set), ("MLXLM_USE_MODELSCOPE", Removed)];
         let now = [ours.as_slice(), &[home]].concat();
