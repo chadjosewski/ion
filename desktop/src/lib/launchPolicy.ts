@@ -22,7 +22,7 @@ export const PROVENANCE_LABEL: Record<Provenance, string> = {
   engine_default: "engine default",
 };
 
-const LAUNCH_FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
+const LAUNCH_FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "advanced/model_alias"];
 /** The launch fields an action may set, as ion's decision validation allows them; Settings has no port. */
 const PATCH_FIELDS = ["port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
 const EXTENSION_PREFIX = "extensions/";

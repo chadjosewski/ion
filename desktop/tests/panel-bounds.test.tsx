@@ -400,14 +400,14 @@ it("keeps the launch policy controls shown while an edit in them takes the card'
 describe("Basics in its worst state", () => {
   // Each field row is one line, and every text beside, over or under the rows is one line too, so
   // the tab's height does not follow what a launch policy or a saved value says. Measured in a
-  // browser at the panel's narrowest, where every row is a line of its own, that leaves room for two
-  // rows more than llama.cpp's six, in windows 696 and 978 px high; a third needs a new measurement.
-  // MLX has three rows and gets the same two.
+  // browser at the panel's narrowest, where every row is a line of its own, that leaves room for one
+  // row more than llama.cpp's seven, in windows 696 and 978 px high; a second needs a new measurement.
+  // MLX has three rows and room for two more.
   const MOST_ROWS = { llamacpp: 8, mlx: 5 };
   /** Longer than any line of the panel holds. */
   const long = (field: string) => `${field}: ${"the policy explains why it does not accept this value. ".repeat(8).trim()}`;
-  const FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
-  const config: ServerConfig = { model_path: "/m/a", host: "0.0.0.0", port: 8080, ctx_size: 4096, n_gpu_layers: 9, threads: 8, extra_args: "--alias 'a b'", extensions: {} };
+  const FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "advanced/model_alias"];
+  const config: ServerConfig = { model_path: "/m/a", host: "0.0.0.0", port: 8080, ctx_size: 4096, n_gpu_layers: 9, threads: 8, extra_args: "--alias 'a b'", advanced: { model_alias: "short" }, extensions: {} };
   const RESPLIT = "Start reads this saved value differently now. It passes: [--alias] [a b] Split at whitespace alone, as ion used to, they were: [--alias] ['a] [b'] Edit them if the old words are what you meant.";
 
   let spies: { mockRestore(): void }[] = [];
@@ -417,6 +417,8 @@ describe("Basics in its worst state", () => {
     spies = [
       vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(300),
       vi.spyOn(api, "listControls").mockResolvedValue([]),
+      vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue({ model_alias: [] }),
+      vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({}),
       vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: { now: ["--alias", "a b"], before: ["--alias", "'a", "b'"] } }),
     ];
   });
@@ -476,14 +478,14 @@ describe("Basics in its worst state", () => {
     const controls = all<HTMLElement>("input,select,textarea", basics);
     expect(controls.filter((control) => !control.closest("[data-field-row]")).map((control) => control.id)).toEqual([]);
     const rows = all("[data-field-row]", basics);
-    expect(rows.slice(0, 2).map((row) => row.querySelector("label")!.textContent)).toEqual(["Host", "Port"]);
+    expect(rows.slice(0, 3).map((row) => row.querySelector("label")!.textContent)).toEqual(["Host", "Port", engine === "mlx" ? "Extra arguments" : "Model name"]);
     expect(rows.length).toBeLessThanOrEqual(MOST_ROWS[engine]);
   });
 
-  it.each([[false, "an error"], [true, "a note"]] as const)("draws Host's and Port's marks alike (notes: %s), as %s", async (transient) => {
+  it.each([[false, "an error"], [true, "a note"]] as const)("draws the marks of Host, Port and Model name alike (notes: %s), as %s", async (transient) => {
     const basics = await renderBasics("llamacpp", false, transient);
-    for (const field of ["host", "port"]) {
-      const input = basics.querySelector<HTMLInputElement>(`#top-card-${field}`)!;
+    for (const [field, id] of [["host", "top-card-host"], ["port", "top-card-port"], ["advanced/model_alias", "advanced-model_alias"]]) {
+      const input = basics.querySelector<HTMLInputElement>(`#${id}`)!;
       const message = [...input.parentElement!.children].find((el) => el !== input && el.textContent === long(field))!;
       // An error takes the place of the override source (index.css); a note stands beside it.
       expect([field, input.getAttribute("aria-invalid"), message.hasAttribute("data-field-alert")]).toEqual([field, String(!transient), !transient]);

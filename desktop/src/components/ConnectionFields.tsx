@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { RecordedPreset } from "../api/tauri";
 import { FieldRow } from "./FieldRow";
 import { IntField, PORT } from "./IntField";
@@ -19,12 +20,14 @@ interface Props {
   preset?: RecordedPreset | null;
   sourcePending?: boolean;
   presetSelected?: boolean;
+  /** Further rows about what clients connect to. */
+  children?: ReactNode;
 }
 
 /** Where a configuration's server listens, one row a field like the engine's options below it, but
  *  never two on a line: the host decides who can reach the server, so its value has to stay readable
  *  beside a mark. Both are always set, so neither row has a Reset. */
-export function ConnectionFields({ host, port, onChange, onValidity, portId, disabled, marks, tone = "error", preset, sourcePending, presetSelected }: Props) {
+export function ConnectionFields({ host, port, onChange, onValidity, portId, disabled, marks, tone = "error", preset, sourcePending, presetSelected, children }: Props) {
   const hostMarked = !!marks.host && tone === "error";
   // A mark that is a note stands between the value and the override source: the row then gives the
   // value and the mark more of the line, so any IPv4 address fits at the panel's narrowest.
@@ -63,6 +66,7 @@ export function ConnectionFields({ host, port, onChange, onValidity, portId, dis
           clamp
         />
       </FieldRow>
+      {children}
     </div>
   );
 }

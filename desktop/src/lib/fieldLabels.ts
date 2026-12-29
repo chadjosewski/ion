@@ -36,6 +36,9 @@ export const GENERATION_LABELS = [
   ["stop_strings", "Stop strings"],
 ] as const satisfies readonly (readonly [Key, string])[];
 
+/** The one of these options that Basics shows, between Port and the launch options. */
+export const MODEL_NAME_LABEL = "Model name";
+
 export type RuntimeKey = (typeof RUNTIME_LABELS)[number][0];
 export type GenerationKey = (typeof GENERATION_LABELS)[number][0];
 

@@ -28,6 +28,7 @@ import { ConnectionFields } from "../ConnectionFields";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
 import { MlxAccessNotice, MlxChatButton, MlxChatConnection, MlxConnectionDetails } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
+import { ModelNameField } from "../ModelNameField";
 import { OpenChatButton } from "../OpenChatButton";
 import { ServingDiagnostics } from "../ServingDiagnostics";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
@@ -1687,10 +1688,11 @@ export function TopCardContainer(props: {
   ) : null) : requestsShown ? <RequestObservations serverId={server.id} /> : null;
   const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
   // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
-  // panel; the engine's supported options are read once, when a tab that needs them first opens.
+  // panel; the engine's supported options are read once, when a tab that needs them first opens
+  // (Basics needs them for llama.cpp's Model name).
   const panelKey = JSON.stringify([card.kind === "running" ? `running:${rowId ?? ""}` : rowId ?? card.kind, pathsRevision, engine]);
   const [advancedFor, setAdvancedFor] = useState<string | null>(null);
-  if (current !== null && (tab === "runtime" || tab === "generation" || tab === "placement") && advancedFor !== panelKey) setAdvancedFor(panelKey);
+  if (current !== null && ((tab === "basics" && isLlama) || tab === "runtime" || tab === "generation" || tab === "placement") && advancedFor !== panelKey) setAdvancedFor(panelKey);
   const advancedProps = {
     value: current?.advanced, onChange: (advanced: AdvancedOptions | null) => editConfig({ advanced }),
     onValidity: reportValidity, disabled: locked, preset: checkedPreset, sourcePending, presetSelected,
@@ -1708,7 +1710,9 @@ export function TopCardContainer(props: {
       {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}><FullText text={marks.model_path} stop="cut" /></div>}
       <div className="text-[11px] text-zinc-500">Connection · needs restart</div>
       <ConnectionFields host={current.host} port={current.port} onChange={editConfig} onValidity={reportValidity} portId={PORT_FIELD_ID}
-        disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
+        disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected}>
+        {isLlama && <ModelNameField {...advancedProps} advanced={advanced} mark={marks["advanced/model_alias"]} tone={tone} />}
+      </ConnectionFields>
       <NonLoopbackWarning host={current.host} isMlx={isMlx} />
       {isMlx && <MlxAccessNotice />}
       {isLlama && (
