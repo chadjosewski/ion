@@ -200,6 +200,20 @@ describe("an edit still waiting for its check", () => {
   });
 });
 
+it("keeps a save's refusal on its field once the edit it was made with has its check", async () => {
+  vi.spyOn(api, "updatePreset").mockResolvedValue({ status: "refused", decision: refused("Not saved.", [finding("ctx_size", "Context is too large.")]) } as never);
+  const onConfigChange = vi.fn();
+  await renderCard({ saved: cfg, onConfigChange });
+  await type(PORT_FIELD_ID, "9090");
+  await press('Save to "Long context"');
+  expect(markOf("ctx_size")).toBe("Context is too large.");
+  await act(async () => { await vi.waitFor(() => expect(onConfigChange).toHaveBeenCalledTimes(1), { timeout: 5000 }); });
+  const edited: ServerConfig = onConfigChange.mock.calls[0][0];
+  expect(edited.port).toBe(9090);
+  await renderCard({ saved: cfg, onConfigChange, card: configCard(edited), queue: queueOf(answer(admit, { checkedAt: 2 })) });
+  expect(markOf("ctx_size")).toBe("Context is too large.");
+});
+
 it("shows a refused Start in place of the refusal its card's check held, until a newer answer", async () => {
   await keepStartRefusal(refused("Needs more memory."));
   await renderCard({ queue: queueOf(answer(refused("Too large."))), tab: "fit" });
