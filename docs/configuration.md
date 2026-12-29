@@ -252,9 +252,9 @@ You need:
   variable that lasts until you close the terminal. Do not type or paste the key
   itself into a command: PowerShell and Linux shells keep most of what you enter
   in a history file, and the key stays the same from one start to the next. If
-  your Extra arguments give the server another key, ion's does not work. Read
-  the file you name with `--api-key-file` in the same way; put a key that you
-  give with `--api-key` in such a file first.
+  your Extra arguments give the server another key, ion's does not work. If the
+  file you name with `--api-key-file` holds only that key, read it in the same
+  way; put a key that you give with `--api-key` in such a file first.
 
 **Copy API key** in Home's server panel, while a server runs, puts the same key
 on the clipboard, for a client that asks for it in a window of its own. A
