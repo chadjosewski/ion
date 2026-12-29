@@ -470,7 +470,7 @@ impl AppState {
 
     /// This state with `setup` and `sign_in` in place of this computer's, for
     /// tests of `check_launch`. Call it before cloning.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     pub(crate) fn with_checks(mut self, setup: Setup, sign_in: SignIn) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("set before the state is shared");
         (inner.setup, inner.sign_in) = (setup, sign_in);
