@@ -445,6 +445,34 @@ fn each_of_several_picture_files_is_looked_at_for_its_uses() {
     }
 }
 
+/// A server ion did not start, with another model and the picture file on its
+/// command line, uses the picture file and not the model.
+#[test]
+fn a_server_ion_did_not_start_uses_the_picture_file_too() {
+    let place = Place::downloaded("picture-outside");
+    let elsewhere = place.models.join("Else-Q8_0.gguf");
+    let paths = [&elsewhere, &place.at(PICTURE)].map(|path| path.to_string_lossy().into_owned());
+    let [other, picture] = paths;
+    let words = ["llama-server".into(), "-m".into(), other];
+    let cmd = [&words[..], &["--mmproj".into(), picture]].concat();
+    let ion = ManagedModels::default();
+    let mut users = ModelUsers::now(&place.root, &ion, None).unwrap();
+    users.processes = vec![ModelProcess {
+        name: "llama-server".into(),
+        pid: 7,
+        files: loaded_files(&cmd, None),
+    }];
+    let listed = ActiveEngine::discover_all(&place.models).unwrap();
+    let path = place.at(MODEL).to_string_lossy().into_owned();
+    let planned = delete_plan::plan(&place.models, &path, &listed).unwrap();
+    let outside = ServingUse::External {
+        name: "llama-server".into(),
+        pid: 7,
+    };
+    assert_eq!(picture_usage(&planned, &users).unwrap().serving, [outside]);
+    assert!(users.of(&[path.into()]).serving.is_empty());
+}
+
 /// A server that runs the model blocks it all, and its review still counts.
 #[test]
 fn a_served_model_with_a_picture_file_is_refused_as_served() {
