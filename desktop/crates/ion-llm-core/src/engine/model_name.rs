@@ -94,18 +94,23 @@ fn names_the_model(file: &Path) -> bool {
 
 /// Reads a `config.ini` by llama.cpp's rules. The lines above the first
 /// section belong to `[default]`; it and `[*]` each apply. A section's name
-/// runs to the first `]`, and a section given again starts empty. A value ends
-/// at `;` or `#`. A line in any other form makes the engine stop, so it does
-/// not matter how that one is read.
+/// runs to the first `]`, even on a later line, and a section given again
+/// starts empty. A value ends at `;` or `#`. A line in any other form makes
+/// the engine stop, so it does not matter how that one is read.
 fn holds_a_name(text: &str) -> bool {
     const BLANKS: [char; 2] = [' ', '\t'];
     let mut section = "default";
     let mut sections: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
-    for line in text.split(['\r', '\n']) {
-        if let Some((name, _)) = line.strip_prefix('[').and_then(|l| l.split_once(']')) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some((name, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
             section = name.trim_start_matches(BLANKS);
             sections.remove(section);
-        } else if let Some((key, value)) = line.split_once('=') {
+            rest = after;
+        }
+        let (line, after) = rest.split_once(['\r', '\n']).unwrap_or((rest, ""));
+        rest = after;
+        if let Some((key, value)) = line.split_once('=') {
             let value = value.split([';', '#']).next().unwrap_or_default();
             sections
                 .entry(section)
@@ -250,6 +255,8 @@ mod tests {
             // The last value of one key counts, and `alias` over `a`.
             "alias =\nalias = other",
             "alias = other\na =",
+            // `[default]` here is part of another section's name.
+            "alias = other\n[x\n[default]",
             // Each of the two sections adds its own.
             "alias = other\n[*]\nalias =",
         ] {
@@ -269,6 +276,7 @@ mod tests {
             "[m] ; my coder model\nalias = other",
             "[m] ; [*]\nalias = other",
             "[m;x]\nalias = other",
+            "[x\nalias = other\n]",
             "[* ]\nalias = other",
             "alias = other\nalias =",
             "alias =\na = other",
