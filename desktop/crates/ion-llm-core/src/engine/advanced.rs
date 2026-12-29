@@ -1817,7 +1817,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 27);
+        assert_eq!(catalog.fields.len(), 28);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
