@@ -7,6 +7,7 @@ use super::launch::{EnvChange, PreparedLaunch, Resolved};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Decision, Finding};
 use crate::model_context::picture::{self, Gguf};
+use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -101,20 +102,12 @@ pub(crate) async fn validate(
         .filter(|(_, present)| *present)
         .map(|(file, _)| file.clone())
         .collect();
-    // The model in the setup, when it is certain that the engine loads it as
-    // its file says.
-    let model = (configs.is_empty() && !another_model(resolved, prepared))
-        .then(|| PathBuf::from(&config.model_path));
+    let command = prepared.command.as_std();
+    let words = command.get_args().map(|word| word.to_string_lossy());
+    let other = another_model(words, &resolved.inherited);
+    let model = (!other).then(|| PathBuf::from(&config.model_path));
     let path = PathBuf::from(file);
-    let look = tokio::task::spawn_blocking(move || {
-        match configs.into_iter().find(|config| names_an_address(config)) {
-            Some(config) => Some(format!(
-                "config.ini names a picture file address, which the engine would download over the picture file. Remove its mmproj-url line. The file is {}.",
-                config.display()
-            )),
-            None => problem(&path, model.as_deref()),
-        }
-    });
+    let look = tokio::task::spawn_blocking(move || refusal(&path, model.as_deref(), &configs));
     let text = match tokio::time::timeout_at(deadline, look).await {
         Ok(Ok(None)) => return Ok(()),
         Ok(Ok(Some(text))) => text,
@@ -123,6 +116,70 @@ pub(crate) async fn validate(
         }
     };
     Err(Decision::refuse(text.clone()).with_finding(Finding::new(FIELD, text)))
+}
+
+/// What llama-server finds on this computer besides a launch's own words.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // only Doctor's row for llama-server reads it
+pub(crate) struct Surroundings {
+    configs: Vec<PathBuf>,
+    inherited: Vec<(String, String)>,
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl Surroundings {
+    pub(crate) fn read() -> Self {
+        let configs =
+            super::launch::llama_config_candidates(cfg!(windows), |name| std::env::var_os(name));
+        Self {
+            configs: configs.into_iter().filter(|file| file.is_file()).collect(),
+            inherited: super::launch::inherited_env("llamacpp", std::env::vars_os()),
+        }
+    }
+
+    /// A computer that adds nothing to a launch.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(crate) fn of_nothing() -> Self {
+        Self {
+            configs: Vec::new(),
+            inherited: Vec::new(),
+        }
+    }
+}
+
+/// Why a start here would refuse the picture file `file` of a setup for the
+/// model at `model`, without preparing that start. `words` are the setup's
+/// and Settings' Extra arguments, None when they cannot be read.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn refusal_of_setup(
+    file: &str,
+    model: &str,
+    words: Option<&[String]>,
+    around: &Surroundings,
+) -> Option<String> {
+    if let Err(why) = check(file) {
+        return Some(format!("The picture file {why} It is {file:?}."));
+    }
+    let certain =
+        words.is_some_and(|words| !another_model(words.iter().map(Into::into), &around.inherited));
+    refusal(
+        Path::new(file),
+        certain.then(|| Path::new(model)),
+        &around.configs,
+    )
+}
+
+/// Why the engine could not use the picture file at `path`, or would
+/// overwrite it. `configs` are the `config.ini` files it reads, and `model`
+/// is the setup's, when the launch's words and variables let it load no other.
+fn refusal(path: &Path, model: Option<&Path>, configs: &[PathBuf]) -> Option<String> {
+    match configs.iter().find(|config| names_an_address(config)) {
+        Some(config) => Some(format!(
+            "config.ini names a picture file address, which the engine would download over the picture file. Remove its mmproj-url line. The file is {}.",
+            config.display()
+        )),
+        // A config.ini can name another model too.
+        None => problem(path, model.filter(|_| configs.is_empty())),
+    }
 }
 
 /// Whether the engine takes a picture file's address from the `config.ini`
@@ -135,14 +192,17 @@ fn names_an_address(file: &Path) -> bool {
     })
 }
 
-/// Whether the launch may load another model than the one its setup names, or
-/// that one with other metadata, which can give it another width.
-fn another_model(resolved: &Resolved, prepared: &PreparedLaunch) -> bool {
-    let command = prepared.command.as_std();
-    command.get_args().any(|word| {
-        let word = super::launch::as_read(&word.to_string_lossy());
+/// Whether a launch with these `words` and variables may load another model
+/// than the one its setup names, or that one with other metadata, which can
+/// give it another width.
+fn another_model<'a>(
+    mut words: impl Iterator<Item = Cow<'a, str>>,
+    inherited: &[(String, String)],
+) -> bool {
+    words.any(|word| {
+        let word = super::launch::as_read(&word);
         word == "--override-kv" || super::moe::alternate_model_source(&word)
-    }) || resolved.inherited.iter().any(|(name, value)| {
+    }) || inherited.iter().any(|(name, value)| {
         !value.is_empty()
             && super::moe::ALTERNATE_MODEL_VARIABLES
                 .iter()
@@ -304,6 +364,68 @@ mod tests {
         assert!(
             text.contains("its width is 8, and this model's is 16")
                 && text.contains(&good.display().to_string()),
+            "{text}"
+        );
+    }
+
+    /// Doctor's answer is the start's, without the start: the same words,
+    /// variables and config.ini switch the comparison with the model off.
+    #[test]
+    fn a_setups_file_is_judged_without_its_start_as_the_start_judges_it() {
+        let dir = TempDir::new("picture-setup");
+        let file = |name: &str, content: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let of_another = file("mmproj.gguf", &projector(8));
+        let model = file("model.gguf", &model(16));
+        let gone = dir.path().join("gone.gguf").to_string_lossy().into_owned();
+        let around = |configs: &[&str], variable: Option<&str>| Surroundings {
+            configs: configs.iter().map(PathBuf::from).collect(),
+            inherited: variable
+                .map(|name| (name.to_string(), "x".to_string()))
+                .into_iter()
+                .collect(),
+        };
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let nothing = around(&[], None);
+        let judged = |file: &str, extra: Option<&[String]>, around: &Surroundings| {
+            refusal_of_setup(file, &model, extra, around)
+        };
+        let plain = words(&["--jinja"]);
+        let text = judged(&of_another, Some(&plain), &nothing).unwrap();
+        assert!(text.contains("belongs to another model"), "{text}");
+        let quiet = file("config.ini", b"jinja = true");
+        for (extra, around) in [
+            (None, around(&[], None)),
+            (
+                Some(words(&["--override_kv", "a=int:1"])),
+                around(&[], None),
+            ),
+            (Some(words(&["-hf", "o/r"])), around(&[], None)),
+            (Some(plain.clone()), around(&[], Some("LLAMA_ARG_HF_REPO"))),
+            (Some(plain.clone()), around(&[&quiet], None)),
+        ] {
+            assert_eq!(
+                judged(&of_another, extra.as_deref(), &around),
+                None,
+                "{extra:?}"
+            );
+            // What the file itself shows is still said.
+            let text = judged(&gone, extra.as_deref(), &around).unwrap();
+            assert!(text.starts_with("The picture file is missing"), "{text}");
+        }
+        let address = file("address.ini", b"mmproj-url = https://h.invalid/x");
+        let text = judged(&of_another, Some(&plain), &around(&[&address], None)).unwrap();
+        assert!(
+            text.contains("mmproj-url") && text.contains(&address),
+            "{text}"
+        );
+        let text = judged("mmproj.gguf", Some(&plain), &nothing).unwrap();
+        assert!(
+            text.starts_with("The picture file must be the full path")
+                && text.contains("\"mmproj.gguf\""),
             "{text}"
         );
     }

@@ -74,12 +74,13 @@ pub async fn run_doctor_checks(state: crate::AppState) -> IonResult<DoctorReport
                 ),
                 None => dependencies,
             };
+            let models = check_models(&root, app_settings.as_ref());
             (
                 app_settings,
                 storage,
                 check_hardware(),
                 dependencies,
-                check_models(&root),
+                models,
             )
         })
         .await
@@ -914,7 +915,7 @@ fn list_server_devices(bin: &Path) -> linux::ServerDevices {
 // Models
 // ========================================================================
 
-fn check_models(root: &DataRoot) -> Vec<CheckResult> {
+fn check_models(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     match models::model_inventory(root) {
@@ -980,7 +981,89 @@ fn check_models(root: &DataRoot) -> Vec<CheckResult> {
         "Save a Hugging Face token in Settings for private or gated models, and accept any required model license on huggingface.co.",
     ));
 
+    // A presets file that cannot be read has its own line in Storage.
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(store) = presets::list_presets_readonly(root) {
+        let around = crate::engine::picture_file::Surroundings::read();
+        checks.extend(picture_files_check(&store.presets, app_settings, &around));
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app_settings; // MLX has no picture file
+
     checks
+}
+
+/// The picture files that `presets` name; None when none does. It says what
+/// the check before a start would refuse; that check runs for one preset at a
+/// time, on Home and at sign-in.
+#[cfg(not(target_os = "macos"))]
+fn picture_files_check(
+    presets: &[presets::Preset],
+    settings: Option<&settings::Settings>,
+    around: &crate::engine::picture_file::Surroundings,
+) -> Option<CheckResult> {
+    let words = |text: Option<&str>| {
+        crate::engine::llamacpp::parse_extra_args(text.unwrap_or(""), "Extra arguments").ok()
+    };
+    let shared = settings.and_then(|settings| words(settings.extra_args.as_deref()));
+    let mut named = 0;
+    // Each problem once, with the presets that have it.
+    let mut problems: Vec<(String, Vec<&str>)> = Vec::new();
+    for preset in presets {
+        let file = preset.advanced.as_ref().and_then(|o| o.mmproj.as_deref());
+        let Some(file) = file else {
+            continue;
+        };
+        named += 1;
+        let extra = shared.as_ref().zip(words(preset.extra_args.as_deref()));
+        let extra = extra.map(|(shared, own)| [shared.as_slice(), &own].concat());
+        let Some(problem) = crate::engine::picture_file::refusal_of_setup(
+            file,
+            &preset.model_path,
+            extra.as_deref(),
+            around,
+        ) else {
+            continue;
+        };
+        match problems.iter_mut().find(|(text, _)| *text == problem) {
+            Some((_, names)) => names.push(&preset.name),
+            None => problems.push((problem, vec![&preset.name])),
+        }
+    }
+    if named == 0 {
+        return None;
+    }
+    let detail = if problems.is_empty() {
+        format!(
+            "{named} preset{} one; ion found nothing wrong with {}",
+            if named == 1 { " names" } else { "s name" },
+            if named == 1 { "it" } else { "them" }
+        )
+    } else {
+        let lines = problems.iter().map(|(text, names)| {
+            let quoted: Vec<String> = names.iter().map(|name| format!("“{name}”")).collect();
+            format!("{}: {text}", some_of(&quoted, ", "))
+        });
+        some_of(&lines.collect::<Vec<_>>(), " ")
+    };
+    Some(check(
+        "picture_files",
+        "Picture files",
+        problems.is_empty(),
+        CheckStatus::Warn,
+        detail,
+        "ion does not start such a preset. On Home, open it and choose another Picture file on Basics, or None. Other presets are not affected.",
+    ))
+}
+
+/// The first three of `items`, and how many more there are.
+#[cfg(not(target_os = "macos"))]
+fn some_of(items: &[String], between: &str) -> String {
+    let shown = items[..items.len().min(3)].join(between);
+    match items.len().saturating_sub(3) {
+        0 => shown,
+        more => format!("{shown}{between}and {more} more"),
+    }
 }
 
 // ========================================================================
@@ -2052,7 +2135,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         };
-        let detail = || check_models(&root).swap_remove(0).detail;
+        let detail = || check_models(&root, None).swap_remove(0).detail;
         // What each engine lists: GGUF files, or MLX folders on a Mac.
         write("gguf/b.gguf.part", "x");
         write("owner__first/config.json.part", "x");
@@ -2064,6 +2147,131 @@ mod tests {
         }
         write("owner__repo/.ion-llm-download.json", recorded);
         assert_eq!(detail(), "1 model · 0 GB total");
+    }
+
+    #[cfg(not(target_os = "macos"))] // MLX has no picture file
+    #[test]
+    fn doctor_says_which_presets_name_a_picture_file_ion_would_refuse() {
+        use crate::model_context::picture::fixtures::{model, projector};
+        let fixture = DoctorStoresFixture::new();
+        let file = |name: &str, content: &[u8]| {
+            let path = fixture.0.join(name);
+            fs::write(&path, content).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let own = file("model.gguf", &model(8));
+        let good = file("mmproj.gguf", &projector(8));
+        let other = file("mmproj-other.gguf", &projector(16));
+        let gone = fixture.0.join("gone.gguf").to_string_lossy().into_owned();
+        let preset = |name: &str, picture: Option<&str>, extra: &str| -> presets::Preset {
+            serde_json::from_value(serde_json::json!({
+                "id": name, "name": name, "model_path": own, "host": "127.0.0.1", "port": 8080,
+                "created_at": 0, "extra_args": extra, "advanced": { "mmproj": picture },
+            }))
+            .unwrap()
+        };
+        let quiet = crate::engine::picture_file::Surroundings::of_nothing();
+        let row = |presets: &[presets::Preset], settings: Option<&str>| {
+            let settings = settings.map(|extra| settings::Settings {
+                extra_args: Some(extra.into()),
+                ..Default::default()
+            });
+            picture_files_check(presets, settings.as_ref(), &quiet)
+        };
+        // No row without a preset that names one, whatever lies in the folder.
+        assert!(row(&[], Some("")).is_none());
+        assert!(row(&[preset("plain", None, "")], Some("")).is_none());
+
+        let fine = row(
+            &[preset("a", Some(&good), ""), preset("plain", None, "")],
+            Some(""),
+        )
+        .unwrap();
+        assert_eq!(
+            (fine.id.as_str(), fine.status, &fine.hint),
+            ("picture_files", CheckStatus::Pass, &None)
+        );
+        assert_eq!(
+            fine.detail,
+            "1 preset names one; ion found nothing wrong with it"
+        );
+        let two = [preset("a", Some(&good), ""), preset("b", Some(&good), "")];
+        assert!(row(&two, Some(""))
+            .unwrap()
+            .detail
+            .starts_with("2 presets name one;"));
+
+        // A problem names its presets once; the file and the reason are the start's own words.
+        let bad = [
+            preset("a", Some(&good), ""),
+            preset("b", Some(&gone), ""),
+            preset("c", Some(&other), ""),
+            preset("d", Some(&gone), ""),
+        ];
+        let found = row(&bad, Some("")).unwrap();
+        assert_eq!(found.status, CheckStatus::Warn);
+        assert!(found.hint.unwrap().contains("None"));
+        let detail = found.detail;
+        assert!(
+            detail.starts_with(&format!("“b”, “d”: The picture file is missing: {gone}.")),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("“c”: The picture file belongs to another model"),
+            "{detail}"
+        );
+        assert!(!detail.contains("“a”"), "{detail}");
+
+        // Another model may be loaded by Extra arguments, of the preset or of
+        // Settings, which may also be unreadable.
+        let c = |extra: &str| [preset("c", Some(&other), extra)];
+        for (presets, settings) in [
+            (c("-hf o/r"), Some("")),
+            (c(""), Some("-hf o/r")),
+            (c("\""), Some("")),
+            (c(""), None),
+        ] {
+            assert_eq!(row(&presets, settings).unwrap().status, CheckStatus::Pass);
+        }
+
+        // Many presets do not make a text no tooltip can hold.
+        let many: Vec<_> = (0..5)
+            .map(|n| preset(&format!("p{n}"), Some(&gone), ""))
+            .collect();
+        assert!(row(&many, Some(""))
+            .unwrap()
+            .detail
+            .starts_with("“p0”, “p1”, “p2”, and 2 more: "));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn doctors_models_have_a_line_for_picture_files_only_when_a_saved_preset_names_one() {
+        let (temp, root) = crate::paths::root_tests::temp_root("doctor-pictures");
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let store = config.join("presets.json");
+        let paths = serde_json::json!({
+            "models_dir": temp.path(), "venv_path": null, "llama_server_path": null,
+            "presets_path": store, "settings_path": config.join("settings.json"),
+        });
+        fs::write(config.join("paths.json"), paths.to_string()).unwrap();
+        let ids = |presets: serde_json::Value| {
+            fs::write(&store, presets.to_string()).unwrap();
+            let rows = check_models(&root, Some(&Default::default()));
+            rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+        };
+        let preset = |advanced| {
+            serde_json::json!({ "presets": [{
+                "id": "a", "name": "a", "model_path": temp.path().join("m.gguf"), "host": "127.0.0.1",
+                "port": 8080, "created_at": 0, "advanced": advanced,
+            }] })
+        };
+        let rows = ["model_inventory", "hf_auth", "picture_files"];
+        assert_eq!(ids(preset(serde_json::json!({ "seed": 1 }))), rows[..2]);
+        let picture = temp.path().join("mmproj.gguf");
+        assert_eq!(ids(preset(serde_json::json!({ "mmproj": picture }))), rows);
+        assert_eq!(ids(serde_json::json!("no presets")), rows[..2]);
     }
 
     #[test]
