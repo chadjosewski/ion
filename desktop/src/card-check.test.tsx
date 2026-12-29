@@ -270,7 +270,7 @@ describe("a Settings save", () => {
     });
     const settings = {
       default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-      ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null, revision: "r0",
+      ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null, metrics: false, revision: "r0",
     };
     vi.spyOn(api, "getSettings").mockResolvedValue(settings);
     const update = vi.spyOn(api, "updateSettings").mockResolvedValue({ ...settings, default_port: 8081, revision: "r1" });

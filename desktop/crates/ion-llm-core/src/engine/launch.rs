@@ -2028,6 +2028,48 @@ mod tests {
         }
     }
     #[test]
+    fn a_proposal_for_usage_figures_meets_the_rules_of_any_other_option() {
+        let propose = |groups: &[(Provenance, &str)], surface_version| {
+            let mut r = test_resolved();
+            r.grammar =
+                OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
+                    .map(Arc::new);
+            r.groups
+                .extend(groups.iter().map(|(provenance, word)| ArgGroup {
+                    provenance: *provenance,
+                    words: vec![word.to_string()],
+                    shown: None,
+                    note: None,
+                }));
+            let proposal = AppliedProposal {
+                extension_id: "example.advisor".into(),
+                surface_version,
+                option: "--metrics".into(),
+                values: Vec::new(),
+                reason: "example".into(),
+            };
+            assemble_with(&r, &[proposal]).map(|launch| {
+                let added = launch
+                    .record
+                    .args
+                    .iter()
+                    .find(|group| group.words == ["--metrics"]);
+                added.unwrap().provenance
+            })
+        };
+        for surface_version in 2..=4 {
+            // Off in Settings, it joins as any option the launch leaves unset,
+            // and the record names the extension.
+            assert_eq!(
+                propose(&[], surface_version).unwrap(),
+                Provenance::Extension
+            );
+            // On, it is the user's: no surface version replaces it.
+            let refused = propose(&[(Provenance::Settings, "--metrics")], surface_version);
+            assert_eq!(refused.unwrap_err().why, "already set by this launch");
+        }
+    }
+    #[test]
     fn ion_manages_the_engine_key_options() {
         let mut r = test_resolved();
         r.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))

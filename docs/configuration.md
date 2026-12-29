@@ -69,6 +69,7 @@ ion's `Settings` type:
 | `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
 | `allowed_web_pages` | string or null | null | The web pages that may read a server's answers, as addresses separated by spaces or commas (see [Web pages that may read the answers](#web-pages-that-may-read-the-answers)). |
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
+| `metrics` | boolean | `false` | Passes `--metrics`, so a monitoring tool can read the server's usage figures (see [Usage figures for monitoring tools](#usage-figures-for-monitoring-tools)). llama.cpp only. |
 | `autostart_recovery` | boolean or null | null | Whether the auto-start launcher restarts a crashed server. Null (never set) counts as on; a first install sets `false`. Written only by **Settings → Auto-start**; Save defaults keeps it. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
 | `revision` | string | absent | Never stored. The desktop's copy of Settings carries the revision of the file text it was read from, and a save sends it back so only the fields that copy changed are written (see [Saving beside another window](settings-and-paths.md#saving-beside-another-window)). A `revision` key in the file is ignored and kept as written. |
@@ -216,6 +217,30 @@ llama-server has the option from b10010 and mlx-lm from 0.31.2. ion reads
 llama-server's `--help`, or mlx-lm's own code, to find out. An engine without
 the option, or one ion cannot read, starts without a limit, and ion's log and
 the server log say so.
+
+## Usage figures for monitoring tools
+
+llama-server can report how much it is used and how fast it answers: counts of
+prompt and answer tokens, the time they took, and how many requests it is
+working on or has waiting. They hold no text of a request or an answer. A
+monitoring tool such as Prometheus reads them at
+`http://127.0.0.1:<port>/metrics`.
+
+Turn on **Settings → Server defaults → Usage figures**, save, and start the
+server again. It applies to every llama-server ion starts, at sign-in too. ion
+then passes `--metrics`, unless your Extra arguments already give it or the
+engine's `--help` does not list it; in the second case the server starts
+without the figures, and after a start from Home the server log says so. It is
+off by default, and MLX
+has no such figures.
+
+Reading them needs the engine API key, as `Authorization: Bearer <key>`, like
+every other request; without it the server answers 401. **Copy API key** in
+Home's server panel, while a server runs, puts the key on the clipboard.
+
+A launch policy extension can propose `--metrics` for a launch under the same
+rules as any other option, and the launch arguments then name the extension. It
+cannot change the setting.
 
 ## Models folder on another drive
 

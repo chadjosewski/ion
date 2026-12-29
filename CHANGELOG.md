@@ -6,6 +6,13 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → Server defaults → Usage figures** lets a monitoring tool such as
+  Prometheus read how much a llama-server is used and how fast it answers, at
+  `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
+  [Usage figures for monitoring tools](docs/configuration.md#usage-figures-for-monitoring-tools).
+
 ### Security
 
 - Other web pages can no longer read a server's answers. Both engines let any

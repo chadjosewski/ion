@@ -552,15 +552,7 @@ fn server_groups(
     }
     let mut groups = launch_groups(config, settings, &probe.flags, settings_extra, launch_extra);
     if !typed.is_empty() {
-        let at = groups
-            .iter()
-            .position(|g| {
-                matches!(
-                    g.provenance,
-                    Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
-                )
-            })
-            .unwrap_or(groups.len());
+        let at = extra_at(&groups);
         groups.insert(
             at,
             ArgGroup {
@@ -572,6 +564,48 @@ fn server_groups(
         );
     }
     Ok((groups, probe.grammar))
+}
+
+/// Where the first group of Extra arguments is in `groups`, or would be.
+fn extra_at(groups: &[ArgGroup]) -> usize {
+    groups
+        .iter()
+        .position(|group| {
+            matches!(
+                group.provenance,
+                Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+            )
+        })
+        .unwrap_or(groups.len())
+}
+
+/// llama-server's option for the usage figures at `/metrics`.
+const METRICS: &str = "--metrics";
+
+/// Adds `--metrics` to the launch in `groups`, for the Settings switch, unless
+/// its arguments already give it. An engine refuses to start with an option it
+/// does not know, so without it in the `grammar` read from its `--help`
+/// nothing is added, and the note for the server log is returned.
+fn add_metrics(groups: &mut Vec<ArgGroup>, grammar: Option<&OptionGrammar>) -> Option<String> {
+    if origins::llama_sets(&flatten(groups), &[METRICS], grammar) {
+        return None;
+    }
+    if grammar
+        .and_then(|grammar| grammar.lookup(METRICS))
+        .is_none()
+    {
+        return Some("warning: Usage figures is on in Settings, but ion did not find --metrics in this llama-server's --help, so it starts without them.".into());
+    }
+    groups.insert(
+        extra_at(groups),
+        ArgGroup {
+            provenance: Provenance::Settings,
+            words: vec![METRICS.into()],
+            shown: None,
+            note: Some("usage figures at /metrics, read with the API key".into()),
+        },
+    );
+    None
 }
 
 /// Keeps web pages other than those Settings names (`named`) from reading the
@@ -914,10 +948,10 @@ impl Probe {
 }
 
 /// What a launch of `bin` reads from its `--help` (`probed`). It runs only
-/// when the Recommended flags toggle is on, the server listens beyond
-/// loopback (its key check needs the binary's option list) or the caller
-/// wants the grammar; otherwise nothing runs and the launch gets neither.
-/// The flags are kept only with the toggle on: off, ion adds none of them,
+/// when the Recommended flags or the Usage figures toggle is on, the server
+/// listens beyond loopback (its key check needs the binary's option list) or
+/// the caller wants the grammar; otherwise nothing runs and the launch gets neither.
+/// The flags are kept only with Recommended flags on: off, ion adds none of them,
 /// --log-prefix included.
 pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog> {
     let probe = probed(bin);
@@ -928,7 +962,7 @@ pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog
 }
 
 fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_grammar: bool) -> Probe {
-    if !(settings.recommended_flags || !crate::net::is_loopback(&config.host) || want_grammar) {
+    if !(settings.launch_reads_help(&config.host) || want_grammar) {
         return Probe::default();
     }
     let mut probe = probed(bin);
@@ -1246,6 +1280,10 @@ impl InferenceEngine for LlamaCpp {
         check_split_complete(Path::new(&config.model_path))?;
         let (mut groups, grammar) =
             server_groups(config, &settings, &binary.path, options.want_grammar)?;
+        let metrics_note = settings
+            .metrics
+            .then(|| add_metrics(&mut groups, grammar.as_deref()))
+            .flatten();
         let inherited = inherited_env(Self::KIND, env::vars_os());
         let config_files: Vec<(PathBuf, bool)> =
             llama_config_candidates(cfg!(windows), |name| env::var_os(name))
@@ -1263,15 +1301,7 @@ impl InferenceEngine for LlamaCpp {
             &config_files,
             settings.allowed_web_pages.as_deref(),
         );
-        let extra_at = groups
-            .iter()
-            .position(|group| {
-                matches!(
-                    group.provenance,
-                    Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
-                )
-            })
-            .unwrap_or(groups.len());
+        let extra_at = extra_at(&groups);
         // ion's engine key goes last unless the arguments carry their own,
         // read with the binary's option grammar when there is one. Only a
         // start creates a missing key.
@@ -1294,6 +1324,7 @@ impl InferenceEngine for LlamaCpp {
         let key = KeyPlan::None;
         let mut notes = launch_notes(&binary);
         notes.extend(router_child_notes(|name| env::var_os(name)));
+        notes.extend(metrics_note);
         Ok(Resolved {
             preset: crate::commands::presets::recorded_preset(root, config),
             engine: Self::KIND,
@@ -2271,6 +2302,98 @@ mod tests {
         plant_probe(&bin, None);
         let (set, note) = resolve(true, None, None);
         assert!(set.is_empty() && note.is_some_and(|note| note.contains("could not read")));
+    }
+
+    #[test]
+    fn usage_figures_are_passed_only_when_on_known_to_the_engine_and_not_already_given() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("root-metrics");
+        let files = TempDir::new("metrics");
+        let bin = files.path().join(SERVER_EXE);
+        fs::write(&bin, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let model = files.path().join("model.gguf");
+        fs::write(&model, b"fixture").unwrap();
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        // Which sources pass --metrics, and whether the server log says that ion could not.
+        let resolve = |settings: serde_json::Value, extra: Option<&str>| {
+            let mut file = settings;
+            file["llama_server_path"] = serde_json::json!(bin);
+            fs::write(config_dir.join("settings.json"), file.to_string()).unwrap();
+            let mut config = server_config(extra);
+            config.model_path = model.to_string_lossy().into_owned();
+            let options = ResolveOptions {
+                mode: ResolveMode::Check,
+                want_grammar: false,
+                root: root.clone(),
+                deadline: None,
+            };
+            let resolved = LlamaCpp::resolve_launch(&config, options).unwrap();
+            assert!(
+                resolved.groups[resolved.extra_at..].iter().all(|group| {
+                    matches!(
+                        group.provenance,
+                        Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+                    )
+                }),
+                "only Extra arguments follow"
+            );
+            let passed: Vec<Provenance> = resolved
+                .groups
+                .iter()
+                .flat_map(|group| group.words.iter().map(|word| (group.provenance, word)))
+                .filter(|(_, word)| *word == "--metrics")
+                .map(|(provenance, _)| provenance)
+                .collect();
+            let said = resolved
+                .notes
+                .iter()
+                .any(|note| note.contains("did not find --metrics"));
+            (passed, said)
+        };
+        let on = |recommended: bool| serde_json::json!({ "metrics": true, "recommended_flags": recommended });
+        plant_probe(
+            &bin,
+            Some(include_str!("fixtures/llama-server-help-master.txt")),
+        );
+        // Off by default, also in a file from before the switch.
+        assert_eq!(resolve(serde_json::json!({}), None), (vec![], false));
+        // It does not depend on Recommended flags.
+        for recommended in [true, false] {
+            assert_eq!(
+                resolve(on(recommended), Some("--alias a")),
+                (vec![Provenance::Settings], false)
+            );
+        }
+        // The user's own is not doubled; a value that spells it is not one.
+        assert_eq!(
+            resolve(on(true), Some("--metrics")),
+            (vec![Provenance::ExtraArgsLaunch], false)
+        );
+        let mut both = on(true);
+        both["extra_args"] = serde_json::json!("--metrics");
+        assert_eq!(
+            resolve(both, None),
+            (vec![Provenance::ExtraArgsSettings], false)
+        );
+        assert_eq!(
+            resolve(on(false), Some("--alias --metrics")),
+            (
+                vec![Provenance::Settings, Provenance::ExtraArgsLaunch],
+                false
+            )
+        );
+        // An engine without the option, or whose --help fails, still starts.
+        let old = "-m,    --model FNAME                    model path\n--host HOST                             ip\n--port PORT                             port\n";
+        for help in [Some(old), None] {
+            plant_probe(&bin, help);
+            assert_eq!(resolve(on(false), None), (vec![], true));
+            assert_eq!(resolve(serde_json::json!({}), None), (vec![], false));
+        }
     }
 
     #[test]

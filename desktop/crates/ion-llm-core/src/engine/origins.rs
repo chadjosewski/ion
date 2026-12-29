@@ -253,6 +253,18 @@ fn sets(words: &[String], names: &[&str], arity: impl Fn(&str) -> Option<u8>) ->
     false
 }
 
+/// Whether llama-server's arguments `words`, read with its option `grammar`
+/// when there is one, set an option of `names`.
+pub(crate) fn llama_sets(
+    words: &[String],
+    names: &[&str],
+    grammar: Option<&OptionGrammar>,
+) -> bool {
+    sets(words, names, |word| {
+        grammar?.lookup(word).map(|spec| spec.arity)
+    })
+}
+
 /// Whether MLX's Extra arguments set the pages.
 pub(crate) fn mlx_sets(words: &[String]) -> bool {
     sets(words, &[MLX.name], super::mlx_options::arity)
@@ -274,10 +286,7 @@ impl LlamaOptions {
                 name == *variable || (cfg!(windows) && name.eq_ignore_ascii_case(variable))
             })
         };
-        inherited.iter().any(|(name, _)| named(name))
-            || sets(words, self.names, |word| {
-                grammar?.lookup(word).map(|spec| spec.arity)
-            })
+        inherited.iter().any(|(name, _)| named(name)) || llama_sets(words, self.names, grammar)
     }
 
     /// Whether one of the llama.cpp config files that are there (`true`) sets

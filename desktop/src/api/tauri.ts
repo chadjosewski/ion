@@ -605,6 +605,9 @@ export interface Settings {
   /** The web pages that may read the engine's answers: addresses such as http://localhost:3000,
    *  separated by spaces or commas. Null or blank allows no other page. */
   allowed_web_pages: string | null;
+  /** Pass llama-server's --metrics, when its --help lists it: usage figures for monitoring tools
+   *  at /metrics, read with the API key. Ignored by MLX. */
+  metrics: boolean;
   /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
   autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;

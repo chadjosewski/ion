@@ -115,7 +115,7 @@ it("retains the session log status during a path save and a rejected refresh", a
 
   vi.spyOn(api, "getSettings").mockResolvedValueOnce({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null, metrics: false,
   });
   expect(container.textContent).toContain("Resolved binary: /fixture/old-engine.");
   const field = container.querySelector<HTMLInputElement>("#path-models_dir")!;

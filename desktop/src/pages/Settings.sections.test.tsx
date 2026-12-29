@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.spyOn(api, "getPaths").mockResolvedValue(paths);
   vi.spyOn(api, "getSettings").mockResolvedValue({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null, metrics: false,
   });
   vi.spyOn(api, "getAutostartStatus").mockResolvedValue({
     kind: "scheduledtask", installed: false, path: "ion Server (fixture)", label: "ion Server (fixture)", loaded: false,
@@ -120,7 +120,7 @@ it("holds a long extra-arguments problem and a resplit to their lines in Server 
   const problem = "have an unclosed quote after --chat-template-kwargs; close it. ".repeat(6).trim();
   vi.spyOn(api, "getSettings").mockResolvedValue({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false, allowed_web_pages: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false, allowed_web_pages: null, metrics: false,
   });
   const check = vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem, resplit: null });
   await act(async () => { root.render(<Settings />); });
@@ -149,7 +149,7 @@ it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why
   useAppStore.setState({ platform: { os: engine === "mlx" ? "macos" : "windows", engine } });
   const settings = {
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: null, n_gpu_layers: null, threads: null,
-    extra_args: null, recommended_flags: false, allowed_web_pages: "http://a.example", revision: "r0",
+    extra_args: null, recommended_flags: false, allowed_web_pages: "http://a.example", metrics: false, revision: "r0",
   };
   vi.spyOn(api, "getSettings").mockResolvedValue(settings);
   const problem = "Address 1 does not start with http:// or https://.";
@@ -201,11 +201,36 @@ it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why
   expect(save.mock.calls[1][0].allowed_web_pages).toBeNull();
 });
 
+it("saves the usage figures switch, which only llama-server has", async () => {
+  const settings = {
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: null, n_gpu_layers: null, threads: null,
+    extra_args: null, recommended_flags: false, allowed_web_pages: null, metrics: false, revision: "r0",
+  };
+  vi.spyOn(api, "getSettings").mockResolvedValue(settings);
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async (sent) => sent);
+  const find = () => container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Usage figures"]');
+  useAppStore.setState({ platform: { os: "macos", engine: "mlx" } });
+  await act(async () => { root.render(<Settings />); });
+  expect(find()).toBeNull();
+
+  await act(async () => { useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" } }); });
+  const toggle = find()!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  // What it is for and what reading it needs stand beside it, not only in its help.
+  const hint = document.getElementById(toggle.getAttribute("aria-describedby")!)!.textContent;
+  expect(hint).toContain("monitoring");
+  expect(hint).toContain("API key");
+  await act(async () => { toggle.click(); });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await act(async () => { Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Save defaults")!.click(); });
+  expect(save.mock.calls[0][0]).toMatchObject({ metrics: true, recommended_flags: false });
+});
+
 it("holds an MLX saved value's resplit warning to its lines in Server defaults", async () => {
   useAppStore.setState({ platform: { os: "macos", engine: "mlx" } });
   vi.spyOn(api, "getSettings").mockResolvedValue({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false, allowed_web_pages: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false, allowed_web_pages: null, metrics: false,
   });
   vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: { now: ["--alias", "a b"], before: ["--alias", "'a", "b"] } });
   await act(async () => { root.render(<Settings />); });
