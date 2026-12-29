@@ -22,9 +22,9 @@ import { BindActions, bindNotSavedText, bindText, NonLoopbackWarning } from "../
 import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel, stopSource } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
-import { IntField, PORT, useInvalidFields } from "../IntField";
+import { useInvalidFields } from "../IntField";
 import { GenerationFields, PlacementGroupFields, RuntimeFields, useAdvanced } from "../AdvancedOptionsFields";
-import { ValueOrigin } from "../ValueOrigin";
+import { ConnectionFields } from "../ConnectionFields";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
 import { MlxAccessNotice, MlxChatButton, MlxChatConnection, MlxConnectionDetails } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
@@ -1598,7 +1598,6 @@ export function TopCardContainer(props: {
 
   const isMlx = platform?.engine === "mlx";
   const isLlama = platform?.engine === "llamacpp";
-  const hostMarked = !!marks.host && tone === "error";
   const checkedPreset = check?.launch?.preset;
   const presetSelected = current?.preset_id != null;
 
@@ -1634,31 +1633,17 @@ export function TopCardContainer(props: {
   const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
 
   const basics = current === null ? null : (
-    <div className="space-y-3 short:space-y-1">
+    <div className="space-y-2 short:space-y-1">
       {canSetDefault && (
         <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving || (presetId === null && !canSave)} className={SECONDARY_BUTTON}>
           Set as auto-start default
         </button>
       )}
       {isLlama && <IonDefaultsNotice />}
-      {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}>{marks.model_path}</div>}
+      {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}><FullText text={marks.model_path} stop="cut" /></div>}
       <div className="text-[11px] text-zinc-500">Connection · needs restart</div>
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="top-card-host" className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>
-          <input id="top-card-host" type="text" value={current.host} onChange={(e) => editConfig({ host: e.target.value })}
-            disabled={locked} aria-invalid={hostMarked}
-            className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 short:py-1 text-xs mono disabled:opacity-50 ${hostMarked ? "border-rose-500/50" : "border-zinc-800"}`} />
-          {marks.host && <div className={`text-[10px] mt-1 ${hostMarked ? "text-rose-400" : "text-zinc-400"}`}>{marks.host}</div>}
-          <ValueOrigin field="host" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
-        </div>
-        <div>
-          <label htmlFor={PORT_FIELD_ID} className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Port</label>
-          <IntField id={PORT_FIELD_ID} name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
-            onValidity={reportValidity} disabled={locked} mark={marks.port} tone={tone} />
-          <ValueOrigin field="port" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
-        </div>
-      </div>
+      <ConnectionFields host={current.host} port={current.port} onChange={editConfig} onValidity={reportValidity} portId={PORT_FIELD_ID}
+        disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       <NonLoopbackWarning host={current.host} isMlx={isMlx} />
       {isMlx && <MlxAccessNotice />}
       {isLlama && (
