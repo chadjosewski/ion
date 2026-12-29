@@ -97,6 +97,8 @@ a server: `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, readable only by your
 account. ion passes it to every llama-server it starts, so every request to
 the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
 server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
+For Claude Code and Codex CLI, see
+[Claude Code and Codex CLI with a local model](configuration.md#claude-code-and-codex-cli-with-a-local-model).
 If the AIA gateway fronts this machine, `aia-gateway keys engine --import`
 copies the same key into the gateway.
 
@@ -363,6 +365,8 @@ or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. ion passes
 it to every llama-server it starts with `--api-key-file`, so every request to
 the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
 server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
+For Claude Code and Codex CLI, see
+[Claude Code and Codex CLI with a local model](configuration.md#claude-code-and-codex-cli-with-a-local-model).
 An `--api-key` or `--api-key-file` in Extra arguments (the setup's or
 Settings') replaces ion's key. If the AIA gateway fronts this machine,
 `aia-gateway keys engine --import` copies the same key into the gateway.

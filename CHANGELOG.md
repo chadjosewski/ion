@@ -6,6 +6,16 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → Server defaults → Usage figures** lets a monitoring tool such as
+  Prometheus read how much a llama-server is used and how fast it answers, at
+  `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
+  [Usage figures for monitoring tools](docs/configuration.md#usage-figures-for-monitoring-tools).
+- How to use Claude Code and Codex CLI with a server ion starts, with the
+  settings that worked and their limits; llama.cpp only. See
+  [Claude Code and Codex CLI with a local model](docs/configuration.md#claude-code-and-codex-cli-with-a-local-model).
+
 ### Security
 
 - Other web pages can no longer read a server's answers. Both engines let any
@@ -30,9 +40,10 @@ All notable changes to ion are recorded here. The format follows
     `https://<that name>` for a proxy with HTTPS on its usual port.
 
   A llama-server before b12963, so also the recommended b12110, takes only one
-  address: with more, none of the pages can read the answers. While
-  llama-server's tools or MCP servers are on, ion does not pass on the addresses
-  in Settings; only the engine's option in Extra arguments then allows a page.
+  address: with more, none of the pages can read the answers. While your own
+  arguments, variables or `config.ini` turn on llama-server's tools or MCP
+  servers, ion does not pass on the addresses in Settings; only the engine's
+  option in Extra arguments then allows a page.
   If you already give that option, nothing changes. An mlx-lm before 0.31.2 or a
   llama-server before b10010 does not have it; it starts as before, and the log
   says that web pages are not limited. See

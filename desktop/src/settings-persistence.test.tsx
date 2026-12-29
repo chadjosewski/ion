@@ -29,7 +29,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 // the stored text was parsed, so writing it back would change the file.
 const storedText = `{
   "default_host": "127.0.0.1", "default_port": 8080, "llama_server_path": null,
-  "ctx_size": null, "n_gpu_layers": null, "threads": null, "extra_args": null, "recommended_flags": false, "allowed_web_pages": null,
+  "ctx_size": null, "n_gpu_layers": null, "threads": null, "extra_args": null, "recommended_flags": false, "allowed_web_pages": null, "metrics": false,
   "extensions": {
     "opaque.a": { "big": 12345678901234567890, "ratio": 0.1 },
     "edit.b": { "mode": "fast", "level": 1 }
@@ -63,7 +63,7 @@ function clone<T>(value: T): T {
 let stored: AppSettings;
 let revision = 0;
 const served = new Map<string, AppSettings>();
-const SAVED = ["default_host", "default_port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "recommended_flags", "allowed_web_pages"] as const;
+const SAVED = ["default_host", "default_port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "recommended_flags", "allowed_web_pages", "metrics"] as const;
 function serve(): AppSettings {
   const copy = { ...clone(stored), revision: `r${revision}` };
   served.set(copy.revision, clone(stored));

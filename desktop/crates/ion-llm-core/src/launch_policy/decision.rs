@@ -988,6 +988,14 @@ mod tests {
                 .validate()
                 .is_err());
         }
+        // Nor does one switch the usage figures on.
+        for field in ["metrics", "settings/metrics"] {
+            let action = Action::new("a").set(field, json!(true));
+            assert!(Decision::refuse("x")
+                .with_action(action)
+                .validate()
+                .is_err());
+        }
         // A finding may mark a Settings field, as its field documentation says.
         for field in [
             "settings/ctx_size",

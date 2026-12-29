@@ -36,6 +36,10 @@ pub struct Settings {
     /// (`engine::origins::addresses`); None or blank allows no other page.
     /// Extra arguments that set the engine's own option win.
     pub allowed_web_pages: Option<String>,
+    /// Pass llama-server's `--metrics`, so monitoring tools can read its usage
+    /// figures at `/metrics`, with the API key. Only when its `--help` lists
+    /// the option and the Extra arguments do not give it. Ignored by MLX.
+    pub metrics: bool,
     /// Whether the auto-start launcher restarts a crashed server. None means
     /// never set (a v0.1.0 install, or a machine without auto-start) and
     /// counts as on. Written only by the auto-start commands; a Save keeps
@@ -68,6 +72,7 @@ impl Default for Settings {
             extra_args: None,
             recommended_flags: true,
             allowed_web_pages: None,
+            metrics: false,
             autostart_recovery: None,
             extensions: Default::default(),
             held_defaults: Default::default(),
@@ -106,6 +111,13 @@ impl Settings {
             "n_gpu_layers" => self.n_gpu_layers.map(Into::into),
             _ => None,
         }
+    }
+
+    /// Whether every launch on `host` reads the engine's `--help`: to add the
+    /// options of a switch that is on, or for the key check of a server that
+    /// listens beyond loopback.
+    pub(crate) fn launch_reads_help(&self, host: &str) -> bool {
+        self.recommended_flags || self.metrics || !crate::net::is_loopback(host)
     }
 
     /// Whether `field` still holds ion's shipped default in the loaded file.
@@ -885,7 +897,7 @@ fn served(
 
 /// The fields a Save writes, as `settings.json` keys. The engine path and the
 /// recovery choice have their own commands, and extensions go by id.
-const SAVED_FIELDS: [&str; 8] = [
+const SAVED_FIELDS: [&str; 9] = [
     "default_host",
     "default_port",
     "ctx_size",
@@ -894,6 +906,7 @@ const SAVED_FIELDS: [&str; 8] = [
     "extra_args",
     "recommended_flags",
     "allowed_web_pages",
+    "metrics",
 ];
 
 /// One field a save changed that also changed on disk since its copy was read.
