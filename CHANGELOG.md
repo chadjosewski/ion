@@ -13,6 +13,10 @@ All notable changes to ion are recorded here. The format follows
 - **Thinking** and **Thinking limit (tokens)** on Generation (llama.cpp): turn a
   model's thinking on or off, and limit how long it thinks. Left blank, nothing
   changes.
+- A preset in `presets.json` can name the picture file (multimodal projector) of
+  its model, so that clients can send pictures (llama.cpp). ion checks the file
+  before a start, and a delete names the presets that use it. There is no field
+  on the screen yet. See [Picture file](docs/configuration.md#picture-file).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
