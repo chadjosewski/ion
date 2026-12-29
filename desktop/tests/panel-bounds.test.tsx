@@ -401,7 +401,7 @@ describe("Basics in its worst state", () => {
   // Each field row is one line, and every text beside, over or under the rows is one line too, so
   // the tab's height does not follow what a launch policy or a saved value says. Measured in a
   // browser at the panel's narrowest, where every row is a line of its own, that leaves room for two
-  // rows more than llama.cpp's six; a third needs a new measurement.
+  // rows more than llama.cpp's six, in windows 696 and 978 px high; a third needs a new measurement.
   const MOST_ROWS = 8;
   /** Longer than any line of the panel holds. */
   const long = (field: string) => `${field}: ${"the policy explains why it does not accept this value. ".repeat(8).trim()}`;
@@ -443,13 +443,22 @@ describe("Basics in its worst state", () => {
     return container.querySelector<HTMLElement>('[data-tab="basics"]')!;
   }
 
-  /** The texts too long for one line that nothing holds to one: a FullText of one line does, and so
-   *  do a field row's label, its notes and the message beside its control (index.css). */
-  const HOLDERS = "[data-full-text].truncate, label.truncate, [data-field-meta], [data-field-control] > :not(:first-child):not([data-field-block]), .sr-only";
-  const unheld = (basics: HTMLElement) => all<HTMLElement>("*", basics)
-    .filter((el) => [...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent!.trim() !== ""))
-    .filter((el) => el.textContent!.length > 100 && !el.closest(HOLDERS))
-    .map((el) => el.textContent!.slice(0, 40));
+  /** Everything on Basics that is neither a field row nor a text held to one line, by its text ("<tag>"
+   *  without one). A row counts as one line, as index.css lays it out, except a box that takes a
+   *  line of its own below the control (data-field-block): what is in it is looked at too. */
+  const others = (el: Element): string[] => {
+    if (el.matches(".sr-only, [data-full-text].truncate")) return [];
+    if (el.matches("[data-field-row]")) return [...el.querySelectorAll("[data-field-block]")].flatMap(others);
+    const ownText = [...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent!.trim() !== "");
+    return ownText || el.children.length === 0 ? [el.textContent!.trim() || `<${el.localName}>`] : [...el.children].flatMap(others);
+  };
+  /** Those others, all ion's own words, so their height is known and was measured. */
+  const KNOWN = {
+    llamacpp: ["Connection · needs restart", "This host can listen beyond this computer. Starting requires confirmation and an engine API key.", "llama.cpp options · needs restart"],
+    mlx: ["Connection · needs restart", "MLX can serve only on this computer. Choose a loopback host such as 127.0.0.1.",
+      "Local access: Chat clients on this Mac can connect to MLX. Connections from other computers are not supported because MLX has no incoming API-key authentication. Hugging Face tokens authorize model downloads; they do not protect this server.",
+      "MLX options · needs restart"],
+  };
 
   it.each([
     ["llamacpp", false, false], ["llamacpp", false, true], ["llamacpp", true, false],
@@ -462,13 +471,40 @@ describe("Basics in its worst state", () => {
     expect(basics.textContent).toContain("Start reads this saved value differently now.");
     expect(basics.querySelector("[role=note]")).not.toBeNull();
 
-    // MLX's access notice is the one text with more lines: ion's own words, so its height is known.
-    expect(unheld(basics)).toEqual(engine === "mlx" ? ["Local access: Chat clients on this Mac c"] : []);
+    expect(others(basics)).toEqual(KNOWN[engine]);
     const controls = all<HTMLElement>("input,select,textarea", basics);
     expect(controls.filter((control) => !control.closest("[data-field-row]")).map((control) => control.id)).toEqual([]);
     const rows = all("[data-field-row]", basics);
     expect(rows.slice(0, 2).map((row) => row.querySelector("label")!.textContent)).toEqual(["Host", "Port"]);
     expect(rows.length).toBeLessThanOrEqual(MOST_ROWS);
+  });
+
+  it.each([[false, "an error"], [true, "a note"]] as const)("draws Host's and Port's marks alike (notes: %s), as %s", async (transient) => {
+    const basics = await renderBasics("llamacpp", false, transient);
+    for (const field of ["host", "port"]) {
+      const input = basics.querySelector<HTMLInputElement>(`#top-card-${field}`)!;
+      const message = [...input.parentElement!.children].find((el) => el !== input && el.textContent === long(field))!;
+      // An error takes the place of the override source (index.css); a note stands beside it.
+      expect([field, input.getAttribute("aria-invalid"), message.hasAttribute("data-field-alert")]).toEqual([field, String(!transient), !transient]);
+      expect(message.className).toContain(transient ? "text-zinc-400" : "text-rose-400");
+    }
+  });
+
+  it("keeps the Host value readable: a line of its own, and room for an address beside a note", async () => {
+    const basics = await renderBasics("llamacpp", false, true);
+    const input = basics.querySelector<HTMLInputElement>("#top-card-host")!;
+    // jsdom has no widths: these are what gives the value its room, which a browser run measures.
+    expect(input.closest("[data-field-row]")!.parentElement!.className).not.toContain("grid-cols");
+    expect(input.parentElement!.className).toContain("flex-[3_1_0%]");
+    expect(input.title).toBe("0.0.0.0");
+  });
+
+  it("does not let Host or Port be edited while the card is locked", async () => {
+    const basics = await renderBasics("llamacpp", false);
+    const disabled = () => ["host", "port"].map((field) => basics.querySelector<HTMLInputElement>(`#top-card-${field}`)!.disabled);
+    expect(disabled()).toEqual([false, false]);
+    await act(async () => { useAppStore.setState({ serverBusy: true }); });
+    expect(disabled()).toEqual([true, true]);
   });
 
   it.each(["llamacpp", "mlx"] as const)("shows each held text whole on keyboard focus, and reads a field's with its field (%s)", async (engine) => {
