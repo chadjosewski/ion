@@ -31,10 +31,11 @@ function shortNames(paths: string[]): Map<string, string> {
   }));
 }
 
-/** What the row says beside None: files are there, though none is used. */
+/** What the row says beside None: only what is there. Extra arguments, Settings' too, or the
+ *  environment may pass a picture file without this field. */
 function foundText({ files }: PictureFiles): string {
   if (files.length === 0) return "No file found near the model";
-  return files.length === 1 ? "1 file found, not used" : `${files.length} files found, none used`;
+  return `${files.length} file${files.length === 1 ? "" : "s"} found`;
 }
 
 /** The picture file of the setup, on Basics, for llama.cpp: none, one of the files `found` for its

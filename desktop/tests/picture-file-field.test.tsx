@@ -40,9 +40,9 @@ afterEach(async () => {
 });
 
 const settle = (ms = 0) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
-async function render(advanced: AdvancedOptions | null, { found = FOUND, os = "windows", check = null }: { found?: PictureFiles; os?: string; check?: LaunchCheck | null } = {}) {
+async function render(advanced: AdvancedOptions | null, { found = FOUND, os = "windows", check = null, extra_args = null }: { found?: PictureFiles; os?: string; check?: LaunchCheck | null; extra_args?: string | null } = {}) {
   await act(async () => useAppStore.setState({ platform: { os, engine: os === "macos" ? "mlx" : "llamacpp" } as never, models: [modelOf(found)] }));
-  const config: ServerConfig = { model_path: modelOf().path, host: "127.0.0.1", port: 8080, advanced };
+  const config: ServerConfig = { model_path: modelOf().path, host: "127.0.0.1", port: 8080, advanced, extra_args };
   const queue: CheckQueue = {
     setConfigs() {}, setRevision() {}, revision: () => "r1", recheck() {}, hold() {}, idle: async () => {},
     answer: () => (check ? { check, error: null, revision: "r1", transientSince: null, checkedAt: 1 } : null),
@@ -58,6 +58,8 @@ const field = <T extends HTMLElement = HTMLSelectElement>() => container.querySe
 const row = () => field<HTMLElement>()!.closest("[data-field-row]")!;
 const options = () => [...field()!.options].map((option) => option.textContent);
 const button = (name: string) => [...row().querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name);
+/** The whole of what the row says of the found files. */
+const note = () => [...row().querySelectorAll("span")].find((span) => span.childElementCount === 0 && /\bfiles? found\b/i.test(span.textContent!))?.textContent ?? null;
 const alertText = () => row().querySelector("[data-field-alert]")?.textContent ?? null;
 const invalidNotice = () => container.querySelector('[data-notice="invalid"]')?.textContent ?? null;
 const pick = (value: string) => act(async () => {
@@ -79,12 +81,12 @@ async function handedOn() {
 it("offers the files ion found, marks its best guess, and chooses none by itself", async () => {
   await render({ batch_size: 64 });
   expect(options()).toEqual(["None", "mmproj-F16.gguf (best guess)", "mmproj-Q8_0.gguf"]);
-  expect([field()!.value, row().textContent!.includes("2 files found, none used"), button("Reset Picture file")]).toEqual(["", true, undefined]);
+  expect([field()!.value, note(), button("Reset Picture file")]).toEqual(["", "2 files found", undefined]);
   await settle(450);
   expect(changed).not.toHaveBeenCalled();
   await pick(OWN);
   expect(await handedOn()).toEqual({ batch_size: 64, mmproj: OWN });
-  expect([field()!.value, field()!.title, row().textContent!.includes("none used")]).toEqual([OWN, OWN, false]);
+  expect([field()!.value, field()!.title, note()]).toEqual([OWN, OWN, null]);
   await pick("");
   expect(await handedOn()).toEqual({ batch_size: 64 });
   await pick(OTHER);
@@ -92,9 +94,13 @@ it("offers the files ion found, marks its best guess, and chooses none by itself
   expect([field()!.value, await handedOn()]).toEqual(["", { batch_size: 64 }]);
 });
 
-it("says how many files are there, also when there is none", async () => {
-  await render(null, { found: { files: [file(OWN)], guess: OWN } });
-  expect(row().textContent).toContain("1 file found, not used");
+it("says how many files are there, also when there is none, and not whether one is used", async () => {
+  const one = { files: [file(OWN)], guess: OWN };
+  await render(null, { found: one });
+  expect(note()).toBe("1 file found");
+  // The engine gets this file without the field.
+  await render(null, { found: one, extra_args: `--mmproj ${OWN}` });
+  expect([field()!.value, note()]).toEqual(["", "1 file found"]);
   await render(null, { found: { files: [], guess: null } });
   expect(row().textContent).toContain("No file found near the model");
   expect(options()).toEqual(["None"]);
@@ -184,5 +190,5 @@ it("is named by its label and described by its help", async () => {
   expect(container.querySelector('label[for="advanced-mmproj"]')?.textContent).toBe("Picture file");
   const description = field()!.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent).join(" ");
   expect(description).toContain("ion never chooses one by itself");
-  expect(description).toContain("2 files found, none used");
+  expect(description).toMatch(/2 files found$/);
 });
