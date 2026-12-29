@@ -83,7 +83,9 @@ All notable changes to ion are recorded here. The format follows
   The server loads whatever model a request names. In v0.3.0 and earlier it
   downloaded one that was not on the disk, and with mlx-lm before 0.32 a model can
   run Python code of its own as it loads. A program on the Mac could use that, and
-  so could a web page where the browser lets it send the request. ion now
+  so could a web page where the browser lets it send the request. Other computers
+  could not reach it directly, because ion never lets the MLX server listen beyond
+  the Mac; a port you forward yourself is the exception. ion now
   starts the server without downloads (`HF_HUB_OFFLINE=1`), at sign-in too. A
   server that is already running gets this when it is started again.
   - A client that names another model now gets an error unless that model is on
@@ -92,8 +94,9 @@ All notable changes to ion are recorded here. The format follows
     Face cache already. With `--trust-remote-code`, so must tokenizer code that
     a model takes from another repository.
   - A model that is already on the disk is still loaded when a request names it,
-    and its Python code can still run with mlx-lm before 0.32. Keep only
-    model folders whose source you trust.
+    and its Python code can still run with mlx-lm before 0.32, or with any
+    version under `--trust-remote-code`. Keep only model folders whose source
+    you trust.
 
   See [MLX runs without downloads](docs/configuration.md#mlx-runs-without-downloads)
   and [SECURITY.md](SECURITY.md).
