@@ -132,6 +132,10 @@ export function MlxConnectionPanel({ id, className = "", connection, modelId, mo
         {external ? "External servers may require their own API key."
           : <>ion’s MLX server requires no API key; if your client requires a value, use a placeholder such as <span className="mono">local</span>.</>}
       </p>
+      {!external && <p className="text-[11px] leading-relaxed text-zinc-400">
+        A client that runs in a web browser cannot read the answers until you name its address, such as{" "}
+        <span className="mono">http://localhost:3000</span>, under Allowed web pages in Settings and start the server again.
+      </p>}
       <MlxAccessNotice />
     </section>
   );

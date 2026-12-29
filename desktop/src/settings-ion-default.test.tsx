@@ -72,7 +72,7 @@ const contextField = () => container.querySelectorAll<HTMLInputElement>("input[t
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   stored = { default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: 4096, n_gpu_layers: null,
-    threads: null, extra_args: null, recommended_flags: true };
+    threads: null, extra_args: null, recommended_flags: true, allowed_web_pages: null, metrics: false };
   revision = 0;
   served.clear();
   ipc.calls.length = 0;

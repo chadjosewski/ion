@@ -395,11 +395,12 @@ mod scenario {
     const BUSY_LIMIT: Duration = Duration::from_secs(10);
     /// The extension id of the lifecycle provider the scenario registers.
     const GATE: &str = "example.lifecycle-gate";
-    // These three texts are pinned in the lib by
+    // These four texts are pinned in the lib by
     // commands::server::tests::the_lifecycle_harness_message_texts_are_pinned.
     const LAST_USED_FAILURE: &str = "Could not record the last started configuration";
     const MACHINE_POLICY: &str = "This computer's launch policy";
     const PORT_IN_USE: &str = "is already in use";
+    const PAGES_WARNING: &str = "ion cannot use the allowed web pages";
 
     static PANICS: AtomicUsize = AtomicUsize::new(0);
 
@@ -616,6 +617,8 @@ mod scenario {
             let settings = serde_json::json!({
                 "llama_server_path": exe.to_string_lossy(),
                 "extra_args": extra_args,
+                // Not usable: the server starts with a warning in its log.
+                "allowed_web_pages": "*",
             });
             std::fs::write(
                 root.join("config").join("settings.json"),
@@ -808,6 +811,11 @@ mod scenario {
                 _ => None,
             })
             .collect();
+        if !lines.iter().any(|line| line.contains(PAGES_WARNING)) {
+            return Err(format!(
+                "the server log has no warning about the allowed web pages: {lines:?}"
+            ));
+        }
         if let Some(line) = lines.iter().find(|line| line.contains(LAST_USED_FAILURE)) {
             return Err(format!("the last-used record failed: {line}"));
         }
@@ -827,6 +835,22 @@ mod scenario {
                     "expected a --help probe before the serve call; engine calls:\n{calls}"
                 ))
             }
+        }
+        // Only the server's own page may read the answers.
+        let limited = calls.lines().any(|call| {
+            let words: Vec<&str> = call.split(' ').collect();
+            let after = |option: &str| {
+                let at = words.iter().position(|word| *word == option)?;
+                words.get(at + 1).copied()
+            };
+            after("--port").is_some_and(|port| {
+                after("--cors-origins") == Some(format!("http://127.0.0.1:{port}").as_str())
+            })
+        });
+        if !limited {
+            return Err(format!(
+                "the engine was not limited to its own web page; engine calls:\n{calls}"
+            ));
         }
         println!("lifecycle: engine calls:");
         for call in calls.lines() {

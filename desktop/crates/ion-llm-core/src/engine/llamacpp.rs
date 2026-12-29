@@ -14,7 +14,7 @@ use super::launch::{
     KeyPlan, ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
 };
 use super::option_grammar::{definition, OptionGrammar};
-use super::{InferenceEngine, Readiness};
+use super::{origins, InferenceEngine, Readiness};
 use crate::commands::models::model_files::{model_id, ModelId};
 use crate::commands::models::{
     is_delete_staging, is_downloading, is_projector, model_file_name, split_shard, with_suffix,
@@ -552,15 +552,7 @@ fn server_groups(
     }
     let mut groups = launch_groups(config, settings, &probe.flags, settings_extra, launch_extra);
     if !typed.is_empty() {
-        let at = groups
-            .iter()
-            .position(|g| {
-                matches!(
-                    g.provenance,
-                    Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
-                )
-            })
-            .unwrap_or(groups.len());
+        let at = extra_at(&groups);
         groups.insert(
             at,
             ArgGroup {
@@ -572,6 +564,84 @@ fn server_groups(
         );
     }
     Ok((groups, probe.grammar))
+}
+
+/// Where the first group of Extra arguments is in `groups`, or would be.
+fn extra_at(groups: &[ArgGroup]) -> usize {
+    groups
+        .iter()
+        .position(|group| {
+            matches!(
+                group.provenance,
+                Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+            )
+        })
+        .unwrap_or(groups.len())
+}
+
+/// llama-server's option for the usage figures at `/metrics`.
+const METRICS: &str = "--metrics";
+
+/// Adds `--metrics` to the launch in `groups`, for the Settings switch, unless
+/// its arguments already give it. An engine refuses to start with an option it
+/// does not know, so without it in the `grammar` read from its `--help`
+/// nothing is added, and the note for the server log is returned.
+fn add_metrics(groups: &mut Vec<ArgGroup>, grammar: Option<&OptionGrammar>) -> Option<String> {
+    if origins::llama_sets(&flatten(groups), &[METRICS], grammar) {
+        return None;
+    }
+    if grammar
+        .and_then(|grammar| grammar.lookup(METRICS))
+        .is_none()
+    {
+        return Some("warning: Usage figures is on in Settings, but ion did not find --metrics in this llama-server's --help, so it starts without them.".into());
+    }
+    groups.insert(
+        extra_at(groups),
+        ArgGroup {
+            provenance: Provenance::Settings,
+            words: vec![METRICS.into()],
+            shown: None,
+            note: Some("usage figures at /metrics, read with the API key".into()),
+        },
+    );
+    None
+}
+
+/// Keeps web pages other than those Settings names (`named`) from reading the
+/// answers of the launch in `groups`, unless its arguments, a variable or a
+/// config.ini of llama.cpp already set the pages (`origins::limit`). With
+/// tools or MCP servers on, which llama-server itself keeps to pages of this
+/// computer, not even the named ones are allowed. Returns the warning for the
+/// log when ion cannot limit them, or when it or this llama-server does not
+/// take the pages named. It reads `bin`'s `--help` (`probed`) also when the launch
+/// itself reads none, so the limit does not depend on Recommended flags.
+fn limit_pages(
+    groups: &mut Vec<ArgGroup>,
+    port: u16,
+    bin: &Path,
+    inherited: &[(String, String)],
+    config_files: &[(PathBuf, bool)],
+    named: Option<&str>,
+) -> Option<&'static str> {
+    if origins::PAGES.in_config(config_files) {
+        return None;
+    }
+    let grammar = probed(bin).grammar;
+    let given = |options: &origins::LlamaOptions| {
+        options.given(&flatten(groups), grammar.as_deref(), inherited)
+    };
+    if given(&origins::PAGES) {
+        return None;
+    }
+    let left_out = origins::names_pages(named)
+        && (given(&origins::TOOLS) || origins::TOOLS.in_config(config_files));
+    let named = named.filter(|_| !left_out);
+    let takes = grammar.map(|grammar| grammar.lookup(origins::LLAMA.name).is_some());
+    // Only for several pages does the build matter, so only then is it read.
+    let several = || origins::several_warning(blocking(|| super::devices::engine_build(bin)).ok());
+    origins::limit(groups, &origins::LLAMA, takes, port, named, several)
+        .or(left_out.then_some(origins::TOOLS_WARNING))
 }
 
 /// The words of `server_groups`.
@@ -878,10 +948,10 @@ impl Probe {
 }
 
 /// What a launch of `bin` reads from its `--help` (`probed`). It runs only
-/// when the Recommended flags toggle is on, the server listens beyond
-/// loopback (its key check needs the binary's option list) or the caller
-/// wants the grammar; otherwise nothing runs and the launch gets neither.
-/// The flags are kept only with the toggle on: off, ion adds none of them,
+/// when the Recommended flags or the Usage figures toggle is on, the server
+/// listens beyond loopback (its key check needs the binary's option list) or
+/// the caller wants the grammar; otherwise nothing runs and the launch gets neither.
+/// The flags are kept only with Recommended flags on: off, ion adds none of them,
 /// --log-prefix included.
 pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog> {
     let probe = probed(bin);
@@ -892,7 +962,7 @@ pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog
 }
 
 fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_grammar: bool) -> Probe {
-    if !(settings.recommended_flags || !crate::net::is_loopback(&config.host) || want_grammar) {
+    if !(settings.launch_reads_help(&config.host) || want_grammar) {
         return Probe::default();
     }
     let mut probe = probed(bin);
@@ -1208,17 +1278,30 @@ impl InferenceEngine for LlamaCpp {
         let settings = settings::get_settings_sync(root)?;
         let binary = resolve_llama_server(root, settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
-        let (groups, grammar) =
+        let (mut groups, grammar) =
             server_groups(config, &settings, &binary.path, options.want_grammar)?;
-        let extra_at = groups
-            .iter()
-            .position(|group| {
-                matches!(
-                    group.provenance,
-                    Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
-                )
-            })
-            .unwrap_or(groups.len());
+        let metrics_note = settings
+            .metrics
+            .then(|| add_metrics(&mut groups, grammar.as_deref()))
+            .flatten();
+        let mut inherited = inherited_env(Self::KIND, env::vars_os());
+        let config_files: Vec<(PathBuf, bool)> =
+            llama_config_candidates(cfg!(windows), |name| env::var_os(name))
+                .into_iter()
+                .map(|path| {
+                    let present = path.is_file();
+                    (path, present)
+                })
+                .collect();
+        let pages_warning = limit_pages(
+            &mut groups,
+            config.port,
+            &binary.path,
+            &inherited,
+            &config_files,
+            settings.allowed_web_pages.as_deref(),
+        );
+        let extra_at = extra_at(&groups);
         // ion's engine key goes last unless the arguments carry their own,
         // read with the binary's option grammar when there is one. Only a
         // start creates a missing key.
@@ -1241,15 +1324,8 @@ impl InferenceEngine for LlamaCpp {
         let key = KeyPlan::None;
         let mut notes = launch_notes(&binary);
         notes.extend(router_child_notes(|name| env::var_os(name)));
-        let config_files = llama_config_candidates(cfg!(windows), |name| env::var_os(name))
-            .into_iter()
-            .map(|path| {
-                let present = path.is_file();
-                (path, present)
-            })
-            .collect();
+        notes.extend(metrics_note);
         let mut env = platform_env();
-        let mut inherited = inherited_env(Self::KIND, env::vars_os());
         super::model_name::own(config, &mut env, &mut inherited);
         Ok(Resolved {
             preset: crate::commands::presets::recorded_preset(root, config),
@@ -1262,6 +1338,7 @@ impl InferenceEngine for LlamaCpp {
             inherited,
             config_files,
             notes,
+            pages_warning,
             key,
             hide_console: true,
             grammar,
@@ -2082,6 +2159,289 @@ mod tests {
             crate::paths::root_tests::files(dir.path()),
             ["config/settings.json", "local/engine.key"]
         );
+    }
+
+    /// `probed` answers for `bin` as if its `--help` had printed `help`, or,
+    /// with None, had failed.
+    fn plant_probe(bin: &Path, help: Option<&str>) {
+        let meta = fs::metadata(bin).unwrap();
+        let probe = Probe {
+            grammar: help.and_then(OptionGrammar::from_help).map(Arc::new),
+            ..Probe::default()
+        };
+        let failed_at = probe.grammar.is_none().then(Instant::now);
+        FLAG_CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                bin.to_path_buf(),
+                (meta.modified().ok(), meta.len(), probe, failed_at),
+            );
+    }
+
+    #[test]
+    fn every_resolved_launch_limits_the_web_pages_unless_the_user_or_the_engine_decides() {
+        use crate::engine::launch::assemble;
+        let (_dir, root) = crate::paths::root_tests::temp_root("root-web-pages");
+        let files = TempDir::new("web-pages");
+        let bin = files.path().join(SERVER_EXE);
+        fs::write(&bin, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let model = files.path().join("model.gguf");
+        fs::write(&model, b"fixture").unwrap();
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        // What the last launch record says about the option.
+        let note = std::cell::RefCell::new(String::new());
+        // The command's words for the option, and the server-log notes on it.
+        let resolve_with = |named: Option<&str>,
+                            recommended: bool,
+                            settings_extra: Option<&str>,
+                            extra: Option<&str>| {
+            fs::write(
+                config_dir.join("settings.json"),
+                serde_json::json!({
+                    "llama_server_path": bin, "recommended_flags": recommended,
+                    "extra_args": settings_extra, "allowed_web_pages": named,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut config = server_config(extra);
+            config.model_path = model.to_string_lossy().into_owned();
+            config.port = 9001;
+            let options = ResolveOptions {
+                mode: ResolveMode::Check,
+                want_grammar: false,
+                root: root.clone(),
+                deadline: None,
+            };
+            let resolved = LlamaCpp::resolve_launch(&config, options).unwrap();
+            assert!(
+                resolved.groups.get(resolved.extra_at).is_none_or(|group| {
+                    matches!(
+                        group.provenance,
+                        Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+                    )
+                }),
+                "proposals still go right before the Extra arguments"
+            );
+            let launch = assemble(&resolved);
+            let command: Vec<String> = launch
+                .command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            // The record shows what the command passes.
+            assert_eq!(launch.record.argv()[1..], command);
+            let limit = |group: &&crate::launch_policy::RecordedArgs| {
+                group.words.first().is_some_and(|w| w == "--cors-origins")
+            };
+            let said = launch.record.args.iter().find(limit);
+            note.replace(said.and_then(|g| g.note.clone()).unwrap_or_default());
+            let set: Vec<String> = command
+                .windows(2)
+                .filter(|pair| pair[0] == "--cors-origins")
+                .map(|pair| pair[1].clone())
+                .collect();
+            (set, resolved.pages_warning)
+        };
+        let resolve = |recommended, settings_extra, extra| {
+            resolve_with(None, recommended, settings_extra, extra)
+        };
+        let own = vec!["http://127.0.0.1:9001".to_string()];
+        plant_probe(
+            &bin,
+            Some(include_str!("fixtures/llama-server-help-master.txt")),
+        );
+        for recommended in [true, false] {
+            assert_eq!(resolve(recommended, None, None), (own.clone(), None));
+        }
+        assert_eq!(
+            resolve(true, Some("--alias a"), Some("--tools all")),
+            (own, None)
+        );
+        let theirs = (vec!["http://localhost:3000".to_string()], None);
+        let option = "--cors-origins http://localhost:3000";
+        assert_eq!(resolve(true, Some(option), None), theirs);
+        assert_eq!(resolve(true, None, Some(option)), theirs);
+        // A page Settings names is allowed, unless Extra arguments say otherwise.
+        let page = Some("https://Chat.example");
+        assert_eq!(
+            resolve_with(page, true, None, None),
+            (vec!["https://chat.example".to_string()], None)
+        );
+        assert_eq!(resolve_with(page, true, None, Some(option)), theirs);
+        // llama-server keeps its tools to pages of this computer, and ion does
+        // not widen that by what Settings names.
+        for pages in [page, Some("http://a http://b")] {
+            let (set, warning) = resolve_with(pages, true, None, Some("--tools all"));
+            assert_eq!(set, ["http://127.0.0.1:9001"]);
+            assert_eq!(warning, Some(origins::TOOLS_WARNING));
+            assert_eq!(*note.borrow(), "other web pages cannot read the answers");
+        }
+        let both = Some("--tools all --cors-origins http://localhost:3000");
+        assert_eq!(resolve_with(page, true, None, both), theirs);
+        // The fixture tells no build, so several pages come with a warning,
+        // and the record does not say that they can read the answers.
+        let (pages, warning) = resolve_with(Some("http://a http://b"), true, None, None);
+        assert_eq!(pages, ["http://a,http://b"]);
+        assert!(warning.is_some_and(|text| text.contains("b12963")));
+        assert!(note.borrow().contains("before b12963 lets none"));
+        resolve_with(page, true, None, None);
+        assert_eq!(*note.borrow(), "only these web pages can read the answers");
+        // An engine without the option, or whose --help fails, still starts.
+        let old = "-m,    --model FNAME                    model path\n--host HOST                             ip\n--port PORT                             port\n";
+        plant_probe(&bin, Some(old));
+        let (set, note) = resolve(true, None, None);
+        assert!(set.is_empty() && note.is_some_and(|note| note.contains("has no --cors-origins")));
+        plant_probe(&bin, None);
+        let (set, note) = resolve(true, None, None);
+        assert!(set.is_empty() && note.is_some_and(|note| note.contains("could not read")));
+    }
+
+    #[test]
+    fn usage_figures_are_passed_only_when_on_known_to_the_engine_and_not_already_given() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("root-metrics");
+        let files = TempDir::new("metrics");
+        let bin = files.path().join(SERVER_EXE);
+        fs::write(&bin, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let model = files.path().join("model.gguf");
+        fs::write(&model, b"fixture").unwrap();
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        // Which sources pass --metrics, and whether the server log says that ion could not.
+        let resolve = |settings: serde_json::Value, extra: Option<&str>| {
+            let mut file = settings;
+            file["llama_server_path"] = serde_json::json!(bin);
+            fs::write(config_dir.join("settings.json"), file.to_string()).unwrap();
+            let mut config = server_config(extra);
+            config.model_path = model.to_string_lossy().into_owned();
+            let options = ResolveOptions {
+                mode: ResolveMode::Check,
+                want_grammar: false,
+                root: root.clone(),
+                deadline: None,
+            };
+            let resolved = LlamaCpp::resolve_launch(&config, options).unwrap();
+            assert!(
+                resolved.groups[resolved.extra_at..].iter().all(|group| {
+                    matches!(
+                        group.provenance,
+                        Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+                    )
+                }),
+                "only Extra arguments follow"
+            );
+            let passed: Vec<Provenance> = resolved
+                .groups
+                .iter()
+                .flat_map(|group| group.words.iter().map(|word| (group.provenance, word)))
+                .filter(|(_, word)| *word == "--metrics")
+                .map(|(provenance, _)| provenance)
+                .collect();
+            let said = resolved
+                .notes
+                .iter()
+                .any(|note| note.contains("did not find --metrics"));
+            (passed, said)
+        };
+        let on = |recommended: bool| serde_json::json!({ "metrics": true, "recommended_flags": recommended });
+        plant_probe(
+            &bin,
+            Some(include_str!("fixtures/llama-server-help-master.txt")),
+        );
+        // Off by default, also in a file from before the switch.
+        assert_eq!(resolve(serde_json::json!({}), None), (vec![], false));
+        // It does not depend on Recommended flags.
+        for recommended in [true, false] {
+            assert_eq!(
+                resolve(on(recommended), Some("--alias a")),
+                (vec![Provenance::Settings], false)
+            );
+        }
+        // The user's own is not doubled; a value that spells it is not one.
+        assert_eq!(
+            resolve(on(true), Some("--metrics")),
+            (vec![Provenance::ExtraArgsLaunch], false)
+        );
+        let mut both = on(true);
+        both["extra_args"] = serde_json::json!("--metrics");
+        assert_eq!(
+            resolve(both, None),
+            (vec![Provenance::ExtraArgsSettings], false)
+        );
+        assert_eq!(
+            resolve(on(false), Some("--alias --metrics")),
+            (
+                vec![Provenance::Settings, Provenance::ExtraArgsLaunch],
+                false
+            )
+        );
+        // An engine without the option, or whose --help fails, still starts.
+        let old = "-m,    --model FNAME                    model path\n--host HOST                             ip\n--port PORT                             port\n";
+        for help in [Some(old), None] {
+            plant_probe(&bin, help);
+            assert_eq!(resolve(on(false), None), (vec![], true));
+            assert_eq!(resolve(serde_json::json!({}), None), (vec![], false));
+        }
+    }
+
+    #[test]
+    fn a_config_ini_or_a_variable_that_sets_the_web_pages_wins() {
+        let files = TempDir::new("web-pages-elsewhere");
+        let bin = files.path().join(SERVER_EXE);
+        fs::write(&bin, b"fixture").unwrap();
+        plant_probe(
+            &bin,
+            Some(include_str!("fixtures/llama-server-help-master.txt")),
+        );
+        let ini = files.path().join("config.ini");
+        // With a page named, the value passed and the warning.
+        let named = |inherited: &[(String, String)], present: bool| {
+            let mut groups = Vec::new();
+            let files = [(ini.clone(), present)];
+            let page = Some("http://localhost:3000");
+            let warning = limit_pages(&mut groups, 8080, &bin, inherited, &files, page);
+            (groups[0].words[1].clone(), warning)
+        };
+        let added = |inherited: &[(String, String)], present: bool| {
+            let mut groups = plain_launch_groups(&server_config(None), &Settings::default());
+            let before = groups.len();
+            let files = [(ini.clone(), present)];
+            assert_eq!(
+                limit_pages(&mut groups, 8080, &bin, inherited, &files, None),
+                None
+            );
+            groups.len() - before
+        };
+        fs::write(&ini, "ctx-size = 4096\n").unwrap();
+        assert_eq!(added(&[], true), 1);
+        fs::write(&ini, "cors-origins = *\n").unwrap();
+        assert_eq!(added(&[], true), 0);
+        assert_eq!(added(&[], false), 1);
+        let variable = ("LLAMA_ARG_CORS_ORIGINS".to_string(), "*".to_string());
+        assert_eq!(added(&[variable], false), 0);
+        // Tools switched on there keep the pages in Settings out as well.
+        fs::write(&ini, "tools = all\n").unwrap();
+        let page = ("http://localhost:3000".to_string(), None);
+        let own = "http://127.0.0.1:8080".to_string();
+        let kept_out = (own, Some(origins::TOOLS_WARNING));
+        assert_eq!(named(&[], false), page);
+        assert_eq!(named(&[], true), kept_out);
+        let variable = ("LLAMA_ARG_TOOLS".to_string(), "all".to_string());
+        assert_eq!(named(&[variable], false), kept_out);
     }
 
     /// In a process of its own, whose environment names the model.

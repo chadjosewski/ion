@@ -41,13 +41,12 @@ import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import { cardCheck, giveUpOf } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
-import { changedExtensions } from "../../lib/extensionChanges";
-import { conflictKey, conflictLabel, conflictValue, patchConflictKey, settingsConflict, type FieldConflict } from "../../lib/settingsEdits";
+import { conflictKey, conflictLabel, conflictValue } from "../../lib/settingsEdits";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalText } from "../../lib/fieldStates";
 import { filesSize, knownSize } from "../../lib/format";
 import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
-import { applyAction, applyPatches, isRefused, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
+import { isRefused, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
@@ -65,6 +64,7 @@ import { useCardCheck } from "./useCardCheck";
 import { useCardOutcome } from "./useCardOutcome";
 import { useConfigDraft, useUnsavedReport } from "./useConfigDraft";
 import { useCopyKey } from "./useCopyKey";
+import { useDecisionAction } from "./useDecisionAction";
 import { useReadinessRetry } from "./useReadinessRetry";
 import { useRunningChat } from "./useRunningChat";
 
@@ -1119,7 +1119,6 @@ export function TopCardContainer(props: {
   const settingsRevision = useAppStore((s) => s.settingsRevision);
   const serverBusy = useAppStore((s) => s.serverBusy);
   const setServerBusy = useAppStore((s) => s.setServerBusy);
-  const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
   const clearServerStatus = useAppStore((s) => s.clearServerStatus);
   const features = useLaunchPolicyFeatures();
   const checksLaunches = features?.checks_launches === true;
@@ -1168,13 +1167,8 @@ export function TopCardContainer(props: {
   const [stopNote, setStopNote] = useState<string | null>(null);
   // `follows`: it was set for a click that waited, and goes on with it to the clicked row.
   const [defaultNote, setDefaultNote] = useState<{ note: string | null; follows?: boolean } | null>(null);
-  // A decision action whose Settings write met another writer's change to a field it sets: the
-  // fields still to choose for, and those whose other value is kept.
-  const [settingsConflictState, setSettingsConflict] = useState<{ action: DecisionAction; open: FieldConflict[]; theirs: string[] } | null>(null);
   // The note of a new default belongs to the row it was set on.
-  // A pending Settings conflict belongs to the row it was met on: Use mine must not apply that
-  // row's action to another one.
-  useEffect(() => { setDefaultNote((n) => (n?.follows ? { note: n.note } : null)); setSettingsConflict(null); }, [rowId]);
+  useEffect(() => { setDefaultNote((n) => (n?.follows ? { note: n.note } : null)); }, [rowId]);
   // A save made on the row `from` whose bind confirmation came when it could no longer be asked there:
   // said on whichever row shows, until the user has been back on that row (`back`) and left it, or
   // saves, starts or stops anything.
@@ -1213,9 +1207,9 @@ export function TopCardContainer(props: {
   const previous = kept.previous;
   const bind = useBindConfirmation({ currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
   const currentConfirmation = bind.current;
-  // A pending Settings conflict holds an action worked out for this configuration: once the
-  // configuration changes, Use mine must not apply it over the change.
-  useEffect(() => { setSettingsConflict(null); }, [currentKey]);
+  const { settingsConflictState, handleAction, chooseSettingsConflict } = useDecisionAction({
+    current, currentKey, currentRef, rowId, editConfig, setError, patchOutcome,
+  });
   // A new server under way ends what the last Start left: the card shows that server starting.
   // The server a switch replaces stopping is no new server.
   const seenServer = useRef(server.id);
@@ -1480,65 +1474,6 @@ export function TopCardContainer(props: {
       setServerBusy(false);
       onServersChanged();
     }
-  };
-
-  // A decision action patches the configuration and, through Settings, the defaults it falls back to.
-  const handleAction = async (action: DecisionAction) => {
-    const st = useAppStore.getState();
-    if (st.serverBusy || st.pathsBusy || current === null) return;
-    const from = current;
-    const revisionAtStart = st.pathsRevision;
-    const applied = applyAction(from, action);
-    setServerBusy(true);
-    setError(null);
-    setSettingsConflict(null);
-    try {
-      if (applied.settings.length > 0) {
-        // Only the extension ids the patches change are sent; the save keeps the others as stored.
-        const stored = await api.getSettings();
-        const next = applyPatches(stored, applied.settings);
-        await api.updateSettings({ ...next, extensions: changedExtensions(next.extensions, stored.extensions) },
-          applied.settings.map((p) => p.field));
-        bumpSettingsRevision();
-      }
-      // A failed Settings write must not partially apply the local patches;
-      // a newer edit made while saving must not be overwritten either.
-      const latest = useAppStore.getState();
-      if (!latest.pathsBusy && latest.pathsRevision === revisionAtStart && currentRef.current !== null
-        && stableKey(currentRef.current) === stableKey(from)) {
-        editConfig(applied.config);
-        patchOutcome({ refusal: null });
-      }
-    } catch (e) {
-      // Another window or program changed a field this action sets: nothing was written, and
-      // each such field asks which value to keep.
-      const conflict = settingsConflict(e);
-      if (conflict) setSettingsConflict({ action, open: conflict.conflicts, theirs: [] });
-      else setError(errorText(e, "ion could not apply this change."));
-    } finally {
-      setServerBusy(false);
-    }
-  };
-
-  /** Keep theirs or Use mine for one field of a decision action's Settings conflict. Once every
-   *  field has a choice, the action applies again without the Settings patches of the fields
-   *  whose other value is kept. */
-  const chooseSettingsConflict = (field: FieldConflict, choice: "theirs" | "mine") => {
-    const pending = settingsConflictState;
-    if (pending === null) return;
-    // The action would not run now: the choice waits, and the notice stays.
-    const st = useAppStore.getState();
-    if (st.serverBusy || st.pathsBusy) return;
-    const theirs = choice === "theirs" ? [...pending.theirs, conflictKey(field)] : pending.theirs;
-    const open = pending.open.filter((other) => conflictKey(other) !== conflictKey(field));
-    if (open.length > 0) {
-      setSettingsConflict({ ...pending, open, theirs });
-      return;
-    }
-    setSettingsConflict(null);
-    const patch = pending.action.patch.filter((p) => !p.field.startsWith("settings/")
-      || !theirs.includes(patchConflictKey(p.field.slice("settings/".length))));
-    void handleAction({ ...pending.action, patch });
   };
 
   /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new

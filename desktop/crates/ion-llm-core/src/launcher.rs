@@ -757,6 +757,9 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         &resolved.settings_extensions,
     );
     logging::launch_arguments(Component::Launcher, None, &admitted.launch().record.args);
+    if let Some(warning) = resolved.pages_warning {
+        launcher_event(Level::WARN, warning);
+    }
     let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
         (Ok(stdout), Ok(stderr)) => (stdout, stderr),
         _ => {
