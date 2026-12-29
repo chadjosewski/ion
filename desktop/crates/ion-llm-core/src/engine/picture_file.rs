@@ -111,11 +111,14 @@ pub(crate) async fn validate(
     let text = match tokio::time::timeout_at(deadline, look).await {
         Ok(Ok(None)) => return Ok(()),
         Ok(Ok(Some(text))) => text,
-        Ok(Err(_)) | Err(_) => {
-            format!("The picture file could not be read in time: {file}. Check its drive and try again.")
-        }
+        Ok(Err(_)) | Err(_) => not_in_time(file),
     };
     Err(Decision::refuse(text.clone()).with_finding(Finding::new(FIELD, text)))
+}
+
+/// What is said of a picture file whose drive gave no answer in time.
+pub(crate) fn not_in_time(file: &str) -> String {
+    format!("The picture file could not be read in time: {file}. Check its drive and try again.")
 }
 
 /// What llama-server finds on this computer besides a launch's own words.

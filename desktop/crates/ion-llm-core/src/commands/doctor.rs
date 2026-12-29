@@ -985,7 +985,14 @@ fn check_models(root: &DataRoot, app_settings: Option<&settings::Settings>) -> V
     #[cfg(not(target_os = "macos"))]
     if let Ok(store) = presets::list_presets_readonly(root) {
         let around = crate::engine::picture_file::Surroundings::read();
-        checks.extend(picture_files_check(&store.presets, app_settings, &around));
+        checks.extend(picture_files_check(
+            &store.presets,
+            app_settings,
+            PICTURE_FILES_TIMEOUT,
+            move |file, model, words| {
+                crate::engine::picture_file::refusal_of_setup(file, model, words, &around)
+            },
+        ));
     }
     #[cfg(target_os = "macos")]
     let _ = app_settings; // MLX has no picture file
@@ -993,45 +1000,65 @@ fn check_models(root: &DataRoot, app_settings: Option<&settings::Settings>) -> V
     checks
 }
 
+/// How long Doctor waits for all picture files together: enough for a drive
+/// that has to wake up, while one on an unreachable network can take longer
+/// than anyone waits for a report.
+#[cfg(not(target_os = "macos"))]
+const PICTURE_FILES_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The picture files that `presets` name; None when none does. It says what
 /// the check before a start would refuse; that check runs for one preset at a
-/// time, on Home and at sign-in.
+/// time, on Home and at sign-in. `look` judges a file for a model beside Extra
+/// arguments (`refusal_of_setup`); each file gets a thread, so that one on a
+/// dead drive holds up neither the others nor, past `limit`, the report.
 #[cfg(not(target_os = "macos"))]
 fn picture_files_check(
     presets: &[presets::Preset],
     settings: Option<&settings::Settings>,
-    around: &crate::engine::picture_file::Surroundings,
+    limit: Duration,
+    look: impl Fn(&str, &str, Option<&[String]>) -> Option<String> + Send + Sync + 'static,
 ) -> Option<CheckResult> {
+    use std::{sync::mpsc, time::Instant};
     let words = |text: Option<&str>| {
         crate::engine::llamacpp::parse_extra_args(text.unwrap_or(""), "Extra arguments").ok()
     };
     let shared = settings.and_then(|settings| words(settings.extra_args.as_deref()));
-    let mut named = 0;
-    // Each problem once, with the presets that have it.
-    let mut problems: Vec<(String, Vec<&str>)> = Vec::new();
+    let look = std::sync::Arc::new(look);
+    let mut asked = Vec::new();
     for preset in presets {
         let file = preset.advanced.as_ref().and_then(|o| o.mmproj.as_deref());
         let Some(file) = file else {
             continue;
         };
-        named += 1;
         let extra = shared.as_ref().zip(words(preset.extra_args.as_deref()));
         let extra = extra.map(|(shared, own)| [shared.as_slice(), &own].concat());
-        let Some(problem) = crate::engine::picture_file::refusal_of_setup(
-            file,
-            &preset.model_path,
-            extra.as_deref(),
-            around,
-        ) else {
+        let (answer, answered) = mpsc::channel();
+        let (look, path, model) = (look.clone(), file.to_string(), preset.model_path.clone());
+        std::thread::spawn(move || {
+            // Nobody listens any more once the time is up.
+            let _ = answer.send(look(&path, &model, extra.as_deref()));
+        });
+        asked.push((&preset.name, file, answered));
+    }
+    if asked.is_empty() {
+        return None;
+    }
+    let named = asked.len();
+    let until = Instant::now() + limit;
+    // Each problem once, with the presets that have it.
+    let mut problems: Vec<(String, Vec<&str>)> = Vec::new();
+    for (name, file, answered) in asked {
+        let left = until.saturating_duration_since(Instant::now());
+        let answer = answered.recv_timeout(left);
+        let Some(problem) =
+            answer.unwrap_or_else(|_| Some(crate::engine::picture_file::not_in_time(file)))
+        else {
             continue;
         };
         match problems.iter_mut().find(|(text, _)| *text == problem) {
-            Some((_, names)) => names.push(&preset.name),
-            None => problems.push((problem, vec![&preset.name])),
+            Some((_, names)) => names.push(name),
+            None => problems.push((problem, vec![name])),
         }
-    }
-    if named == 0 {
-        return None;
     }
     let detail = if problems.is_empty() {
         format!(
@@ -2170,13 +2197,16 @@ mod tests {
             }))
             .unwrap()
         };
-        let quiet = crate::engine::picture_file::Surroundings::of_nothing();
         let row = |presets: &[presets::Preset], settings: Option<&str>| {
             let settings = settings.map(|extra| settings::Settings {
                 extra_args: Some(extra.into()),
                 ..Default::default()
             });
-            picture_files_check(presets, settings.as_ref(), &quiet)
+            let quiet = crate::engine::picture_file::Surroundings::of_nothing();
+            let look = move |file: &str, model: &str, words: Option<&[String]>| {
+                crate::engine::picture_file::refusal_of_setup(file, model, words, &quiet)
+            };
+            picture_files_check(presets, settings.as_ref(), Duration::from_secs(30), look)
         };
         // No row without a preset that names one, whatever lies in the folder.
         assert!(row(&[], Some("")).is_none());
@@ -2242,6 +2272,45 @@ mod tests {
             .unwrap()
             .detail
             .starts_with("“p0”, “p1”, “p2”, and 2 more: "));
+    }
+
+    /// As on an unreachable network drive, where a look can take most of a minute.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_picture_file_that_gives_no_answer_is_named_in_time_beside_the_answers_of_the_others() {
+        let preset = |name: &str, picture: &str| -> presets::Preset {
+            serde_json::from_value(serde_json::json!({
+                "id": name, "name": name, "model_path": "/m/x.gguf", "host": "127.0.0.1", "port": 8080,
+                "created_at": 0, "advanced": { "mmproj": picture },
+            }))
+            .unwrap()
+        };
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let (seen, looked) = std::sync::mpsc::channel();
+        // It ends by itself after a while, so that a missing limit fails and does not hang.
+        let look = move |file: &str, _: &str, _: Option<&[String]>| {
+            if file == "/dead" {
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                return None;
+            }
+            seen.send(()).unwrap();
+            (file == "/bad").then(|| "It is bad.".to_string())
+        };
+        let presets = [
+            preset("a", "/dead"),
+            preset("b", "/bad"),
+            preset("c", "/good"),
+            preset("d", "/dead"),
+        ];
+        let found = picture_files_check(&presets, None, Duration::from_secs(2), look).unwrap();
+        assert_eq!(found.status, CheckStatus::Warn);
+        assert_eq!(
+            found.detail,
+            "“a”, “d”: The picture file could not be read in time: /dead. Check its drive and try again. “b”: It is bad."
+        );
+        assert_eq!(looked.try_iter().count(), 2);
+        drop(release);
     }
 
     #[cfg(not(target_os = "macos"))]
