@@ -156,12 +156,25 @@ address, `http://127.0.0.1:<port>`, however the server starts: from Home, at
 sign-in, or when ion brings the previous server back. The launch arguments
 show it as ion's, or as Settings' once you name pages there.
 
-A chat client that runs in the browser from another address, also from another
-port on this computer, therefore needs its address allowed. These do not:
-llama-server's own page (**Open chat**), and programs that are not web pages,
-such as a chat app, an editor extension, `curl` or a web interface whose
-server, not its page, calls the engine. If such a program does send a web
-page's `Origin`, it needs its address allowed too.
+llama-server's own page (**Open chat**) needs nothing. Nor does a client that
+calls the server at `127.0.0.1` or `localhost` and sends no `Origin`, the
+header in which a browser names the page: `curl`, a script, or a web interface
+whose server, not its page, calls the engine there. These need to be allowed:
+
+- **A chat client that runs in the browser** from another address, also from
+  another port on this computer. Name its address in Settings, as below.
+- **An app or an extension that sends an `Origin` of its own**, as desktop
+  apps and extensions built from web pages may. When it is not an `http` or
+  `https` address, such as `app://…` or `tauri://localhost`, Settings does not
+  take it. Give the engine's own option in Extra arguments instead, for example
+  `--cors-origins tauri://localhost` or `--allowed-origins tauri://localhost`.
+- **A client that uses another name for this computer**, with llama-server
+  b12311 and later. They refuse every request that arrives on `127.0.0.1` or
+  another loopback address under a name other than `localhost` or such an address,
+  also one without an `Origin`. That can be the computer's own name, which
+  Debian and Ubuntu resolve to `127.0.1.1`, the name of a reverse proxy that
+  passes it on, or the name a container has for this computer. Name
+  `http://<that name>:<port>` in Settings, with the port the client uses.
 
 To allow an address, name it in **Settings → Server defaults → Allowed web
 pages**, for example `http://localhost:3000`, and start the server again. It
@@ -187,10 +200,8 @@ MCP servers are on (`--tools`, `--mcp-servers-config`) and nothing names the
 pages. ion's limit is the narrower one. An address you name in Settings is
 allowed then too, so name only pages you trust with those tools.
 
-llama-server b12311 and later also refuse, instead of only withholding the
-answer, a request from a page that is not allowed, and a request that reaches
-`127.0.0.1` under another name, as through a reverse proxy that passes the
-name on. Name the address the proxy is reached by.
+llama-server b12311 and later also refuse a request from a page that is not
+allowed, instead of only withholding the answer.
 
 llama-server has the option from b10010 and mlx-lm from 0.31.2. ion reads
 llama-server's `--help`, or mlx-lm's own code, to find out. An engine without

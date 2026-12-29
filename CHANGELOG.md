@@ -12,14 +12,22 @@ All notable changes to ion are recorded here. The format follows
   page open in your browser read them unless told otherwise, and MLX has no API
   key that would stop one. ion now names the server's own address as the only
   one (`--allowed-origins` for MLX, `--cors-origins` for llama-server) whenever
-  it starts a server, at sign-in too. **Open chat**, chat apps and command-line
-  clients work as before. A chat client that runs in the browser from another
-  address, also from another port on this computer, must be allowed once: name its
-  address, for example `http://localhost:3000`, in the new **Settings → Server
-  defaults → Allowed web pages**, and start the server again. With llama-server
-  b12311 and later, the same goes for a reverse proxy that passes its own name
-  on. If you already give the engine's option in Extra arguments, nothing
-  changes. An mlx-lm before 0.31.2 or a llama-server before b10010 does not
+  it starts a server, at sign-in too. **Open chat** works as before, and so does
+  a client that calls the server at `127.0.0.1` or `localhost` and sends no
+  `Origin`, as command-line clients do. These must be allowed once, and the
+  server started again:
+  - A chat client that runs in the browser from another address, also from
+    another port on this computer. Name its address, for example
+    `http://localhost:3000`, in the new **Settings → Server defaults → Allowed
+    web pages**.
+  - A desktop app or an extension that sends an `Origin` of its own, such as
+    `app://…` or `tauri://localhost`. Settings takes only `http` and `https`
+    addresses, so give the engine's option in Extra arguments.
+  - With llama-server b12311 and later, any client that reaches the server on
+    this computer under another name, such as the computer's own name or that
+    of a reverse proxy. Name `http://<that name>:<port>` in Settings.
+
+  If you already give the engine's option in Extra arguments, nothing changes. An mlx-lm before 0.31.2 or a llama-server before b10010 does not
   have the option; it starts as before, and the log says that web pages are not
   limited. See
   [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
