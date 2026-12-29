@@ -74,6 +74,10 @@ pub struct AdvancedOptions {
     /// The most tokens it may think for; -1 is no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_budget: Option<i32>,
+    /// How the engine guesses ahead while it answers: "ngram-mod", from text
+    /// already in the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_type: Option<String>,
     /// The full path of the picture file (multimodal projector) that belongs
     /// to the model, which lets clients send it pictures. Blank is none.
     #[serde(
@@ -228,6 +232,7 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("model_alias", "--alias"),
     ("reasoning", "--reasoning"),
     ("reasoning_budget", "--reasoning-budget"),
+    ("spec_type", "--spec-type"),
     ("mmproj", "--mmproj"),
 ];
 
@@ -341,6 +346,9 @@ impl Catalog {
                         );
                     }
                 }
+                "spec_type" => {
+                    values.extend(super::repeated_text::offered(&grammar, &lines).map(String::from))
+                }
                 "cpu_moe" => values.push("true".into()),
                 "split_mode" => {
                     if let Some(hint) = lines
@@ -377,6 +385,7 @@ impl Catalog {
                     | "load_mode"
                     | "split_mode"
                     | "reasoning"
+                    | "spec_type"
             ) && values.is_empty()
             {
                 continue;
@@ -936,6 +945,21 @@ impl AdvancedOptions {
         if let Some(limit) = self.reasoning_budget {
             add("reasoning_budget", limit.to_string(), limit >= -1)?;
         }
+        if let Some(kind) = &self.spec_type {
+            add("spec_type", kind.clone(), true)?;
+            for (source, flags) in ["Settings", "this launch"].into_iter().zip(&extra_flags) {
+                if flags
+                    .iter()
+                    .any(|flag| flag == super::repeated_text::DEFAULTS)
+                {
+                    return Err(invalid("spec_type", &format!("is also set by --spec-default in Extra arguments in {source}. Remove one of the settings.")));
+                }
+                let names = super::repeated_text::DRAFT_MODEL.names;
+                if let Some(flag) = flags.iter().find(|flag| names.contains(&flag.as_str())) {
+                    return Err(invalid("spec_type", &format!("(Repeated text) does not go with {flag} in Extra arguments in {source}: newer llama.cpp builds do not use a draft model with it. Remove one of the settings.")));
+                }
+            }
+        }
         if let Some(file) = &self.mmproj {
             super::picture_file::check(file).map_err(|why| invalid("mmproj", why))?;
             add("mmproj", file.clone(), true)?;
@@ -948,6 +972,9 @@ impl AdvancedOptions {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             validate_placement_words(grammar, &ordered, None, None, None, false)?;
+            if self.spec_type.is_some() {
+                super::repeated_text::check_batch(grammar, &ordered, |_| None)?;
+            }
             if self.needs_placement_check() {
                 let ordered = ordered.into_iter().map(str::to_owned).collect::<Vec<_>>();
                 super::devices::validate_portable(&ordered, grammar, self)?;
@@ -1790,7 +1817,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 27);
+        assert_eq!(catalog.fields.len(), 28);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
@@ -2125,6 +2152,156 @@ mod tests {
         ] {
             assert!(options.words(&catalog, [&extra, &[]]).is_ok(), "{extra:?}");
         }
+    }
+
+    #[test]
+    fn repeated_text_reaches_the_engine_only_when_set_and_only_where_the_build_has_it() {
+        let set = |value| serde_json::from_value::<AdvancedOptions>(value).unwrap();
+        let on = serde_json::json!({"spec_type": "ngram-mod"});
+        let current = llama_catalog(HELP);
+        assert_eq!(current.fields["spec_type"].values, ["ngram-mod"]);
+        // What is stored is what was set, so an older file stays as it is.
+        for (stored, expected) in [
+            (serde_json::json!({}), &[][..]),
+            (on.clone(), &["--spec-type", "ngram-mod"]),
+        ] {
+            let options = set(stored.clone());
+            assert_eq!(serde_json::to_value(&options).unwrap(), stored);
+            assert_eq!(options.words(&current, [&[], &[]]).unwrap(), expected);
+        }
+        for other in ["", "on", "none", "draft-simple", "ngram-mod,none"] {
+            let error = set(serde_json::json!({ "spec_type": other }))
+                .words(&current, [&[], &[]])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("spec_type has an unsupported"), "{error}");
+        }
+        // As the builds before this one listed it, and two that do not have it.
+        let lengths = "--spec-ngram-mod-n-match N  match length (default: 24)\n";
+        for (kinds, lengths, there) in [
+            ("[none|ngram-cache|ngram-mod]", lengths, true),
+            ("none,ngram-mod,ngram-cache", lengths, true),
+            ("[none|ngram-cache|ngram-mod]", "", false),
+            ("[none|ngram-cache|ngram-map-k]", lengths, false),
+        ] {
+            let help =
+                format!("--spec-type {kinds}  type of guessing, for example ngram-mod\n{lengths}");
+            let catalog = llama_catalog(&help);
+            assert_eq!(catalog.fields.contains_key("spec_type"), there, "{help}");
+            let words = set(on.clone()).words(&catalog, [&[], &[]]);
+            assert_eq!(words.is_ok(), there, "{help}");
+        }
+    }
+
+    #[test]
+    fn repeated_text_is_refused_beside_another_such_choice_in_extra_arguments() {
+        let catalog = llama_catalog(HELP);
+        let on = AdvancedOptions {
+            spec_type: Some("ngram-mod".into()),
+            ..Default::default()
+        };
+        let lists = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for extra in [
+            &["--spec-type", "ngram-mod"][..],
+            &["--temp", "1", "--spec_type", "none"],
+            &["--spec-type=ngram-simple"],
+            &["--spec-default"],
+            &["--spec_default"],
+            // A newer llama-server guesses with these by itself only while no
+            // kind is asked for.
+            &["--spec-draft-model", "x.gguf"],
+            &["--spec_draft_model", "x.gguf"],
+            &["-md", "x.gguf"],
+            &["--model-draft", "x.gguf"],
+            &["--spec-draft-hf", "org/repo"],
+            &["-hfd", "org/repo"],
+            &["-hfrd", "org/repo"],
+            &["--hf-repo-draft", "org/repo"],
+        ] {
+            let extra = lists(extra);
+            for (given, source) in [
+                ([extra.as_slice(), &[][..]], "Settings"),
+                ([&[][..], extra.as_slice()], "this launch"),
+            ] {
+                let error = on.words(&catalog, given).unwrap_err().to_string();
+                assert!(
+                    error.contains("Advanced option spec_type ")
+                        && error.contains(&format!("in Extra arguments in {source}")),
+                    "{extra:?}: {error}"
+                );
+                // Without the choice, a setup with its own option stays as it was.
+                assert!(AdvancedOptions::default().words(&catalog, given).is_ok());
+            }
+        }
+        for extra in [
+            &["--spec-ngram-mod-n-max", "32"][..],
+            &["--spec-draft-n-max", "8"],
+            &["--alias", "--spec-default"],
+            &["--alias", "-md"],
+        ] {
+            assert!(
+                on.words(&catalog, [&lists(extra), &[]]).is_ok(),
+                "{extra:?}"
+            );
+        }
+    }
+
+    /// b12110 stopped in the middle of an answer with a batch of 64 and one
+    /// slot, 200 and four, and a micro-batch of 64, or eight slots, with
+    /// `--embedding`; it answered with 65, 260, 65 and seven slots.
+    #[test]
+    fn repeated_text_needs_a_batch_that_holds_the_guesses_of_every_slot() {
+        let catalog = llama_catalog(HELP);
+        let check = |batch: Option<u32>, parallel: Option<i32>, extra: &[&str]| {
+            let options = AdvancedOptions {
+                spec_type: Some("ngram-mod".into()),
+                batch_size: batch,
+                parallel,
+                ..Default::default()
+            };
+            let extra: Vec<String> = extra.iter().map(|w| w.to_string()).collect();
+            options
+                .words(&catalog, [&[], &extra])
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        let shorter = ["--spec-ngram-mod-n-max", "31"];
+        for (batch, parallel, extra, needed) in [
+            (Some(64), Some(1), &[][..], 65),
+            (Some(200), Some(4), &[], 260),
+            (Some(200), None, &[], 260),
+            (Some(31), Some(1), &shorter, 32),
+            (None, Some(32), &[], 2080),
+            (None, Some(8), &["--embedding"], 520),
+            (None, Some(8), &["--reranking"], 520),
+            (None, Some(1), &["--embedding", "-ub", "64"], 65),
+            (None, None, &["-b", "64", "-np", "1"], 65),
+        ] {
+            let error = check(batch, parallel, extra).unwrap_err();
+            assert!(
+                error.contains(&format!("atch size of at least {needed} ")),
+                "{error}"
+            );
+        }
+        for (batch, parallel, extra) in [
+            (None, None, &[][..]),
+            (Some(65), Some(1), &[]),
+            (Some(260), Some(4), &[]),
+            (Some(260), None, &[]),
+            (Some(32), Some(1), &shorter),
+            (None, Some(31), &[]),
+            (None, Some(7), &["--embedding"]),
+            (None, Some(1), &["--embedding", "-ub", "65"]),
+            (None, Some(1), &["-ub", "64"]),
+            (None, None, &["-b", "64", "-np", "1", "-b", "65"]),
+        ] {
+            assert_eq!(check(batch, parallel, extra), Ok(()), "{batch:?}");
+        }
+        let small = AdvancedOptions {
+            batch_size: Some(64),
+            ..Default::default()
+        };
+        assert!(small.words(&catalog, [&[], &[]]).is_ok());
     }
 
     #[test]

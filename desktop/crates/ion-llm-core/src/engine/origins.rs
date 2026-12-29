@@ -64,8 +64,8 @@ pub(crate) const TOOLS_WARNING: &str = "warning: llama-server's tools, MCP serve
 /// llama-server options with one meaning for ion: their names, and the
 /// variables they are also read from.
 pub(crate) struct LlamaOptions {
-    names: &'static [&'static str],
-    variables: &'static [&'static str],
+    pub(super) names: &'static [&'static str],
+    pub(super) variables: &'static [&'static str],
 }
 
 /// The option for the pages it answers.

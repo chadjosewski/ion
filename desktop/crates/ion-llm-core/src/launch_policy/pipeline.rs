@@ -46,6 +46,8 @@ mod model_name_tests;
 #[cfg(test)]
 mod picture_file_tests;
 #[cfg(test)]
+mod repeated_text_tests;
+#[cfg(test)]
 mod thinking_tests;
 
 /// The most proposals one advisor's answer, and all the advisors' answers
@@ -885,6 +887,18 @@ async fn proposed_launch(
         Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
     })?;
     crate::engine::thinking::validate(resolved, &prepared, &request.config).map_err(|error| {
+        let text = error.to_string();
+        Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
+    })?;
+    crate::engine::repeated_text::validate(
+        resolved,
+        &prepared,
+        &request.config,
+        request.purpose != Purpose::Save,
+        deadline,
+    )
+    .await
+    .map_err(|error| {
         let text = error.to_string();
         Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
     })?;

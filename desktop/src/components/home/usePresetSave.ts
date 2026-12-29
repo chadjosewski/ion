@@ -2,39 +2,38 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { api, type ServerConfig } from "../../api/tauri";
 import { bindNotSavedText } from "../BindConfirmation";
 import { isBindConfirmation } from "../../lib/bindGuard";
-import { giveUpOf, type GiveUp } from "../../lib/cardCheck";
+import { giveUpOf, refusedText, type GiveUp } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { autoStartName, fileName, ownAutoStartPreset, setupId } from "../../lib/homeModel";
 import { isRefused, stableKey } from "../../lib/launchPolicy";
-import { useAppStore, type StartOutcome } from "../../store/appStore";
+import { useAppStore } from "../../store/appStore";
 import type { SaveTarget, useBindConfirmation } from "./useBindConfirmation";
+import type { CardOutcome } from "./useCardOutcome";
 
 /** The panel's saves of a preset and its Set as auto-start default, one at a time (`saving`), and
- *  what they leave to say: the note of a new default, and a save that was not made. A save writes the
- *  configuration of the click, and Home hears of it before the click that waited goes on. */
+ *  what they leave to say: the note of a new default, and a save that was not made, both of the row of
+ *  the click (`useCardOutcome`). A save writes the configuration of the click, and Home hears of it
+ *  before the click that waited goes on. */
 export function usePresetSave({
-  current, currentKey, currentRef, rowId, rowRef, presetId, setupName, cardRow, decisionKey, queue, bind,
-  setError, patchOutcome, showGiveUp, leaving, setDefault, onSaved, onCreated,
+  current, currentKey, currentRef, rowId, presetId, setupName, name: rowName, decisionKey, queue, bind,
+  outcome: cardOutcome, showGiveUp, leaving, setDefault, onSaved, onCreated,
 }: {
-  /** The panel's configuration, its `stableKey`, and the refs that hold the newest one and its row,
-   *  all of `useConfigDraft`. */
+  /** The panel's configuration, its `stableKey`, and the ref that holds the newest one, all of
+   *  `useConfigDraft`. */
   current: ServerConfig | null;
   currentKey: string;
   currentRef: RefObject<ServerConfig | null>;
   rowId: string | null;
-  rowRef: RefObject<string | null>;
-  /** The preset the row stands for, or null, and its name. */
+  /** The preset the row stands for, or null, its name, and what the user knows the row by. */
   presetId: string | null;
   setupName: string | null;
-  /** The row the card's errors belong to. */
-  cardRow: string;
+  name: string;
   /** What a kept refusal answers, from `cardCheck`. */
   decisionKey: string;
   queue: CheckQueue;
   bind: ReturnType<typeof useBindConfirmation>;
-  setError(text: string | null): void;
-  patchOutcome(patch: Partial<StartOutcome>): void;
+  outcome: CardOutcome;
   showGiveUp(giveUp: GiveUp): void;
   /** The card's own `leaving`, `setDefault`, `onSaved` and `onCreated`. */
   leaving: { onProceed(): void; onEditsSaved(): void } | null;
@@ -42,22 +41,15 @@ export function usePresetSave({
   onSaved(): void;
   onCreated?(id: string, from: string): void;
 }) {
+  const { setError, patchOutcome, report, tell, sameRow, sameConfig, clearLateWord } = cardOutcome;
   const pathsRevision = useAppStore((s) => s.pathsRevision);
-  const serverBusy = useAppStore((s) => s.serverBusy);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   // `follows`: it was set for a click that waited, and goes on with it to the clicked row.
   const [defaultNote, setDefaultNote] = useState<{ note: string | null; follows?: boolean } | null>(null);
   // The note of a new default belongs to the row it was set on.
   useEffect(() => { setDefaultNote((n) => (n?.follows ? { note: n.note } : null)); }, [rowId]);
-  // A save made on the row `from` whose bind confirmation came when it could no longer be asked there:
-  // said on whichever row shows, until the user has been back on that row (`back`) and left it, or
-  // saves, starts or stops anything.
-  const [notSaved, setNotSaved] = useState<{ text: string; from: string; back: boolean } | null>(null);
-  useEffect(() => {
-    setNotSaved((n) => (n === null ? null : n.from === rowId ? { ...n, back: true } : n.back ? null : n));
-  }, [rowId]);
-  useEffect(() => { if (saving || serverBusy) setNotSaved(null); }, [saving, serverBusy]);
+  useEffect(() => { if (saving) clearLateWord(); }, [saving]);
   // The configuration `key` of the row `rowId`, which a preset just saved holds, until the presets are
   // read again. A click that waits on those edits, from during the save or since, goes on: nothing is
   // lost. An edit made since is in no preset, so it is asked about.
@@ -70,6 +62,13 @@ export function usePresetSave({
   }, [savedEdits, leaving, rowId, currentKey]);
   const presetsRead = useAppStore((s) => s.presets);
   useEffect(() => { setSavedEdits(null); }, [presetsRead]);
+
+  /** A new default was set, with what is left to do for it. The row's own note, so on another row only
+   *  what is left to do is said: the list marks the default. */
+  const sayDefault = (note: string | null) => {
+    if (sameRow()) setDefaultNote({ note });
+    else if (note !== null) tell("late", "Auto-start default", `${rowName} is the auto-start default. ${note}`);
+  };
 
   /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
    *  default, set); false when it waits on a bind confirmation, was refused or failed. A confirmation
@@ -100,30 +99,31 @@ export function usePresetSave({
         : await api.createPreset(name, config.model_path, config.host, config.port, config, confirmed);
       if (isBindConfirmation(outcome)) {
         const now = useAppStore.getState();
-        if (rowRef.current === rowId && currentRef.current !== null && stableKey(currentRef.current) === configKey
+        if (sameRow() && currentRef.current !== null && stableKey(currentRef.current) === configKey
           && !now.pathsBusy && now.pathsRevision === st.pathsRevision) {
           bind.ask({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
         } else {
-          setNotSaved({ text: bindNotSavedText(name, config.host, config.port, setupName ?? fileName(config.model_path), target.asDefault), from: rowId, back: false });
+          tell("not-saved", "Not saved", bindNotSavedText(name, config.host, config.port, setupName ?? fileName(config.model_path), target.asDefault));
         }
         return false;
       }
       if (isRefused(outcome)) {
         const after = queue.answer("top")?.checkedAt ?? null;
+        const says = refusedText(`"${name}" was not saved`, outcome.decision);
         if (outcome.decision.transient) {
-          showGiveUp(giveUpOf(outcome.decision, after, configKey));
+          if (sameConfig()) showGiveUp(giveUpOf(outcome.decision, after, configKey));
+          else setError(says);
           queue.recheck("top");
         } else {
-          patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
+          report({ refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } }, says);
         }
-        bind.clear();
+        bind.clearOwn();
         return false;
       }
-      bind.clear();
+      bind.clearOwn();
       if (target.asDefault) {
         try {
-          const saved = await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!);
-          setDefaultNote({ note: saved.note });
+          sayDefault((await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!)).note);
         } catch (e) {
           setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
           onSaved();
@@ -168,8 +168,7 @@ export function usePresetSave({
     setError(null);
     setDefaultNote(null);
     try {
-      const saved = await api.setDefaultPreset(presetId);
-      setDefaultNote({ note: saved.note });
+      sayDefault((await api.setDefaultPreset(presetId)).note);
       onSaved();
     } catch (e) {
       setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
@@ -187,8 +186,11 @@ export function usePresetSave({
     const request = setDefault;
     if (!request || request.n === defaultsDone.current) return;
     defaultsDone.current = request.n;
-    if (request.rowId === rowId) void handleSetDefault();
+    if (request.rowId !== rowId) return;
+    // It is not done later, when another row may show.
+    if (savingRef.current) setError(`${rowName} was not set as the auto-start default: ion was still saving. Choose it again.`);
+    else void handleSetDefault();
   });
 
-  return { saving, defaultNote, notSaved, writePreset, handleUpdate, handleCreate, handleSetDefault };
+  return { saving, defaultNote, writePreset, handleUpdate, handleCreate, handleSetDefault };
 }

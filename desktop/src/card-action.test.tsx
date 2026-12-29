@@ -475,7 +475,7 @@ describe("a Settings conflict of an action", () => {
     expect(errorNotice()).toBeNull();
   });
 
-  it("writes nothing, and asks no more, for a choice made on a card that has no configuration", async () => {
+  it("is not asked on a card that has no configuration, and nothing is written there", async () => {
     vi.spyOn(api, "getSettings").mockResolvedValue(stored());
     const write = deferred<Settings>();
     const update = vi.spyOn(api, "updateSettings").mockReturnValueOnce(write.promise).mockImplementation(async (value) => value);
@@ -485,8 +485,10 @@ describe("a Settings conflict of an action", () => {
     await renderCard({ card: { kind: "running", owner: "external", rowId: null } });
     await act(async () => write.reject(conflictError));
     await flush();
-    await press("Use mine");
-    expect(conflictShown()).toBe(false);
+    expect(buttonNamed("Use mine")).toBeUndefined();
+    await renderCard({ card: configCard() });
+    expect(buttonNamed("Use mine")).toBeUndefined();
+    expect(errorNotice()).toContain("Nothing was changed: another window or program changed Context size in Settings.");
     expect(update).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().serverBusy).toBe(false);
   });

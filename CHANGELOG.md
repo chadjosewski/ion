@@ -17,6 +17,11 @@ All notable changes to ion are recorded here. The format follows
   its model, so that clients can send pictures (llama.cpp). ion checks the file
   before a start, and a delete names the presets that use it. There is no field
   on the screen yet. See [Picture file](docs/configuration.md#picture-file).
+- **Repeated text** on Runtime (llama.cpp), in place of the unavailable Draft
+  model row: can speed up answers that repeat text of the conversation, such as
+  code copied with one change. It can slow other answers down and takes some more
+  memory. Left blank, nothing changes. See
+  [Repeated text](docs/configuration.md#repeated-text).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
@@ -32,6 +37,24 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
+- In the server panel, an answer that comes after you chose another row stays with
+  the row you clicked. "Auto-Start Default Saved" no longer shows on another row,
+  and when a start or save did not happen, the panel says so and names its row.
+  Before, a failure or a question about network access could go missing. "Not
+  saved" also no longer goes missing while a server is being started or stopped.
+- A row you choose while a server starts stays chosen when that start succeeds.
+- When a decision action's change to Settings ends, or meets a change made
+  elsewhere, after you chose another row, it no longer changes or asks about that
+  row. The panel says what was not done. Only a build with a launch policy
+  extension could meet this.
+- The panel also says what did not happen when you choose another row and then come
+  back before the answer: a start, a save that a launch policy refused, or a change
+  by a decision action, of an edit that you dropped on the way, and a start of the previous configuration that
+  needs your confirmation. Before, nothing was said, or a Settings conflict was
+  asked about a configuration the action was not made for.
+- **Set as auto-start default** in a row's menu, chosen while ion is still saving,
+  now says that the default was not set. Before, nothing happened and nothing was
+  said.
 - Basics no longer cuts off its last fields. A launch policy's long message
   about the model, Host or Port, or the warning that Start reads a saved Extra
   arguments value differently, could push them out of the server panel. Each now
@@ -39,6 +62,9 @@ All notable changes to ion are recorded here. The format follows
 - A server whose model name looks like an option, such as `--alias -m`, no
   longer hides its model file from the check that keeps a model in use from
   being deleted.
+- On a Mac, `--kv-bits`, `--kv-group-size` and `--quantized-kv-start` in Extra
+  arguments are now refused before the start. The MLX server does not have them,
+  so a start with one of them always failed.
 
 ### Security
 

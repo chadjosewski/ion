@@ -1,6 +1,6 @@
 import { useEffect, useState, type JSX, type ReactNode } from "react";
 import { api, type AdvancedCapabilities, type AdvancedOptions, type RecordedPreset } from "../api/tauri";
-import { GENERATION_LABELS, generationKeys, placementKeys, RUNTIME_LABELS, type GenerationKey, type RuntimeKey } from "../lib/fieldLabels";
+import { GENERATION_LABELS, generationKeys, placementKeys, REPEATED_TEXT, RUNTIME_LABELS, type GenerationKey, type RuntimeKey } from "../lib/fieldLabels";
 import { FieldRow } from "./FieldRow";
 import { IntField, type IntBounds } from "./IntField";
 import { PlacementFields } from "./PlacementFields";
@@ -50,6 +50,7 @@ const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = 
   n_cpu_moe: { help: "Place expert weights within the first N model layers on the CPU.", bounds: { min: 0, max: 512 } },
   cpu_moe: { help: "Keep mixture-of-experts weights on the CPU. Leaving this unset inherits existing settings; it does not force GPU placement." },
   load_mode: { help: "How model weights are read into memory." },
+  spec_type: { help: "On can make answers that repeat text of the conversation faster, such as code copied with one change: the engine guesses the next words from text it has seen, and the model checks them. Other answers gain nothing, and can be slower while another request on the server repeats text. It takes more memory, more so with several parallel slots. Blank changes nothing. While the server runs, Observed request values on Live says whether the engine uses it." },
   temperature: { help: "Controls randomness. Lower values make output more predictable.", bounds: nonnegative },
   top_p: { help: "Keeps likely tokens up to this combined probability.", bounds: probability },
   top_k: { help: "Limits sampling to this many likely tokens. Zero disables this limit.", bounds: { min: 0, max: I32_MAX } },
@@ -65,7 +66,14 @@ const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = 
 };
 /** The fields only llama.cpp has. An engine build without the option has no row for it, unless a value
  *  is set, which can then only be cleared. Their help is ion's own: the engine's assumes its flags. */
-const thinkingKeys: ReadonlySet<Key> = new Set<Key>(["reasoning", "reasoning_budget"]);
+const llamaKeys: ReadonlySet<Key> = new Set<Key>(["reasoning", "reasoning_budget", "spec_type"]);
+
+/** A saved value as a disabled field shows it. */
+function savedText(key: Key, current: AdvancedOptions[Key] | null): string | number {
+  if (key === "spec_type" && current === REPEATED_TEXT) return "On";
+  if (typeof current === "boolean") return current ? "On" : "Off";
+  return Array.isArray(current) ? current.join(", ") : current ?? "";
+}
 
 /** What a thinking limit does beside the Thinking choice when that is not what the two fields seem to
  *  say. The words that matter come first: a narrow panel cuts the rest until the note has the focus. */
@@ -256,22 +264,22 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
         // Until the engine answers, the rows show as disabled blanks so the layout holds still.
         const known = capabilities !== null;
         const supported = known && Object.hasOwn(capabilities, key);
-        const thinking = thinkingKeys.has(key);
+        const llamaOnly = llamaKeys.has(key);
         const hasSwitch = !known || Object.hasOwn(capabilities, "reasoning");
         const note = key === "reasoning_budget" && hasSwitch ? limitNote(value ?? {}) : null;
         // The only limits an older build takes; none are named by one that takes any.
         const limits = key === "reasoning_budget" ? (capabilities?.[key] ?? []).map(Number) : [];
         const range = bounds && limits.length > 0 ? { ...bounds, min: Math.min(...limits), max: Math.max(...limits) } : bounds;
         const own = key === "reasoning_budget" ? limitHelp(hasSwitch, limits.length > 0) : help;
-        if (thinking && current == null && !(known ? supported : llama)) return null;
+        if (llamaOnly && current == null && !(known ? supported : llama)) return null;
         const descriptionId = `${id}-help`;
         const helpText: ReactNode = !known ? own
-          : supported ? ((!thinking && details[key]?.description) || own)
+          : supported ? ((!llamaOnly && details[key]?.description) || own)
           : key === "n_cpu_moe" ? "Unavailable for this engine build; support or build qualification has not been established." : "The selected engine does not advertise support for this setting.";
         const extra = supported ? extraHelp(key) : null;
         const tip = extra ? <>{helpText}<br /><br />{extra}</> : helpText;
         const control = !known || !supported ? (
-          <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : Array.isArray(current) ? current.join(", ") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
+          <input id={id} value={savedText(key, current)} disabled readOnly aria-describedby={descriptionId}
             className={`${CONTROL} opacity-50`} />
         ) : key === "stop_strings" ? (
           <StopStrings key={resetCounts[key] ?? 0} id={id} label={label} describedBy={descriptionId} value={value?.stop_strings ?? []}
@@ -303,10 +311,20 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
             <option value="on">On</option>
             <option value="off">Off</option>
           </select>
+        ) : key === "spec_type" ? (
+          <select id={id} aria-describedby={descriptionId} value={value?.spec_type ?? ""} disabled={disabled}
+            onChange={event => change(key, event.currentTarget.value || null)}
+            className={`${CONTROL} max-h-[30px]`}>{/* as high as a text field, so Runtime keeps its height */}
+            <option value="">No preset override</option>
+            {value?.spec_type && value.spec_type !== REPEATED_TEXT && (
+              <option value={value.spec_type} disabled>{value.spec_type} (unavailable)</option>
+            )}
+            <option value={REPEATED_TEXT}>On</option>
+          </select>
         ) : range ? (
           <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={range} value={typeof current === "number" ? current : null}
             onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
-            mark={note} tone="note" clamp={thinking}
+            mark={note} tone="note" clamp={llamaOnly}
             placeholder="No preset override" />
         ) : (
           <select id={id} aria-describedby={descriptionId} value={typeof current === "string" || typeof current === "number" ? current : ""} disabled={disabled}
@@ -338,13 +356,6 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
           </FieldRow>
         );
       })}
-      {title === "Runtime" && (
-        <FieldRow label="Draft model" htmlFor="advanced-draft-model" descriptionId="advanced-draft-model-help"
-          help="ion cannot yet verify that the target and draft models are compatible and have enough memory to run together.">
-          <input id="advanced-draft-model" value="Unavailable" disabled readOnly aria-describedby="advanced-draft-model-help"
-            className={`${CONTROL} opacity-50`} />
-        </FieldRow>
-      )}
     </fieldset>
   );
 }

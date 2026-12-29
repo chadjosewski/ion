@@ -14,6 +14,10 @@ pub enum RequestObservations {
     Available {
         server_id: u64,
         slots: Vec<SlotObservation>,
+        /// Whether the engine guesses ahead (`--spec-type`). It may start
+        /// without it, for example with an embedding model. None when it
+        /// does not say so for every slot alike.
+        speculative: Option<bool>,
     },
     Unavailable {
         server_id: u64,
@@ -98,13 +102,17 @@ pub async fn get_request_observations(
         }
         Ok(parse(&reply.body).map_or_else(
             || unavailable(server_id),
-            |slots| RequestObservations::Available { server_id, slots },
+            |(slots, speculative)| RequestObservations::Available {
+                server_id,
+                slots,
+                speculative,
+            },
         ))
     }
 }
 
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-fn parse(bytes: &[u8]) -> Option<Vec<SlotObservation>> {
+fn parse(bytes: &[u8]) -> Option<(Vec<SlotObservation>, Option<bool>)> {
     if bytes.len() > BODY_LIMIT {
         return None;
     }
@@ -178,7 +186,12 @@ fn parse(bytes: &[u8]) -> Option<Vec<SlotObservation>> {
             values,
         });
     }
-    Some(result)
+    let speculative = rows
+        .iter()
+        .map(|row| row.get("speculative").and_then(serde_json::Value::as_bool))
+        .reduce(|all, one| all.filter(|_| all == one))
+        .flatten();
+    Some((result, speculative))
 }
 
 #[cfg(test)]
@@ -186,7 +199,7 @@ mod tests {
     use super::*;
     #[test]
     fn filters_debug_text_and_labels_active_previous_and_unused() {
-        let slots = parse(br#"[
+        let (slots, _) = parse(br#"[
           {"id":0,"n_ctx":4096,"is_processing":true,"prompt":"SECRET","generated":"SECRET","params":{"temperature":0.7,"seed":5,"stop":["SECRET"],"grammar":"SECRET"}},
           {"id":1,"n_ctx":4096,"is_processing":false,"params":{"top_p":0.9}},
           {"id":2,"n_ctx":4096,"is_processing":false}
@@ -200,9 +213,40 @@ mod tests {
         assert_eq!(slots[0].values.len(), 2);
     }
 
+    /// `GET /slots` of b12110, started with `--spec-type ngram-mod`. The
+    /// second had an embedding model, so it runs without the guesses.
+    #[test]
+    fn says_whether_the_engine_guesses_ahead_only_when_it_says_so_itself() {
+        let speculative = |body: &str| parse(body.as_bytes()).unwrap().1;
+        assert_eq!(
+            speculative(include_str!("fixtures/slots-b12110.json")),
+            Some(true)
+        );
+        assert_eq!(
+            speculative(include_str!("fixtures/slots-b12110-embedding.json")),
+            Some(false)
+        );
+        let slots = |said: [&str; 2]| {
+            let row = |id, said| format!(r#"{{"id":{id},"n_ctx":10,"is_processing":false{said}}}"#);
+            speculative(&format!("[{},{}]", row(0, said[0]), row(1, said[1])))
+        };
+        let (on, off) = (r#","speculative":true"#, r#","speculative":false"#);
+        assert_eq!(slots([on, on]), Some(true));
+        assert_eq!(slots([off, off]), Some(false));
+        for unclear in [
+            ["", ""],
+            [on, ""],
+            ["", on],
+            [on, off],
+            [r#","speculative":"true""#, on],
+        ] {
+            assert_eq!(slots(unclear), None, "{unclear:?}");
+        }
+    }
+
     #[test]
     fn preserves_numeric_request_values_and_checks_predict_alias() {
-        let slots = parse(br#"[{"id":0,"n_ctx":4096,"is_processing":true,"params":{"temperature":-1,"seed":4294967295,"n_predict":-2}}]"#).unwrap();
+        let (slots, _) = parse(br#"[{"id":0,"n_ctx":4096,"is_processing":true,"params":{"temperature":-1,"seed":4294967295,"n_predict":-2}}]"#).unwrap();
         assert_eq!(slots[0].values["max_tokens"].as_i64(), Some(-2));
         assert_eq!(slots[0].values["temperature"].as_i64(), Some(-1));
         assert!(parse(br#"[{"id":0,"n_ctx":4096,"is_processing":false,"params":{"max_tokens":1,"n_predict":2}}]"#).is_none());
