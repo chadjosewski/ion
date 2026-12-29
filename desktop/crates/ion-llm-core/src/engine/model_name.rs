@@ -128,7 +128,7 @@ fn holds_a_name(text: &str) -> bool {
                 .iter()
                 .find_map(|key| keys.get(key))
         })
-        .any(|names| names.split(',').any(|name| !name.trim().is_empty()))
+        .any(|names| names.split(',').any(|name| !name.trim_matches(BLANKS).is_empty()))
 }
 
 #[cfg(test)]
@@ -247,6 +247,8 @@ mod tests {
             // A comment after the value, or after a section's name.
             "alias = other ; note",
             "alias = other#note",
+            // The engine drops only ASCII blanks around a name.
+            "alias = \u{a0}",
             "[m]\nctx-size = 1\n[*] ; every model\nalias = other",
             "[*] ; not [m]\nalias = other",
             // Any line ending, and blanks before a section's name.
