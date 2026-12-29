@@ -195,6 +195,9 @@ The engine's own option, `--cors-origins` for llama-server or
 takes the place of the addresses in Settings; `*` there allows any page. So do
 `LLAMA_ARG_CORS_ORIGINS` and a llama.cpp `config.ini` that sets the pages. A
 launch policy extension cannot set the pages, in the launch or in Settings.
+When an extension has stopped the auto-start server, changing the pages does not
+end that stop, as changing another argument would: use **Acknowledge stop** in
+**Settings → Auto-start on login**.
 
 llama-server limits itself to pages of this computer when its server tools or
 MCP servers are on (`--tools`, `--mcp-servers-config`) and nothing names the
