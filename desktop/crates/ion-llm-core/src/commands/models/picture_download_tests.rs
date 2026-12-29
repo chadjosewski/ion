@@ -871,6 +871,8 @@ async fn a_downloaded_picture_file_is_offered_with_the_delete_of_the_last_model(
 
 /// The user's own model under the repository's name leaves its name to the
 /// download and stays: the picture file is for it too once it is taken back.
+/// macOS lists MLX folders only, so there no GGUF model is deleted.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn a_model_the_download_set_aside_keeps_the_picture_file() {
     use super::delete_plan::{apply_reviewed, plan, Also};
