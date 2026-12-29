@@ -134,6 +134,8 @@ export interface AdvancedOptions {
   cache_ram_mib?: number;
   context_checkpoints?: number;
   stop_strings?: string[];
+  /** The model name clients see; blank or absent, they see the model file's path. */
+  model_alias?: string;
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */

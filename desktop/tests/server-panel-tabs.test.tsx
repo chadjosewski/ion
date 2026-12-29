@@ -10,7 +10,7 @@ import { useAppStore } from "../src/store/appStore";
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null) }));
 
-it("reads the engine's options once, on the first field tab opened, and keeps drafts across tab switches", async () => {
+it("reads the engine's options once, on the first tab that needs them, and keeps drafts across tab switches", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const capabilities = vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue({ batch_size: [], top_p: [], devices: [], tensor_split: [], main_gpu: [] });
   const details = vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({});
@@ -38,7 +38,8 @@ it("reads the engine's options once, on the first field tab opened, and keeps dr
   };
   try {
     await act(async () => { root.render(<Harness />); queue.setConfigs([{ id: "top", config }]); });
-    expect(capabilities).not.toHaveBeenCalled();
+    // Basics needs them for Model name.
+    expect(capabilities).toHaveBeenCalledTimes(1);
     expect(devices).not.toHaveBeenCalled();
 
     await open("Runtime");

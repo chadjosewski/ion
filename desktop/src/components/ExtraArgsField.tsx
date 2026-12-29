@@ -9,7 +9,7 @@ export const QUOTING_HINT =
 
 /** A placeholder that shows both kinds of quoting. */
 export const EXTRA_ARGS_EXAMPLE =
-  `e.g. --alias "Llama 3.3 70B" --chat-template-kwargs '{"enable_thinking":false}'`;
+  `e.g. --chat-template-file "my template.jinja" --chat-template-kwargs '{"enable_thinking":false}'`;
 
 /** The backend's answer for this input, or null while a check is pending. */
 function useExtraArgsCheck(text: string) {

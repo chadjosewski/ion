@@ -2809,6 +2809,32 @@ mod tests {
     }
 
     #[test]
+    fn a_named_model_is_in_use_by_the_server_that_runs_it_whatever_its_name() {
+        let root = TempDir::new("named-model-use");
+        let path = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+        let (model, other) = (path("a.gguf"), path("other.gguf"));
+        for name in ["short", "-m", &format!("--model={other}"), &other] {
+            let cmd = ["llama-server", "--model", &model, "--alias", name];
+            let ion = managed(ServerPhase::Ready, &cmd);
+            let external = [ModelProcess {
+                name: "llama-server.exe".into(),
+                pid: 5678,
+                files: loaded_files(&cmd.map(String::from), None),
+            }];
+            let none = ManagedModels::default();
+            assert!(refuse_serving_model(&model, &ion, &[]).is_err(), "{name}");
+            assert!(
+                refuse_serving_model(&model, &none, &external).is_err(),
+                "{name}"
+            );
+            assert!(
+                refuse_serving_model(&other, &ion, &external).is_ok(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn settings_that_name_a_file_are_reported_once_and_never_as_a_server() {
         let (_dir, root) = crate::paths::root_tests::temp_root("settings-files");
         let models = TempDir::new("settings-files-models");
@@ -2926,6 +2952,8 @@ mod tests {
         let forking = crate::commands::server::FORKS.blocking_read();
         let mut child = cmd
             .args(["--draft-model", "draft.gguf"])
+            // A model name with quotes and spaces, which names no file.
+            .args(["--alias", r#"--draft-model=a "b" other.gguf"#])
             .current_dir(root.path())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())

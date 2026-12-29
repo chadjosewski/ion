@@ -123,9 +123,29 @@ Each setup:
 | `created_at` | number | Seconds since 1970 (UTC). |
 | `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
-| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`. |
+| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
+
+## Model name
+
+llama.cpp only. The name clients see for the model, in `/v1/models` and in each
+answer. With the field blank they see what llama-server shows by itself: the
+model file's path, with its folders. The name changes only what clients see:
+ion still knows the model by its file, for the running server on Home, for
+deletes and for auto-start.
+
+- Each setup has its own name. Settings has no default, because one name for
+  every model would be wrong.
+- Spaces around the name are dropped. A comma is refused, because llama-server
+  would read it as several names and show the first in alphabetical order.
+- llama-server adds up the names it is given, so a server with a Model name must
+  get no other. `--alias` or `-a` in Extra arguments as well is refused. A
+  `LLAMA_ARG_ALIAS` environment variable is left out of that launch. A
+  llama.cpp `config.ini` that names the model stops Check and Start until its
+  `alias` (or `a`, `LLAMA_ARG_ALIAS`) line is removed or Model name is cleared.
+- The field shows when the engine build lists `--alias`. With another build, a
+  name that is already set can only be cleared.
 
 ## Extra arguments
 

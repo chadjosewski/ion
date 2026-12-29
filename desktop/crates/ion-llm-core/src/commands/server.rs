@@ -833,17 +833,19 @@ pub(crate) async fn check_config(
         .decision)
 }
 
-/// `check_config`, also returning what the desktop shows beside the
-/// decision: the proposals ion applied and the launch record the
-/// admission providers decided on, when the check got that far.
-fn requires_placement_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
+/// Whether an option needs more of this computer than the engine's option
+/// list: its devices, its environment or the engine's own files.
+fn requires_launch_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
     purpose != Purpose::Save
         && config
             .advanced
             .as_deref()
-            .is_some_and(crate::engine::advanced::AdvancedOptions::needs_placement_check)
+            .is_some_and(|options| options.needs_placement_check() || options.model_alias.is_some())
 }
 
+/// `check_config`, also returning what the desktop shows beside the
+/// decision: the proposals ion applied and the launch record the
+/// admission providers decided on, when the check got that far.
 pub(crate) async fn check_config_detailed(
     ext: &crate::launch_policy::Extensions,
     root: &DataRoot,
@@ -863,7 +865,7 @@ pub(crate) async fn check_config_detailed(
             return Ok(pipeline::Checked::only(refusal));
         }
     }
-    if !ext.wants_grammar() && !requires_placement_resolution(&config, purpose) {
+    if !ext.wants_grammar() && !requires_launch_resolution(&config, purpose) {
         if config.advanced.is_some() {
             let root = root.clone();
             tokio::task::spawn_blocking(move || {
@@ -3022,7 +3024,7 @@ mod tests {
             serde_json::json!({"model_path":"missing.gguf","host":"127.0.0.1","port":8080}),
         )
         .unwrap();
-        assert!(!requires_placement_resolution(&config, Purpose::Check));
+        assert!(!requires_launch_resolution(&config, Purpose::Check));
         for field in [
             serde_json::json!({"devices":["none"]}),
             serde_json::json!({"tensor_split":[0.0]}),
@@ -3032,10 +3034,11 @@ mod tests {
             serde_json::json!({"n_cpu_moe":1}),
             serde_json::json!({"cache_type_v":"q8_0"}),
             serde_json::json!({"flash_attention":"off"}),
+            serde_json::json!({"model_alias":"x"}),
         ] {
             config.advanced = Some(Box::new(serde_json::from_value(field).unwrap()));
-            assert!(requires_placement_resolution(&config, Purpose::Check));
-            assert!(!requires_placement_resolution(&config, Purpose::Save));
+            assert!(requires_launch_resolution(&config, Purpose::Check));
+            assert!(!requires_launch_resolution(&config, Purpose::Save));
         }
     }
 

@@ -1284,7 +1284,7 @@ impl InferenceEngine for LlamaCpp {
             .metrics
             .then(|| add_metrics(&mut groups, grammar.as_deref()))
             .flatten();
-        let inherited = inherited_env(Self::KIND, env::vars_os());
+        let mut inherited = inherited_env(Self::KIND, env::vars_os());
         let config_files: Vec<(PathBuf, bool)> =
             llama_config_candidates(cfg!(windows), |name| env::var_os(name))
                 .into_iter()
@@ -1325,6 +1325,8 @@ impl InferenceEngine for LlamaCpp {
         let mut notes = launch_notes(&binary);
         notes.extend(router_child_notes(|name| env::var_os(name)));
         notes.extend(metrics_note);
+        let mut env = platform_env();
+        super::model_name::own(config, &mut env, &mut inherited);
         Ok(Resolved {
             preset: crate::commands::presets::recorded_preset(root, config),
             engine: Self::KIND,
@@ -1332,7 +1334,7 @@ impl InferenceEngine for LlamaCpp {
             program_source: Some(binary.source.label().into()),
             groups,
             extra_at,
-            env: platform_env(),
+            env,
             inherited,
             config_files,
             notes,
@@ -2440,6 +2442,90 @@ mod tests {
         assert_eq!(named(&[], true), kept_out);
         let variable = ("LLAMA_ARG_TOOLS".to_string(), "all".to_string());
         assert_eq!(named(&[variable], false), kept_out);
+    }
+
+    /// In a process of its own, whose environment names the model.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_model_name_reaches_the_launch_and_takes_the_variables_name_out_of_it() {
+        const HELP: &str = include_str!("fixtures/llama-server-help-master.txt");
+        const MARKER: &str = "ION_TEST_MODEL_NAME_ROOT";
+        const TEST: &str = "engine::llamacpp::tests::a_model_name_reaches_the_launch_and_takes_the_variables_name_out_of_it";
+        let Some(dir) = env::var_os(MARKER).map(PathBuf::from) else {
+            let _forks = crate::commands::server::FORKS.blocking_read();
+            let dir = TempDir::new("model-name-launch");
+            let status = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(MARKER, dir.path())
+                .env("LLAMA_ARG_ALIAS", "other")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        let bin = dir.join(SERVER_EXE);
+        for file in [&bin, &dir.join("model.gguf")] {
+            fs::write(file, b"fixture").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let root = crate::paths::root_tests::fixed(&dir);
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": bin, "recommended_flags": false });
+        fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        // The engine's option list, as if ion had read it.
+        let grammar = Arc::new(OptionGrammar::from_help(HELP).unwrap());
+        let probe = Probe {
+            catalog: super::super::advanced::Catalog::llama(HELP, Arc::clone(&grammar)),
+            grammar: Some(grammar),
+            ..Probe::default()
+        };
+        let meta = fs::metadata(&bin).unwrap();
+        let known = (meta.modified().ok(), meta.len(), probe, None);
+        let cache = FLAG_CACHE.get_or_init(Default::default);
+        cache.lock().unwrap().insert(bin, known);
+
+        let launch = |advanced: serde_json::Value| {
+            let mut config = server_config(None);
+            config.model_path = dir.join("model.gguf").to_string_lossy().into_owned();
+            config.advanced = serde_json::from_value(advanced).unwrap();
+            let options = ResolveOptions {
+                mode: ResolveMode::Check,
+                want_grammar: true,
+                root: root.clone(),
+                deadline: None,
+            };
+            super::super::launch::assemble(&LlamaCpp::resolve_launch(&config, options).unwrap())
+        };
+        let name = |launch: &super::super::launch::PreparedLaunch| {
+            let command = launch.command.as_std();
+            let args: Vec<_> = command.get_args().collect();
+            let given = args.iter().position(|arg| *arg == "--alias");
+            let removed = command
+                .get_envs()
+                .any(|(name, value)| name == "LLAMA_ARG_ALIAS" && value.is_none());
+            (given.map(|at| args[at + 1].to_owned()), removed)
+        };
+        let named = launch(serde_json::json!({ "model_alias": " My model " }));
+        assert_eq!(name(&named), (Some("My model".into()), true));
+        let unset = launch(serde_json::Value::Null);
+        assert_eq!(name(&unset), (None, false));
+        // A blank name is no change at all.
+        for blank in ["", "  "] {
+            let blank = launch(serde_json::json!({ "model_alias": blank }));
+            assert_eq!(blank.record, unset.record);
+        }
+        let print = |launch: &super::super::launch::PreparedLaunch| {
+            let none = Default::default();
+            crate::launch_policy::stop_record::launch_fingerprint(&launch.record, &none, &none)
+        };
+        let other = launch(serde_json::json!({ "model_alias": "other" }));
+        assert_ne!(print(&named), print(&unset));
+        assert_ne!(print(&named), print(&other));
     }
 
     #[test]

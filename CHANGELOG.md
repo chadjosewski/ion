@@ -8,6 +8,8 @@ All notable changes to ion are recorded here. The format follows
 
 ### Added
 
+- **Model name** on Basics in Home's server panel (llama.cpp): the name clients
+  see for the model. Left blank, they see the model file's path, as before.
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
@@ -27,6 +29,9 @@ All notable changes to ion are recorded here. The format follows
   about the model, Host or Port, or the warning that Start reads a saved Extra
   arguments value differently, could push them out of the server panel. Each now
   takes one line; point at it, or move to it with the Tab key, to read all of it.
+- A server whose model name looks like an option, such as `--alias -m`, no
+  longer hides its model file from the check that keeps a model in use from
+  being deleted.
 
 ### Security
 
