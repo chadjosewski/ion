@@ -234,9 +234,9 @@ Pictures come from whoever can use the server. ion checks none of them; the
 engine reads them. An address in a request (`http://` or `https://`) makes the
 server fetch it, at most 10 MB in 10 seconds, also from your own network. Data
 that it cannot read as a picture goes to `ffprobe`, when that program is
-installed. Files on this computer cannot be asked for: ion does not offer
-`--media-path`, without which llama-server refuses them. Let only people you
-trust use such a server.
+installed. A request cannot name a file on this computer: llama-server refuses
+that without `--media-path`, which ion does not offer. Leave it out of Extra
+arguments, and let only people you trust use such a server.
 
 ## Extra arguments
 
