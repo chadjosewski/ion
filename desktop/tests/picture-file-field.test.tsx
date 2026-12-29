@@ -165,7 +165,7 @@ it("holds Start and saves while a typed path is not a full one, for the computer
 });
 
 it("keeps a saved file that is gone in sight, with the refusal, until it is removed", async () => {
-  const text = `The picture file is missing: ${ELSEWHERE}. Put it back, or take it out of this setup.`;
+  const text = `The picture file is missing: ${ELSEWHERE}. Put it back, or set Picture file to None.`;
   const check = { outcome: "refuse", transient: false, blocks_save: false, headline: text, findings: [{ field: "advanced/mmproj", text }], actions: [], working: [] } as unknown as LaunchCheck;
   await render({ mmproj: ELSEWHERE }, { check });
   expect([field()!.value, field()!.selectedOptions[0].textContent, alertText(), field()!.getAttribute("aria-invalid")]).toEqual([ELSEWHERE, "mmproj-old.gguf", text, "true"]);

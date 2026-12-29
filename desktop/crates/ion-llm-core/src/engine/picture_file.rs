@@ -228,7 +228,7 @@ fn problem(path: &Path, model: Option<&Path>) -> Option<String> {
     let facts = match picture::read(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Some(format!(
-                "The picture file is missing: {shown}. Put it back, or take it out of this setup."
+                "The picture file is missing: {shown}. Put it back, or set Picture file to None."
             ));
         }
         Err(error) => {
