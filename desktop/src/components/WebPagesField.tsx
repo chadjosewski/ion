@@ -3,14 +3,14 @@ import { api } from "../api/tauri";
 import { useShortWindow } from "../lib/shortWindow";
 import { FullText } from "./ui/FullText";
 
-export const WEB_PAGES_HINT = "No other web page can read the answers. Name one here to allow it.";
+export const WEB_PAGES_HINT = "No other page can read the answers unless named here.";
 
 /** The web pages that may read the engine's answers, as one line of addresses.
  *  The backend says why a value cannot be saved; when it does not answer, the
- *  save still checks. The line under the field is one line high in a short
- *  window and two in a taller one, the whole text on focus. */
+ *  save still checks. The explanation shares the label's line, so the field is
+ *  as high as the ones beside it; only a problem takes a line under it (up to
+ *  two in a taller window), the whole text on focus. */
 export function WebPagesField({ id, value, onChange, onValidity }: {
-  /** The input's id, for its label. */
   id: string;
   value: string | null;
   onChange: (value: string | null) => void;
@@ -39,6 +39,10 @@ export function WebPagesField({ id, value, onChange, onValidity }: {
 
   return (
     <>
+      <div className="mb-1.5 flex items-baseline gap-2 text-[11px] short:mb-0.5">
+        <label htmlFor={id} className="shrink-0 text-zinc-400">Allowed web pages</label>
+        <span id={`${id}-hint`} className="min-w-0 text-[10px] text-zinc-500"><FullText stop="cut" text={WEB_PAGES_HINT} /></span>
+      </div>
       <input
         id={id}
         type="text"
@@ -47,13 +51,14 @@ export function WebPagesField({ id, value, onChange, onValidity }: {
         spellCheck={false}
         onChange={(e) => onChange(e.target.value || null)}
         aria-invalid={problem !== null}
-        aria-describedby={`${id}-message`}
+        aria-describedby={problem ? `${id}-hint ${id}-problem` : `${id}-hint`}
         className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 short:py-1 text-xs mono ${problem ? "border-rose-500/50" : "border-zinc-800"}`}
       />
-      <div id={`${id}-message`} data-field-alert={problem ? true : undefined}
-        className={`text-[10px] mt-1 short:mt-0.5 ${problem ? "text-rose-400" : "text-zinc-400"}`}>
-        <FullText lines={short ? 1 : 2} text={problem ?? WEB_PAGES_HINT} />
-      </div>
+      {problem && (
+        <div id={`${id}-problem`} data-field-alert className="text-[10px] mt-1 short:mt-0.5 text-rose-400">
+          <FullText lines={short ? 1 : 2} text={problem} />
+        </div>
+      )}
     </>
   );
 }

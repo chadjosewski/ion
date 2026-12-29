@@ -165,16 +165,16 @@ it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const said = () => document.getElementById(input.getAttribute("aria-describedby")!)?.textContent;
-  expect(said()).toBe(WEB_PAGES_HINT);
+  const said = () => input.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent);
+  expect(said()).toEqual([WEB_PAGES_HINT]);
 
   await type("localhost:3000");
-  expect(said()).toBe(problem);
+  expect(said()).toEqual([WEB_PAGES_HINT, problem]);
   expect(input.getAttribute("aria-invalid")).toBe("true");
   expect(saveButton().disabled).toBe(true);
 
   await type("http://localhost:3000");
-  expect(said()).toBe(WEB_PAGES_HINT);
+  expect(said()).toEqual([WEB_PAGES_HINT]);
   expect(saveButton().disabled).toBe(false);
   await act(async () => { saveButton().click(); });
   expect(save.mock.calls[0][0].allowed_web_pages).toBe("http://localhost:3000");

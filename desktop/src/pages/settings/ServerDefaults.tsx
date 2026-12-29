@@ -74,7 +74,6 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
               />
             </div>
             <div className="min-w-0">
-              <label htmlFor="allowed-web-pages" className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Allowed web pages</label>
               <WebPagesField
                 id="allowed-web-pages"
                 value={settings.allowed_web_pages}
