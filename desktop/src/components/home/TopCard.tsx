@@ -57,7 +57,7 @@ import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, useA
 import { MeasurePanel } from "./MeasurePanel";
 import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
-import { RequestObservations } from "./RequestObservations";
+import { asksForRepeatedText, RequestObservations } from "./RequestObservations";
 import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
 import { useAskingReport, useBindConfirmation, type SaveTarget } from "./useBindConfirmation";
 import { useCardCheck } from "./useCardCheck";
@@ -1614,13 +1614,14 @@ export function TopCardContainer(props: {
   // configuration card, the running server's request values while ion's own server runs. None:
   // no Live tab.
   const diagnosticsShown = owner === "managed" && engine === "llamacpp";
+  const requestValues = requestsShown ? <RequestObservations serverId={server.id} repeatedText={asksForRepeatedText(server.launch)} /> : null;
   const live = card.kind === "running" ? (progress !== null || diagnosticsShown || requestsShown ? (
     <>
       {progress}
       {diagnosticsShown && <ServingDiagnostics />}
-      {requestsShown && <RequestObservations serverId={server.id} />}
+      {requestValues}
     </>
-  ) : null) : requestsShown ? <RequestObservations serverId={server.id} /> : null;
+  ) : null) : requestValues;
   const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
   // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
   // panel; the engine's supported options are read once, when a tab that needs them first opens
@@ -1661,7 +1662,7 @@ export function TopCardContainer(props: {
   const advancedShown = current !== null && (isLlama || isMlx);
   const fields = {
     basics,
-    runtime: advancedShown ? <RuntimeFields {...advancedProps} advanced={advanced} placement={false} /> : null,
+    runtime: advancedShown ? <RuntimeFields {...advancedProps} advanced={advanced} llama={isLlama} placement={false} /> : null,
     generation: advancedShown ? <GenerationFields {...advancedProps} advanced={advanced} llama={isLlama} /> : null,
     placement: advancedShown ? <PlacementGroupFields {...advancedProps} advanced={advanced} /> : null,
   };

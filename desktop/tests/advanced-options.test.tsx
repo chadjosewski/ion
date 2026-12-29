@@ -138,7 +138,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(27);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(26);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -381,23 +381,10 @@ it("retains an unavailable saved first-N override with a build qualification exp
   expect(changed).not.toHaveBeenCalled();
 });
 
-it.each([{}, { temperature: [] }])("shows Draft model as unavailable without changing configuration for catalog %j", async caps => {
-  const changed = await renderFields(caps, { temperature: 0.5 });
-  const input = container.querySelector<HTMLInputElement>("#advanced-draft-model");
-  expect(input).not.toBeNull();
-  expect(input!.disabled).toBe(true);
-  expect(input!.readOnly).toBe(true);
-  expect(container.querySelector('label[for="advanced-draft-model"]')!.textContent).toBe("Draft model");
-  expect(input!.closest("fieldset")!.querySelector("legend")!.textContent).toBe("Runtime · needs restart");
-  const help = document.getElementById(input!.getAttribute("aria-describedby")!);
-  expect(help!.textContent).toContain("cannot yet verify that the target and draft models are compatible");
-  expect(help!.textContent).toContain("enough memory to run together");
-  await act(async () => {
-    input!.click();
-    input!.dispatchEvent(new Event("input", { bubbles: true }));
-    input!.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(changed).not.toHaveBeenCalled();
-  expect(container.querySelector<HTMLInputElement>("#advanced-temperature")!.value).toBe("0.5");
-  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+it("offers no draft model: Runtime's last row is Repeated text", async () => {
+  await renderFields({ load_mode: ["mmap"], spec_type: ["ngram-mod"] });
+  const runtime = [...container.querySelectorAll("fieldset")].find(group => group.querySelector("legend")!.textContent!.startsWith("Runtime"))!;
+  const labels = [...runtime.querySelectorAll("[data-field-row] label")].map(label => label.textContent);
+  expect(labels.at(-1)).toBe("Repeated text");
+  expect(container.textContent).not.toContain("Draft model");
 });

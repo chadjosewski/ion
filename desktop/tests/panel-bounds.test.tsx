@@ -7,7 +7,7 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type AdvancedOptions, type ControlGroup, type Decision, type DecisionAction, type ExtensionValues, type LaunchCheck, type ServerConfig, type StopReason } from "../src/api/tauri";
-import { GenerationFields } from "../src/components/AdvancedOptionsFields";
+import { GenerationFields, RuntimeFields } from "../src/components/AdvancedOptionsFields";
 import { DecisionPanel, RestartPreview, StopReasonPanel } from "../src/components/DecisionPanel";
 import { ExtensionControlsView } from "../src/components/ExtensionControls";
 import { CONTROLS_PANEL, defaultSavedNotice, NOTICE_RANK, TopCardContainer, TopCardView, type Notice } from "../src/components/home/TopCard";
@@ -584,5 +584,35 @@ describe("Generation in its worst state", () => {
     expect(input.parentElement!.className).toContain("flex-[3_1_0%]");
     await act(async () => { note.focus(); });
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(NOTE);
+  });
+});
+
+describe("Runtime in its worst state", () => {
+  // Measured as Generation is: llama.cpp's fifteen rows leave room for one more in a window 696 px high
+  // and in one 978 px high; a second needs a new measurement.
+  const MOST_ROWS = 16;
+  const values: AdvancedOptions = {
+    batch_size: 2048, ubatch_size: 512, flash_attention: "on", cache_type_k: "q8_0", cache_type_v: "q8_0", cache_ram_mib: 8192, context_checkpoints: 8,
+    parallel: 2, kv_unified: true, kv_unified_per_slot: 32768, split_mode: "layer", n_cpu_moe: 8, cpu_moe: true, load_mode: "mmap", spec_type: "ngram-mod",
+  };
+  const NAMED: Record<string, string[]> = {
+    flash_attention: ["on"], cache_type_k: ["q8_0"], cache_type_v: ["q8_0"], split_mode: ["layer"], load_mode: ["mmap"], spec_type: ["ngram-mod"],
+  };
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([["every option", []], ["an option the engine lacks", ["parallel"]], ["none of them", Object.keys(values)]] as const)("holds every row to one line (%s)", async (_, lacking) => {
+    const keys = Object.keys(values).filter((key) => !(lacking as readonly string[]).includes(key));
+    vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue(Object.fromEntries(keys.map((key) => [key, NAMED[key] ?? []])));
+    vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({});
+    await render(<RuntimeFields llama value={values} onChange={() => {}} onValidity={() => {}} placement={false} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const rows = all("[data-field-row]");
+    expect(rows.at(-1)!.querySelector("label")!.textContent).toBe("Repeated text");
+    expect(rows).toHaveLength(Object.keys(values).length);
+    expect(rows.length).toBeLessThanOrEqual(MOST_ROWS);
+    expect(all("input,select,textarea").filter((control) => !control.closest("[data-field-row]"))).toEqual([]);
+    // The button stands on the title's own line, where it takes no height.
+    expect(others(container).filter((text) => !text.startsWith("Runtime · needs restart"))).toEqual(lacking.length > 0 ? ["Clear unsupported overrides"] : []);
   });
 });
