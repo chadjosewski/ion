@@ -61,6 +61,14 @@ const LLAMA_VARIABLE: &str = "LLAMA_ARG_CORS_ORIGINS";
 const OWN_NOTE: &str = "other web pages cannot read the answers";
 /// What it says about the addresses in Settings.
 const NAMED_NOTE: &str = "only these web pages can read the answers";
+/// What it says about several addresses that come with `several_warning`,
+/// also when the build is unknown.
+const SEVERAL_NOTE: &str =
+    "a llama-server before b12963 lets none of several web pages read the answers";
+
+/// What Settings says about several addresses while they are typed, before
+/// the build that will get them is known.
+pub(crate) const SEVERAL_HINT: &str = "Before llama-server b12963, several addresses all fail.";
 
 /// The most addresses Settings takes, and the most characters in one.
 const MAX_PAGES: usize = 16;
@@ -126,16 +134,18 @@ pub(crate) fn is_limit<W: AsRef<str>>(provenance: Provenance, words: &[W]) -> bo
 /// Limits the launch in `groups`, which leaves the pages unset, to those
 /// Settings names (`named`), else to the server's own page on `port`: a group
 /// before the Extra arguments. The own page needs no naming beside others,
-/// and a llama-server before b12963 takes one address only. `takes` is
-/// whether the engine has `option`, None when ion could not find out. Without
-/// it nothing is added, since an engine refuses to start with an option it
-/// does not know, and the warning for the log is returned.
+/// and a llama-server before b12963 takes one address only: `several` gives
+/// the warning when more than one goes to an engine that may be one. `takes`
+/// is whether the engine has `option`, None when ion could not find out.
+/// Without it nothing is added, since an engine refuses to start with an
+/// option it does not know, and the warning for the log is returned.
 pub(crate) fn limit(
     groups: &mut Vec<ArgGroup>,
     option: &OriginsOption,
     takes: Option<bool>,
     port: u16,
     named: Option<&str>,
+    several: impl FnOnce() -> Option<&'static str>,
 ) -> Option<&'static str> {
     match takes {
         Some(true) => {}
@@ -152,9 +162,16 @@ pub(crate) fn limit(
         })
         .unwrap_or(groups.len());
     let named = addresses(named.unwrap_or_default());
-    let warning = named.is_err().then_some(UNREADABLE);
+    let warning = match &named {
+        Ok(pages) if pages.len() > 1 => several(),
+        Ok(_) => None,
+        Err(_) => Some(UNREADABLE),
+    };
     let (provenance, pages, note) = match named {
-        Ok(pages) if !pages.is_empty() => (Provenance::Settings, pages.join(","), NAMED_NOTE),
+        Ok(pages) if !pages.is_empty() => {
+            let note = warning.map_or(NAMED_NOTE, |_| SEVERAL_NOTE);
+            (Provenance::Settings, pages.join(","), note)
+        }
         _ => (
             Provenance::Ion,
             format!("http://127.0.0.1:{port}"),
@@ -311,6 +328,10 @@ mod tests {
         }
     }
 
+    fn one_page() -> Option<&'static str> {
+        panic!("the build was read although it does not matter")
+    }
+
     fn master() -> OptionGrammar {
         OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).unwrap()
     }
@@ -323,7 +344,10 @@ mod tests {
                 group(Provenance::ExtraArgsSettings, &["--temp", "1"]),
                 group(Provenance::ExtraArgsLaunch, &["--top-k", "1"]),
             ];
-            assert_eq!(limit(&mut groups, option, Some(true), 9001, None), None);
+            assert_eq!(
+                limit(&mut groups, option, Some(true), 9001, None, one_page),
+                None
+            );
             assert_eq!(groups.len(), 4);
             assert_eq!(groups[1].provenance, Provenance::Ion);
             assert_eq!(groups[1].words, [name, "http://127.0.0.1:9001"]);
@@ -334,7 +358,7 @@ mod tests {
             assert!(is_limit(groups[1].provenance, &groups[1].words));
             // Without Extra arguments it goes last.
             let mut groups = vec![group(Provenance::Ion, &["--port", "9001"])];
-            limit(&mut groups, option, Some(true), 9001, None);
+            limit(&mut groups, option, Some(true), 9001, None, one_page);
             assert_eq!(groups[1].words[0], name);
         }
     }
@@ -343,7 +367,7 @@ mod tests {
     fn named_pages_take_the_place_of_the_servers_own_and_the_record_names_settings() {
         let limited = |option: &OriginsOption, named: &str| {
             let mut groups = vec![group(Provenance::Ion, &["--port", "9001"])];
-            let warning = limit(&mut groups, option, Some(true), 9001, Some(named));
+            let warning = limit(&mut groups, option, Some(true), 9001, Some(named), || None);
             let added = groups.pop().unwrap();
             assert!(is_limit(added.provenance, &added.words));
             (added.provenance, added.words[1].clone(), warning)
@@ -371,6 +395,21 @@ mod tests {
                 );
             }
         }
+        // The record does not claim that pages can read what this build lets
+        // none of several read.
+        let note = |named: &str, warning: Option<&'static str>| {
+            let mut groups = Vec::new();
+            let several = || warning;
+            let told = limit(&mut groups, &LLAMA, Some(true), 9001, Some(named), several);
+            (groups.remove(0).note.unwrap(), told)
+        };
+        let two = "http://a http://b";
+        let can = "only these web pages can read the answers".to_string();
+        assert_eq!(note(two, None), (can.clone(), None));
+        assert_eq!(note("http://a http://A", Some("w")), (can, None));
+        let (none, told) = note(two, Some("w"));
+        assert!(none.contains("before b12963 lets none"), "{none}");
+        assert_eq!(told, Some("w"));
         for (build, warns) in [
             (None, true),
             (Some(12110), true),
@@ -459,7 +498,8 @@ mod tests {
             for takes in [Some(false), None] {
                 let before = vec![group(Provenance::Ion, &["--port", "9001"])];
                 let mut groups = before.clone();
-                let warning = limit(&mut groups, option, takes, 9001, Some("http://a"));
+                let pages = Some("http://a http://b");
+                let warning = limit(&mut groups, option, takes, 9001, pages, one_page);
                 assert_eq!(groups, before);
                 let expected = match takes {
                     Some(_) => option.lacking,

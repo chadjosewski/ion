@@ -185,9 +185,10 @@ are two addresses. Spaces or commas separate up to 16 of them; `*` is not
 taken. Addresses that an edit of `settings.json` left unusable are not passed
 on: the server starts with no other page allowed, and the log says so.
 
-A llama-server before b12963 cannot take several addresses: with more than one,
-no page can read the answers, and the log warns of it. Name one there, or use a
-newer llama-server.
+A llama-server before b12963, so also the recommended b12110, cannot take
+several addresses: with more than one, no page can read the answers. Settings
+says so beside the field, and the launch arguments and the log say so at the
+start. Name one there, or use a newer llama-server.
 
 The engine's own option, `--cors-origins` for llama-server or
 `--allowed-origins` for MLX, in Extra arguments, in Settings or for one setup,

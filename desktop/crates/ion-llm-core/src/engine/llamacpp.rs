@@ -599,14 +599,9 @@ fn limit_pages(
         return None;
     }
     let takes = grammar.map(|grammar| grammar.lookup(origins::LLAMA.name).is_some());
-    let warning = origins::limit(groups, &origins::LLAMA, takes, port, named);
-    let several = takes == Some(true)
-        && origins::addresses(named.unwrap_or_default()).is_ok_and(|pages| pages.len() > 1);
-    if several {
-        // Only here does the build matter, so only here is it read.
-        return origins::several_warning(blocking(|| super::devices::engine_build(bin)).ok());
-    }
-    warning
+    // Only for several pages does the build matter, so only then is it read.
+    let several = || origins::several_warning(blocking(|| super::devices::engine_build(bin)).ok());
+    origins::limit(groups, &origins::LLAMA, takes, port, named, several)
 }
 
 /// The words of `server_groups`.
@@ -2162,6 +2157,8 @@ mod tests {
         fs::write(&model, b"fixture").unwrap();
         let config_dir = root.config_dir().unwrap();
         fs::create_dir_all(&config_dir).unwrap();
+        // What the last launch record says about the option.
+        let note = std::cell::RefCell::new(String::new());
         // The command's words for the option, and the server-log notes on it.
         let resolve_with = |named: Option<&str>,
                             recommended: bool,
@@ -2204,6 +2201,11 @@ mod tests {
                 .collect();
             // The record shows what the command passes.
             assert_eq!(launch.record.argv()[1..], command);
+            let limit = |group: &&crate::launch_policy::RecordedArgs| {
+                group.words.first().is_some_and(|w| w == "--cors-origins")
+            };
+            let said = launch.record.args.iter().find(limit);
+            note.replace(said.and_then(|g| g.note.clone()).unwrap_or_default());
             let set: Vec<String> = command
                 .windows(2)
                 .filter(|pair| pair[0] == "--cors-origins")
@@ -2237,10 +2239,14 @@ mod tests {
             (vec!["https://chat.example".to_string()], None)
         );
         assert_eq!(resolve_with(page, true, None, Some(option)), theirs);
-        // The fixture tells no build, so several pages come with a warning.
+        // The fixture tells no build, so several pages come with a warning,
+        // and the record does not say that they can read the answers.
         let (pages, warning) = resolve_with(Some("http://a http://b"), true, None, None);
         assert_eq!(pages, ["http://a,http://b"]);
         assert!(warning.is_some_and(|text| text.contains("b12963")));
+        assert!(note.borrow().contains("before b12963 lets none"));
+        resolve_with(page, true, None, None);
+        assert_eq!(*note.borrow(), "only these web pages can read the answers");
         // An engine without the option, or whose --help fails, still starts.
         let old = "-m,    --model FNAME                    model path\n--host HOST                             ip\n--port PORT                             port\n";
         plant_probe(&bin, Some(old));

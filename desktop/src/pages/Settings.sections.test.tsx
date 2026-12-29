@@ -153,7 +153,10 @@ it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why
   };
   vi.spyOn(api, "getSettings").mockResolvedValue(settings);
   const problem = "Address 1 does not start with http:// or https://.";
-  vi.spyOn(api, "checkWebPages").mockImplementation(async (value) => (value.startsWith("http") ? null : problem));
+  const note = "Some engines take only one address.";
+  vi.spyOn(api, "checkWebPages").mockImplementation(async (value) => ({
+    problem: value.startsWith("http") ? null : problem, note: value.includes(" ") ? note : null,
+  }));
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async (sent) => sent);
   await act(async () => { root.render(<Settings />); });
 
@@ -172,6 +175,12 @@ it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why
   expect(said()).toEqual([WEB_PAGES_HINT, problem]);
   expect(input.getAttribute("aria-invalid")).toBe("true");
   expect(saveButton().disabled).toBe(true);
+
+  // A note takes the hint's line, so the page grows by none, and the value still saves.
+  await type("http://localhost:3000 http://b.example");
+  expect(said()).toEqual([note]);
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+  expect(saveButton().disabled).toBe(false);
 
   await type("http://localhost:3000");
   expect(said()).toEqual([WEB_PAGES_HINT]);

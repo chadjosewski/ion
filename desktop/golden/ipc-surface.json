@@ -395,7 +395,7 @@
       "args": [
         "value"
       ],
-      "returns": "Option<String>"
+      "returns": "WebPagesCheck"
     },
     {
       "name": "clear_hf_token",

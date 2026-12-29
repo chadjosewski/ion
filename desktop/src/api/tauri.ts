@@ -623,6 +623,15 @@ export interface IonDefaults {
   notice: boolean;
 }
 
+/** How a start reads the allowed web pages in Settings (check_web_pages). */
+export interface WebPagesCheck {
+  /** Why they cannot be saved, as a sentence; null when they can. */
+  problem: string | null;
+  /** What to know about ones that can, as a sentence: several addresses do not work with every
+   *  llama-server. */
+  note: string | null;
+}
+
 /** How Start reads an extra-arguments value (check_extra_args). */
 export interface ExtraArgsCheck {
   /** Why Start would refuse it, phrased to follow "These arguments", e.g. "have an unclosed
@@ -931,8 +940,8 @@ export const api = {
   saveHfToken: (token: string) => invoke<HfAuthStatus>("save_hf_token", { token }),
   /** How Start reads these llama-server extra arguments: refused, or split otherwise than before. */
   checkExtraArgs: (value: string) => invoke<ExtraArgsCheck>("check_extra_args", { value }),
-  /** Why these allowed web pages cannot be saved, as a sentence; null when they can. */
-  checkWebPages: (value: string) => invoke<string | null>("check_web_pages", { value }),
+  /** How a start reads these allowed web pages: refused, or with what several addresses need. */
+  checkWebPages: (value: string) => invoke<WebPagesCheck>("check_web_pages", { value }),
   clearHfToken: () => invoke<HfAuthStatus>("clear_hf_token"),
   /** Asks about an auto-start that starts one of them, as deletePreset does. */
   clearAllPresets: (autostart?: AutostartAnswer) =>

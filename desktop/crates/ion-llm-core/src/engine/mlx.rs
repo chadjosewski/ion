@@ -200,7 +200,8 @@ impl InferenceEngine for Mlx {
                 Some(catalog.lists_allowed_origins)
             });
             let named = settings.allowed_web_pages.as_deref();
-            pages_warning = origins::limit(&mut groups, &origins::MLX, takes, config.port, named);
+            let port = config.port;
+            pages_warning = origins::limit(&mut groups, &origins::MLX, takes, port, named, || None);
         }
         let extra_at = groups.len();
         for (provenance, words) in [

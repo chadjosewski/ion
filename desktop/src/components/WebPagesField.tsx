@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api/tauri";
+import { api, type WebPagesCheck } from "../api/tauri";
 import { useShortWindow } from "../lib/shortWindow";
 import { FullText } from "./ui/FullText";
 
@@ -8,8 +8,9 @@ export const WEB_PAGES_HINT = "No other page can read the answers unless named h
 /** The web pages that may read the engine's answers, as one line of addresses.
  *  The backend says why a value cannot be saved; when it does not answer, the
  *  save still checks. The explanation shares the label's line, so the field is
- *  as high as the ones beside it; only a problem takes a line under it (up to
- *  two in a taller window), the whole text on focus. */
+ *  as high as the ones beside it; a note about addresses that can be saved takes
+ *  its place, as the page may show a save's conflicts meanwhile. Only a problem
+ *  takes a line under it (up to two in a taller window), the whole text on focus. */
 export function WebPagesField({ id, value, onChange, onValidity }: {
   id: string;
   value: string | null;
@@ -18,19 +19,21 @@ export function WebPagesField({ id, value, onChange, onValidity }: {
   onValidity: (name: string, valid: boolean) => void;
 }) {
   const text = value ?? "";
-  const [checked, setChecked] = useState<{ text: string; problem: string | null } | null>(null);
+  const [checked, setChecked] = useState<{ text: string; check: WebPagesCheck } | null>(null);
   const short = useShortWindow();
 
   useEffect(() => {
     if (text.trim() === "") return;
     let current = true;
     api.checkWebPages(text)
-      .then((problem) => { if (current) setChecked({ text, problem }); })
+      .then((check) => { if (current) setChecked({ text, check }); })
       .catch(() => {});
     return () => { current = false; };
   }, [text]);
 
-  const problem = text.trim() !== "" && checked?.text === text ? checked.problem : null;
+  const check = text.trim() !== "" && checked?.text === text ? checked.check : null;
+  const problem = check?.problem ?? null;
+  const note = check?.note ?? null;
   useEffect(() => {
     if (problem === null) return;
     onValidity("allowed_web_pages", false);
@@ -41,7 +44,7 @@ export function WebPagesField({ id, value, onChange, onValidity }: {
     <>
       <div className="mb-1.5 flex items-baseline gap-2 text-[11px] short:mb-0.5">
         <label htmlFor={id} className="shrink-0 text-zinc-400">Allowed web pages</label>
-        <span id={`${id}-hint`} className="min-w-0 text-[10px] text-zinc-500"><FullText stop="cut" text={WEB_PAGES_HINT} /></span>
+        <span id={`${id}-hint`} className={`min-w-0 text-[10px] ${note ? "text-orange-400" : "text-zinc-500"}`}><FullText stop="cut" text={note ?? WEB_PAGES_HINT} /></span>
       </div>
       <input
         id={id}

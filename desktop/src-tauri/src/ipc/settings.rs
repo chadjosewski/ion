@@ -5,7 +5,7 @@ use tauri::State;
 use crate::commands::presets::removal::{AutostartAnswer, PresetRemoval};
 use crate::commands::settings::{
     self, AutostartInstall, AutostartStatus, EnvironmentInfo, ExtraArgsCheck, IonDefaults,
-    PathsUpdate, Settings,
+    PathsUpdate, Settings, WebPagesCheck,
 };
 use crate::hf_auth::AuthStatus;
 use crate::paths::PathSettings;
@@ -86,7 +86,7 @@ pub fn check_extra_args(value: String) -> ExtraArgsCheck {
 }
 
 #[tauri::command]
-pub fn check_web_pages(value: String) -> Option<String> {
+pub fn check_web_pages(value: String) -> WebPagesCheck {
     settings::check_web_pages(value)
 }
 

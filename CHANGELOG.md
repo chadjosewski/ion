@@ -27,9 +27,11 @@ All notable changes to ion are recorded here. The format follows
     this computer under another name, such as the computer's own name or that
     of a reverse proxy. Name `http://<that name>:<port>` in Settings.
 
-  If you already give the engine's option in Extra arguments, nothing changes. An mlx-lm before 0.31.2 or a llama-server before b10010 does not
-  have the option; it starts as before, and the log says that web pages are not
-  limited. See
+  A llama-server before b12963, so also the recommended b12110, takes only one
+  address: with more, none of the pages can read the answers. If you already
+  give the engine's option in Extra arguments, nothing changes. An mlx-lm before
+  0.31.2 or a llama-server before b10010 does not have the option; it starts as
+  before, and the log says that web pages are not limited. See
   [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
 
 ## [0.3.0] - 2026-12-28

@@ -1412,6 +1412,23 @@ mod data_root_tests {
     }
 
     #[test]
+    fn typed_web_pages_are_refused_or_come_with_what_several_need() {
+        let check = |text: &str| {
+            let check = super::check_web_pages(text.into());
+            (check.problem.is_some(), check.note.is_some())
+        };
+        assert_eq!(check(""), (false, false));
+        // The same address twice is one.
+        for one in ["http://a", "http://a, HTTP://A:80"] {
+            assert_eq!(check(one), (false, false), "{one}");
+        }
+        assert_eq!(check("http://a http://b *"), (true, false));
+        // mlx-lm takes several.
+        let llama = cfg!(not(target_os = "macos"));
+        assert_eq!(check("http://a http://b"), (false, llama));
+    }
+
+    #[test]
     fn a_settings_write_waits_for_another_writer_of_the_same_root() {
         use crate::paths::store_lock::{lock_store, Store};
         let (dir, root) = temp_root("root-settings-wait");
@@ -2425,9 +2442,29 @@ pub fn check_extra_args(value: String) -> ExtraArgsCheck {
     extra_args_check(&value)
 }
 
-/// Why ion cannot use these allowed web pages, as a sentence; None when it can.
-pub fn check_web_pages(value: String) -> Option<String> {
-    crate::engine::origins::addresses(&value).err()
+/// How a start reads the allowed web pages in Settings (`check_web_pages`).
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct WebPagesCheck {
+    /// Why ion cannot use them, as a sentence; None when it can.
+    pub problem: Option<String>,
+    /// What to know about usable ones, as a sentence: several addresses do not
+    /// work with every llama-server. Never set for MLX.
+    pub note: Option<String>,
+}
+
+pub fn check_web_pages(value: String) -> WebPagesCheck {
+    use crate::engine::origins;
+    let llama = cfg!(not(target_os = "macos"));
+    match origins::addresses(&value) {
+        Ok(pages) => WebPagesCheck {
+            problem: None,
+            note: (llama && pages.len() > 1).then(|| origins::SEVERAL_HINT.into()),
+        },
+        Err(problem) => WebPagesCheck {
+            problem: Some(problem),
+            note: None,
+        },
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

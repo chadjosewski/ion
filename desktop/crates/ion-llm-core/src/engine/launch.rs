@@ -2010,7 +2010,7 @@ mod tests {
                         "fixtures/llama-server-help-master.txt"
                     ))
                     .map(Arc::new);
-                    origins::limit(&mut r.groups, option, takes, 8080, named);
+                    origins::limit(&mut r.groups, option, takes, 8080, named, || None);
                     let proposal = AppliedProposal {
                         extension_id: "example.advisor".into(),
                         surface_version,
