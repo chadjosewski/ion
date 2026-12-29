@@ -28,8 +28,11 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
 - On Windows and Linux, ion creates a random engine key readable only by
   your account (`%LOCALAPPDATA%\com.ion-llm.app\engine.key`;
   `~/.local/share/com.ion-llm.app/engine.key` on Linux) and passes it to every
-  llama-server it starts with `--api-key-file`, so every request needs it. A
-  key option in Extra arguments replaces ion's key; ion refuses a blank
+  llama-server it starts with `--api-key-file`, so every request to the model
+  needs it. `/health` and the files of the built-in chat page need no key.
+  Older builds, b10010 for one, also list the model without it, which can show
+  the path of its file.
+  A key option in Extra arguments replaces ion's key; ion refuses a blank
   `--api-key` value but does not read a key file you name, so that file's
   contents are yours to check.
 - Other web pages cannot read the engine's answers. Both engines answer any
@@ -92,8 +95,8 @@ components and their licenses.
 - **Web pages that point their own name at this computer** (DNS rebinding).
   To the browser such a page and a loopback MLX engine then have one address,
   so the page can read the answers. MLX does not check the name it is called
-  by. On Windows and Linux the engine key stops such a page, and one of the
-  kind above.
+  by. On Windows and Linux the engine key keeps such a page, and one of the
+  kind above, from using the model.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one

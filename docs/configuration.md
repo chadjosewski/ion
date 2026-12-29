@@ -601,7 +601,7 @@ without the figures, and after a start from Home the server log says so. The
 switch is off by default, and MLX has no such figures.
 
 Reading them needs the engine API key, as `Authorization: Bearer <key>`, like
-every other request; without it the server answers 401. **Copy API key** in
+a request to the model; without it the server answers 401. **Copy API key** in
 Home's server panel, while a server runs, puts the key on the clipboard.
 
 A launch policy extension can propose `--metrics` for a launch under the same
