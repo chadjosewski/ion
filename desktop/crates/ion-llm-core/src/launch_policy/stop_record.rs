@@ -134,7 +134,9 @@ pub(crate) fn latch(record: Result<Option<PolicyStop>, String>, fingerprint: &st
 /// The fingerprint the launcher latches on: what ion would start, with the
 /// preset's and Settings' extension values (control settings, never keys).
 /// What keeps every MLX engine from downloading is left out, so a stop
-/// recorded before ion did that still stops the launch.
+/// recorded before ion did that still stops the launch. The exception is one
+/// recorded while ion's own environment held `HF_HUB_OFFLINE`: it counted that
+/// variable as inherited, which it no longer is, so the launch can start again.
 /// An ion-default group is hashed as the Settings group it is, so recording
 /// which Settings values hold ion's defaults, keeping one or restoring one
 /// at the same value leaves the fingerprint, and any recorded stop, as it was.
