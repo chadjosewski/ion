@@ -81,7 +81,7 @@ pub(crate) async fn validate(
         return Ok(());
     };
     let text = format!(
-        "{} names the model too, so clients would see two names. Remove its alias line, or clear Model name.",
+        "config.ini names the model too, so clients would see two names. Remove its alias line, or clear Model name. The file is {}.",
         file.display()
     );
     Err(Decision::refuse(text.clone()).with_finding(Finding::new(FIELD, text)))

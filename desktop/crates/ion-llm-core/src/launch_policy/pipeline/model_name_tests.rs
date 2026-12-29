@@ -37,9 +37,11 @@ async fn a_name_beside_one_from_config_ini_is_refused_at_its_field_but_not_at_a_
     let refused = check(true, Purpose::Check, Some("x")).await;
     assert!(refused.is_refusal());
     assert_eq!(refused.findings[0].field, "advanced/model_alias");
-    assert!(refused.findings[0]
-        .text
-        .contains(&file.display().to_string()));
+    // The narrowest panel shows only the first words beside the field, so the
+    // problem comes before the file's path.
+    let text = &refused.findings[0].text;
+    assert!(text.starts_with("config.ini names the model"), "{text}");
+    assert!(text.contains(&file.display().to_string()), "{text}");
     for (present, purpose, name) in [
         (true, Purpose::Save, Some("x")),
         (true, Purpose::Check, None),
