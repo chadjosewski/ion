@@ -1097,7 +1097,7 @@ fn picture_files_check(
         problems.is_empty(),
         CheckStatus::Warn,
         detail,
-        "ion does not start such a preset. Correct what the reason names, or open the preset on Home and clear its Picture file on Basics.",
+        "ion does not start such a preset. Fix the cause, or clear its Picture file on Basics.",
     ))
 }
 
