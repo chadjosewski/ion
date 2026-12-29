@@ -128,7 +128,11 @@ fn holds_a_name(text: &str) -> bool {
                 .iter()
                 .find_map(|key| keys.get(key))
         })
-        .any(|names| names.split(',').any(|name| !name.trim_matches(BLANKS).is_empty()))
+        .any(|names| {
+            names
+                .split(',')
+                .any(|name| !name.trim_matches(BLANKS).is_empty())
+        })
 }
 
 #[cfg(test)]
