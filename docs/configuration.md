@@ -8,7 +8,10 @@ covers setting ion up, and
 the Settings page saves, moves and recovers these files.
 
 Absent keys take their defaults, so an older file loads unchanged. ion keeps
-keys it does not recognize when it saves `settings.json` or `presets.json`.
+keys it does not recognize when it saves `settings.json` or `presets.json`,
+except inside a setup's `advanced` and inside `last_used`: an older ion removes
+the options it does not know from there. Copy `presets.json` before you go back
+to an older version.
 
 ## Where files live
 

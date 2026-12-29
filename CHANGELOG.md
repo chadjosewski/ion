@@ -6,6 +6,13 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+Before going back to v0.3.0, close ion and copy `presets.json`. v0.3.0 starts
+your presets without their Model name, Thinking, Thinking limit, Repeated text
+and Picture file, at sign-in too, and says nothing about it. The first time you
+start a server from Home there, or save or change a preset, it also removes
+these values from every preset and from the options last used with each model.
+And v0.3.0 does not limit which web pages may read a server's answers.
+
 ### Added
 
 - **Model name** on Basics in Home's server panel (llama.cpp): the name clients
