@@ -20,6 +20,7 @@ export const RUNTIME_LABELS = [
   ["n_cpu_moe", "CPU expert placement: first N layers"],
   ["cpu_moe", "CPU MoE weights"],
   ["load_mode", "Load mode"],
+  ["spec_type", "Repeated text"],
 ] as const satisfies readonly (readonly [Key, string])[];
 
 /** The Generation fields' keys and labels, in the order the Generation tab shows them. */
@@ -37,6 +38,9 @@ export const GENERATION_LABELS = [
   ["reasoning", "Thinking"],
   ["reasoning_budget", "Thinking limit (tokens)"],
 ] as const satisfies readonly (readonly [Key, string])[];
+
+/** The value of `spec_type` that Repeated text's On stands for. */
+export const REPEATED_TEXT = "ngram-mod";
 
 /** The one of these options that Basics shows, between Port and the launch options. */
 export const MODEL_NAME_LABEL = "Model name";

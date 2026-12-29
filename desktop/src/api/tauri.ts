@@ -140,6 +140,8 @@ export interface AdvancedOptions {
   reasoning?: string;
   /** The most tokens it may think for; -1 is no limit. */
   reasoning_budget?: number;
+  /** How the engine guesses ahead: "ngram-mod", from text of the conversation. */
+  spec_type?: string;
   /** The full path of the picture file (multimodal projector) that belongs to the model; absent,
    *  clients cannot send it pictures. */
   mmproj?: string;
@@ -335,7 +337,9 @@ export interface ObservedRequestSlot {
 }
 
 export type RequestObservations =
-  | { status: "available"; server_id: number; slots: ObservedRequestSlot[] }
+  | { status: "available"; server_id: number; slots: ObservedRequestSlot[];
+      /** Whether the engine guesses ahead (Repeated text); null or absent, it does not say. */
+      speculative?: boolean | null }
   | { status: "unavailable"; server_id: number; reason: string };
 
 /** The launch the auto-start launcher refuses until it is acknowledged. */

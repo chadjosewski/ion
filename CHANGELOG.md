@@ -17,6 +17,11 @@ All notable changes to ion are recorded here. The format follows
   its model, so that clients can send pictures (llama.cpp). ion checks the file
   before a start, and a delete names the presets that use it. There is no field
   on the screen yet. See [Picture file](docs/configuration.md#picture-file).
+- **Repeated text** on Runtime (llama.cpp), in place of the unavailable Draft
+  model row: can speed up answers that repeat text of the conversation, such as
+  code copied with one change. It can slow other answers down and takes some more
+  memory. Left blank, nothing changes. See
+  [Repeated text](docs/configuration.md#repeated-text).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See

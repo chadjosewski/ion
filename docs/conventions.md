@@ -185,6 +185,12 @@ Preserve unrelated local changes.
   1100 × 696 and 128 px at 1100 × 978. `tests/panel-bounds.test.tsx` fails when
   a fourth is added or Generation shows anything else that takes height;
   measure in a browser before changing that.
+- **Runtime: every field on one line.** In its worst state with the panel at its
+  narrowest, llama.cpp's fifteen rows leave room for one more: 36 px at
+  1100 × 696 and 47 px at 1100 × 978. A select is 1 px higher than a text field
+  from 978 px up; Repeated text's is held to 30 px. `tests/panel-bounds.test.tsx`
+  fails when a second row is added or Runtime shows anything else that takes
+  height; measure in a browser before changing that.
 - **Layout primitives** (`src/components/ui/`):
   - `Splitter`: two panes with a draggable divider and a minimum size for
     each; the position is remembered and a double-click resets it; pane B

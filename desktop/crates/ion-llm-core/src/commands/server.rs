@@ -840,6 +840,7 @@ fn requires_launch_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
         && config.advanced.as_deref().is_some_and(|options| {
             options.needs_placement_check()
                 || options.model_alias.is_some()
+                || options.spec_type.is_some()
                 || options.mmproj.is_some()
         })
 }
@@ -3036,6 +3037,7 @@ mod tests {
             serde_json::json!({"cache_type_v":"q8_0"}),
             serde_json::json!({"flash_attention":"off"}),
             serde_json::json!({"model_alias":"x"}),
+            serde_json::json!({"spec_type":"ngram-mod"}),
             serde_json::json!({"mmproj":"x"}),
         ] {
             config.advanced = Some(Box::new(serde_json::from_value(field).unwrap()));
