@@ -350,9 +350,11 @@ its box. That box is apart from the one for other files that came with a model.
   the same as the repository's.
 - ion does not offer it while another model may need it: any other model in that
   folder, whole or partly downloaded, or one in the models folder that ion would
-  pair with it by name. Nor does it when it cannot look through the whole folder,
-  or when an interrupted update there is not finished. A setup that names it does
-  not stop the offer.
+  pair with it by name. A model in that folder that a download renamed with
+  `.before-update` at the end counts too: delete or move that file first if you
+  no longer need it. Nor does ion offer it when it cannot look through the whole
+  folder, when an interrupted delete left files there, or when an interrupted
+  update there is not finished. A setup that names it does not stop the offer.
 - The question names what uses the file: setups, Extra arguments in Settings and
   auto-start. With the box ticked, these need the second confirmation, as those of
   the model do. While a server uses the file it has no box and stays; the model

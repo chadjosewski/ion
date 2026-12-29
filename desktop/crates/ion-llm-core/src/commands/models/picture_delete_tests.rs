@@ -223,6 +223,21 @@ fn a_picture_file_in_doubt_is_not_offered() {
         ("a projector listed as a model", |p| {
             p.put("vision-f16.gguf", &projector(8))
         }),
+        ("the model an update set aside", |p| {
+            p.put(&format!("{MODEL}.before-update"), &model(8))
+        }),
+        ("the second one set aside, below", |p| {
+            p.put("Q8/Owl-Q8_0.gguf.before-update-2", &model(8))
+        }),
+        ("another model an update moved out", |p| {
+            p.put("Owl-Q8_0.gguf.ion-old", &model(8))
+        }),
+        ("a projector listed as a model, set aside", |p| {
+            p.put("vision-f16.gguf.before-update", &projector(8))
+        }),
+        ("a folder a delete left behind", |p| {
+            p.put(".ion-llm-delete-1-0/0", &model(8))
+        }),
         ("no manifest", |p| fs::remove_file(p.at(MANIFEST)).unwrap()),
         ("a damaged manifest", |p| p.put(MANIFEST, b"{")),
         ("not in the manifest", |p| {
@@ -281,6 +296,50 @@ fn a_picture_file_in_doubt_is_not_offered() {
 fn touch(path: &Path, time: SystemTime) {
     let file = fs::File::options().write(true).open(path).unwrap();
     file.set_modified(time).unwrap();
+}
+
+/// Files an update set aside that are no models do not stand in the way.
+#[test]
+fn a_picture_file_or_readme_set_aside_does_not_stop_the_offer() {
+    for name in [
+        "README.md.before-update",
+        "mmproj-Owl-f32.gguf.before-update",
+        "mmproj-Owl-f32.gguf.before-update-2",
+        "mmproj-Owl-f32.gguf.ion-old",
+        // The header tells that it is one.
+        "Owl.mmproj-f32.gguf.before-update",
+        // Not a name ion gives.
+        "Owl-Q8_0.gguf.before-update-mine",
+    ] {
+        let place = Place::downloaded("picture-aside");
+        place.put(name, &projector(8));
+        let plan = place.review(MODEL);
+        assert_eq!(offered(&plan).0, [PICTURE], "{name}");
+        place.delete(&plan, TICKED).unwrap();
+        assert_eq!(place.left(), [name]);
+    }
+}
+
+/// Without a picture file, what was set aside or left behind keeps only
+/// itself: the metadata ion fetched goes with the last model.
+#[test]
+fn a_model_set_aside_keeps_no_metadata() {
+    for name in [
+        "Owl-Q4_K_M.gguf.before-update",
+        "Owl-Q8_0.gguf.ion-old",
+        ".ion-llm-delete-1-0/0",
+    ] {
+        let place = Place::new("aside-metadata");
+        place.put(MODEL, &model(8));
+        place.put("README.md", b"about");
+        place.record(&[MODEL, "README.md"]);
+        place.put(name, &model(8));
+        let plan = place.review(MODEL);
+        assert_eq!((plan.remove.len(), plan.keep_count), (2, 1), "{name}");
+        place.delete(&plan, Also::default()).unwrap();
+        assert!(!place.at("README.md").exists(), "{name}");
+        assert!(place.at(name).exists(), "{name}");
+    }
 }
 
 /// Outside a folder ion downloads into nothing is offered, whatever lies there.

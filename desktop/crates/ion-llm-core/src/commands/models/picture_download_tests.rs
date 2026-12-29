@@ -868,3 +868,28 @@ async fn a_downloaded_picture_file_is_offered_with_the_delete_of_the_last_model(
         assert!(!home.target().exists());
     }
 }
+
+/// The user's own model under the repository's name leaves its name to the
+/// download and stays: the picture file is for it too once it is taken back.
+#[tokio::test]
+async fn a_model_the_download_set_aside_keeps_the_picture_file() {
+    use super::delete_plan::{apply_reviewed, plan, Also};
+    let (hub, home) = (hub_with(&[PICTURE]).await, Home::new("pic-aside"));
+    let mine = [model(WIDTH), b"mine".to_vec()].concat();
+    installed(&home, &[(MODEL, &mine)], None);
+    accept(&hub, &home, "Q4_K_M").await.unwrap();
+    let aside = format!("{MODEL}.before-update");
+    assert_eq!(read(&home, &aside), mine);
+
+    let dir = models_dir(&home.state.data_root).unwrap();
+    let listed = ActiveEngine::discover_all(&dir).unwrap();
+    let row = listed.iter().find(|row| row.path.ends_with(MODEL));
+    let last = plan(&dir, &row.unwrap().path, &listed).unwrap();
+    assert_eq!(last.plan.picture, None);
+    let kept = |name: &str| last.plan.keep.iter().any(|file| file.path.ends_with(name));
+    assert!(kept(&aside) && kept(PICTURE));
+    apply_reviewed(&last, Also::default()).unwrap();
+    assert!(!exists(&home, MODEL));
+    fs::rename(home.target().join(&aside), home.target().join(MODEL)).unwrap();
+    assert_eq!(paired(&home, MODEL), Some(at(&home, PICTURE)));
+}

@@ -798,12 +798,20 @@ fn old_files(dir: &Path) -> Vec<(PathBuf, u64)> {
 
 /// Every file ion kept aside in `dir`, with its size.
 pub(super) fn kept_files(dir: &Path) -> Vec<(PathBuf, u64)> {
-    files_named(dir, |name| {
-        name.rsplit_once(KEPT).is_some_and(|(_, n)| {
-            let number = n.strip_prefix('-').and_then(|n| n.parse::<u32>().ok());
-            n.is_empty() || number.is_some()
-        })
-    })
+    files_named(dir, |name| kept_name(name).is_some())
+}
+
+/// The name a file had before ion kept it aside as `name`, if it did.
+fn kept_name(name: &str) -> Option<&str> {
+    let (before, n) = name.rsplit_once(KEPT)?;
+    let number = n.strip_prefix('-').and_then(|n| n.parse::<u32>().ok());
+    (n.is_empty() || number.is_some()).then_some(before)
+}
+
+/// The name a file had before a switch moved it out as `name`, to be deleted
+/// or kept aside, if one did.
+pub(super) fn name_before(name: &str) -> Option<&str> {
+    name.strip_suffix(OLD).or_else(|| kept_name(name))
 }
 
 /// `error` said as `message`; trying again helps when it did before.

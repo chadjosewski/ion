@@ -18,7 +18,9 @@ use super::{
     model_file_name,
     model_files::model_id,
     picture_files, resolve_inside, split_shard,
-    switch::{drop_records, is_own_file, is_unsettled, moved_out_files, stranded_files, OLD},
+    switch::{
+        drop_records, is_own_file, is_unsettled, moved_out_files, name_before, stranded_files, OLD,
+    },
     verify::git_blob_id,
     verify::hex,
     Loaded, Manifest, ModelEntry, ModelUsage, Stamp, CLEANUP_DEPTH, METADATA_MAX_BYTES,
@@ -566,6 +568,9 @@ fn download_dir(base: &Path, target: &Path) -> Option<PathBuf> {
 /// download, or a file being downloaded, is there, all of it stays. Without
 /// one, the picture files ion fetched are offered, those of them that `free`
 /// returns; metadata that would go stays while they do, and goes with them.
+/// A model an update set aside, and a staging folder a delete left behind,
+/// stop that offer and nothing else: the first may be taken back, and ion does
+/// not look into the second.
 /// Returns false, keeping all of it, when anything there cannot be read.
 fn plan_download_dir(
     repo: &Path,
@@ -606,6 +611,7 @@ fn plan_download_dir(
             add(Section::Keep, path, Some(meta));
             continue;
         }
+        models |= is_set_aside_model(path) || (meta.is_dir() && is_staging(path));
         match rule.section(repo, path, meta) {
             Section::Keep => add(Section::Keep, path, Some(meta)),
             section => candidates.push((section, path, meta)),
@@ -640,18 +646,38 @@ fn plan_download_dir(
 /// Whether the listed file at `target` is a picture file or the partial
 /// download of one, and no model: its delete is about that file alone.
 fn is_projector_entry(target: &Path) -> bool {
-    let name = target.file_name().and_then(|name| name.to_str());
-    match model_file_name(name.unwrap_or_default()) {
+    match model_file_name(name_of(target)) {
         (name, true) => picture_files::is_partial_projector(name),
         (_, false) => picture_files::is_projector_file(target),
     }
 }
 
+/// The name of the file at `path`, "" when it is not Unicode.
+fn name_of(path: &Path) -> &str {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.unwrap_or_default()
+}
+
+fn is_staging(path: &Path) -> bool {
+    is_delete_staging(name_of(path))
+}
+
+/// Whether an update moved the file at `path` out of the way, and it was a
+/// weight of a model, not of a projector.
+fn is_set_aside_model(path: &Path) -> bool {
+    let name = name_before(name_of(path));
+    name.is_some_and(|name| is_weight(name) && !is_projector_called(path, name))
+}
+
 /// Whether discovery takes the weight file at `path` for a projector, or for
 /// the partial download of one, by the rules it uses.
 fn is_unlisted_projector(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str());
-    match model_file_name(name.unwrap_or_default()) {
+    is_projector_called(path, name_of(path))
+}
+
+/// `is_unlisted_projector` for the file at `path` if its name were `name`.
+fn is_projector_called(path: &Path, name: &str) -> bool {
+    match model_file_name(name) {
         (name, true) => picture_files::is_partial_projector(name),
         (name, false) => picture_files::is_whole_projector(path, name),
     }
