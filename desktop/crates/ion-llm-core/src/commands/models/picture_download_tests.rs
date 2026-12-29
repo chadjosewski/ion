@@ -828,3 +828,37 @@ async fn an_older_picture_file_of_the_same_size_needs_room_for_its_update() {
         .unwrap();
     assert_eq!(read(&home, PICTURE), new);
 }
+
+/// What a download records is what the delete of the last model asks for, and
+/// a tick there leaves nothing of the download.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_downloaded_picture_file_is_offered_with_the_delete_of_the_last_model() {
+    use super::delete_plan::{apply_reviewed, plan, Also};
+    for name in [PICTURE, "vision/Model.mmproj-f16.gguf"] {
+        let (hub, home) = (hub_with(&[name]).await, Home::new("pic-delete"));
+        accept(&hub, &home, "Q4_K_M").await.unwrap();
+        download(&hub, &home, &RecordingSink::default(), "Q8_0", None)
+            .await
+            .unwrap();
+        let dir = models_dir(&home.state.data_root).unwrap();
+        let row = |model: &str| {
+            let listed = ActiveEngine::discover_all(&dir).unwrap();
+            let row = listed.iter().find(|row| row.path.ends_with(model));
+            plan(&dir, &row.unwrap().path, &listed).unwrap()
+        };
+        let one = row(OTHER);
+        assert_eq!(one.plan.picture, None);
+        apply_reviewed(&one, Also::default()).unwrap();
+        let last = row(MODEL);
+        let offer = last.plan.picture.as_ref().unwrap();
+        assert!(offer.files[0].path.ends_with(name));
+        assert_eq!(offer.along.len(), 1);
+        let also = Also {
+            optional: false,
+            picture: true,
+        };
+        apply_reviewed(&last, also).unwrap();
+        assert!(!home.target().exists());
+    }
+}
