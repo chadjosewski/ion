@@ -37,7 +37,7 @@ import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
 import { actLabel, questionText } from "../../lib/autostartQuestion";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
-import { cardCheck, giveUpApplies, giveUpOf, type GiveUp } from "../../lib/cardCheck";
+import { cardCheck, giveUpOf } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
@@ -60,6 +60,7 @@ import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
 import { useAskingReport, useBindConfirmation, type SaveTarget } from "./useBindConfirmation";
+import { useCardCheck } from "./useCardCheck";
 import { useCardOutcome } from "./useCardOutcome";
 import { useConfigDraft, useUnsavedReport } from "./useConfigDraft";
 import { useCopyKey } from "./useCopyKey";
@@ -1193,9 +1194,6 @@ export function TopCardContainer(props: {
   }, [savedEdits, leaving, rowId, currentKey]);
   const presetsRead = useAppStore((s) => s.presets);
   useEffect(() => { setSavedEdits(null); }, [presetsRead]);
-  // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
-  // next answer for "top" arrives.
-  const [giveUp, setGiveUp] = useState<GiveUp | null>(null);
   // The row the card's errors belong to.
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
   const { kept, patchOutcome, error, setError, setStopError } = useCardOutcome(cardRow);
@@ -1209,8 +1207,7 @@ export function TopCardContainer(props: {
   const now = Date.now();
   const refusal = kept.refusal;
 
-  const giveUpShown = card.kind === "config" && !editPending && giveUpApplies(giveUp, currentKey, answer);
-  useEffect(() => { if (giveUp !== null && !giveUpShown) setGiveUp(null); }, [giveUp, giveUpShown]);
+  const { giveUp, showGiveUp, clearGiveUp } = useCardCheck({ card, editPending, currentKey, answer });
   useEffect(() => { setMeasureOpen(false); }, [currentKey]);
   const previous = kept.previous;
   const bind = useBindConfirmation({ currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
@@ -1256,7 +1253,7 @@ export function TopCardContainer(props: {
     startable, canSave, sourcePending, restartShown,
   } = cardCheck({
     card, cardConfig, current, editPending, hasInvalid, answer, pending, revision, now, checksLaunches, refusal,
-    giveUp: giveUpShown ? giveUp : null, server, signIn, pathsBusy, pathsRevision, settingsRevision, currentConfirmation,
+    giveUp, server, signIn, pathsBusy, pathsRevision, settingsRevision, currentConfirmation,
   });
 
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
@@ -1324,7 +1321,7 @@ export function TopCardContainer(props: {
     let started = false;
     let recheckTop = false;
     patchOutcome(NO_START_OUTCOME);
-    setGiveUp(null);
+    clearGiveUp();
     setExit(null);
     setServerBusy(true);
     setRequest(switching ? "checking" : "starting");
@@ -1374,7 +1371,7 @@ export function TopCardContainer(props: {
           if (outcome.decision.transient) {
             // A plain Start's transient refusal is younger than 30 s, so the card is Checking; a
             // switch that used up its window shows Can't check, until the recheck answers.
-            setGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
+            showGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
           } else {
             patchOutcome({ rowId: row, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: true } });
           }
@@ -1422,7 +1419,7 @@ export function TopCardContainer(props: {
     let started = false;
     // The previous configuration's own decision shows beside the offer, never as the card's check.
     patchOutcome({ error: null, refusal: null, previous: { ...prev, decision: null } });
-    setGiveUp(null);
+    clearGiveUp();
     setExit(null);
     setServerBusy(true);
     setRequest("starting");
@@ -1583,7 +1580,7 @@ export function TopCardContainer(props: {
       if (isRefused(outcome)) {
         const after = queue.answer("top")?.checkedAt ?? null;
         if (outcome.decision.transient) {
-          setGiveUp(giveUpOf(outcome.decision, after, configKey));
+          showGiveUp(giveUpOf(outcome.decision, after, configKey));
           queue.recheck("top");
         } else {
           patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
