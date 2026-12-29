@@ -16,6 +16,14 @@ All notable changes to ion are recorded here. The format follows
   settings that worked and their limits; llama.cpp only. See
   [Claude Code and Codex CLI with a local model](docs/configuration.md#claude-code-and-codex-cli-with-a-local-model).
 
+### Fixed
+
+- In the server panel, an answer that comes after you chose another row no longer
+  acts on that row, even when both have the same configuration. A question about
+  network access, a refusal or a "Saved" note stays with the row you clicked,
+  and the panel names that row when something did not happen. "Not saved" also
+  no longer goes missing while a server is being started or stopped.
+
 ### Security
 
 - Other web pages can no longer read a server's answers. Both engines let any

@@ -1,19 +1,91 @@
+import { useEffect, useRef, useState } from "react";
+import type { TopCard } from "../../lib/homeModel";
 import { serverEnded, useAppStore, type StartOutcome } from "../../store/appStore";
+
+/** What did not happen on a row that the card no longer showed when the answer came, said on whichever
+ *  row shows. `from`: the card it was asked on. `kept`: that card shows it itself. `stopOf`: the
+ *  server whose failed stop it tells of. */
+interface LateWord {
+  id: "late" | "not-saved" | "not-started";
+  label: string;
+  text: string;
+  from: { cardRow: string; rowId: string | null };
+  kept: boolean;
+  back: boolean;
+  stopOf: number | null;
+}
 
 /** What the last Start left, and the card's error on the card row `cardRow`. The error, the Start's
  *  refusal and the previous configuration are the store's, so Home opened again after a page change,
  *  even during the Start, shows them. The error belongs to the card row it was made on, and shows
- *  only there. */
-export function useCardOutcome(cardRow: string) {
+ *  only there.
+ *
+ *  An answer belongs to the row it was asked on. Everything returned here is of the render it came
+ *  from, so a handler that kept it knows the row of its click, whatever shows once it has waited: an
+ *  answer that comes on another row is kept for its own, takes nothing from the row shown, and what
+ *  did not happen is said there too, under the name of its row (`lateWord`). */
+export function useCardOutcome({ card, cardRow, rowId, name }: {
+  card: TopCard;
+  cardRow: string;
+  /** The row whose configuration the card edits, of `useConfigDraft`. */
+  rowId: string | null;
+  /** What the user knows the row by. */
+  name: string;
+}) {
   const kept: StartOutcome = useAppStore((s) => s.startOutcome);
   const patchOutcome = useAppStore((s) => s.patchStartOutcome);
-  const error = kept.error !== null && kept.rowId === cardRow ? kept.error : null;
-  const setError = (text: string | null) => patchOutcome(text === null ? { error: null } : { error: text, rowId: cardRow });
+  const server = useAppStore((s) => s.server);
+  const serverBusy = useAppStore((s) => s.serverBusy);
+  const here = { cardRow, rowId, startable: card.kind === "config" };
+  const shown = useRef(here);
+  shown.current = here;
+
+  const [word, setWord] = useState<LateWord | null>(null);
+  // A configuration that turns into the running server's card stays the same row, but not the same card.
+  const sameCard = (a: LateWord["from"], b: LateWord["from"]) => a.cardRow === b.cardRow && (a.rowId === b.rowId || a.rowId === null || b.rowId === null);
+  const onOwn = word !== null && (word.kept ? sameCard(word.from, here) : word.from.rowId === rowId);
+  // Said until the user has been back on its row and left it, or saves, starts or stops anything.
+  const passOn = (kept: boolean) => setWord((w) => (w === null || w.kept !== kept ? w : onOwn ? { ...w, back: true } : w.back ? null : w));
+  useEffect(() => passOn(true), [cardRow, rowId]);
+  useEffect(() => passOn(false), [rowId]);
+  useEffect(() => { if (serverBusy) setWord(null); }, [serverBusy]);
+  const stopSaid = word !== null && word.stopOf !== null && (serverEnded(server, word.stopOf) || server.stop_error !== null);
+  const lateWord = word !== null && !stopSaid && !(word.kept && onOwn) ? word : null;
+
+  /** Whether the card still shows the row of this render, as a configuration or as the running server. */
+  const sameRow = () => shown.current.rowId === rowId;
+  /** Whether it still shows that row's configuration, which can be started. */
+  const startsHere = () => shown.current.startable && sameRow();
+  /** Whether it shows another card, the same row's as the running server included. */
+  const moved = () => !sameCard(shown.current, here);
+
+  /** Says on whichever row shows what this row no longer can. */
+  const tell = (id: LateWord["id"], label: string, text: string, more: Partial<LateWord> = {}) =>
+    setWord({ id, label, text, from: here, kept: false, back: false, stopOf: null, ...more });
+
+  /** Keeps what an answer left for this row. When the card shows another one, `says` is said there. */
+  const report = (patch: Partial<StartOutcome>, says: string | null = patch.error ?? null) => {
+    const now = shown.current;
+    const held = useAppStore.getState().startOutcome;
+    const told = patch.refusal ? !sameRow() : moved();
+    // What the row shown has said since stays; of an older row only the offer does.
+    const taken = told && held.rowId === now.cardRow && (held.error !== null || held.refusal !== null);
+    const other = told ? held.rowId !== null && held.rowId !== cardRow : held.late !== undefined && held.late !== rowId;
+    if (taken) { if (patch.previous) patchOutcome({ previous: patch.previous }); }
+    else patchOutcome({ ...(other ? { error: null, refusal: null } : {}), rowId: cardRow, ...(told && rowId !== null ? { late: rowId } : {}), ...patch });
+    if (told && says !== null) tell("late", "Another row", `${name}: ${says}`, { kept: !taken, stopOf: patch.stopOf ?? null });
+  };
+  const setError = (text: string | null) => { if (text === null) patchOutcome({ error: null }); else report({ error: text }); };
 
   // ion's own server `id` could not be stopped: said until that server has ended.
   const setStopError = (id: number, text: string) => {
-    if (!serverEnded(useAppStore.getState().server, id)) patchOutcome({ rowId: cardRow, error: text, stopOf: id });
+    if (!serverEnded(useAppStore.getState().server, id)) report({ error: text, stopOf: id });
   };
 
-  return { kept, patchOutcome, error, setError, setStopError };
+  const error = kept.error !== null && kept.rowId === cardRow ? kept.error : null;
+  const refusal = kept.late === undefined || kept.late === rowId ? kept.refusal : null;
+  return { kept, patchOutcome, error, refusal, setError, setStopError, report, tell, sameRow, startsHere, moved, lateWord, clearLateWord: () => setWord(null) };
 }
+
+/** What a late answer is reported through: `useCardOutcome`'s, of the render of the click. */
+export type CardOutcome = ReturnType<typeof useCardOutcome>;

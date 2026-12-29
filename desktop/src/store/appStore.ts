@@ -53,6 +53,8 @@ export interface StartOutcome {
   stopOf?: number | null;
   refusal: StartRefusal | null;
   previous: { config: ServerConfig; presetId: string | null; decision: Decision | null } | null;
+  /** The row it answers, when it came while the card showed another one: its refusal shows only there. */
+  late?: string;
 }
 
 export const NO_START_OUTCOME: StartOutcome = { rowId: null, error: null, refusal: null, previous: null };
@@ -371,6 +373,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   serverBusy: false,
   setServerBusy: (serverBusy) => set({ serverBusy }),
   startOutcome: NO_START_OUTCOME,
-  // An error set without a server is no failed stop's.
-  patchStartOutcome: (patch) => set((s) => ({ startOutcome: { ...s.startOutcome, ...("error" in patch ? { stopOf: null } : {}), ...patch } })),
+  // An error set without a server is no failed stop's, and an outcome set without `late` came in time.
+  patchStartOutcome: (patch) => set((s) => {
+    const { late, ...kept } = s.startOutcome;
+    return { startOutcome: { ...kept, ...(late !== undefined && !("rowId" in patch) ? { late } : {}), ...("error" in patch ? { stopOf: null } : {}), ...patch } };
+  }),
 }));

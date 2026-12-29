@@ -25,6 +25,16 @@ export function bindNotSavedText(name: string, host: string, port: number, row: 
     + `Select ${row} and ${asDefault ? "set it as the auto-start default" : "save it"} again.`;
 }
 
+/** The same for a Start of the row `row`. */
+export function bindNotStartedText(host: string, port: number, row: string): string {
+  return `Not started: starting ${row} with network access (${formatEndpoint(host, port)}) needs your confirmation. Select ${row} and start it again.`;
+}
+
+/** The same for a Start of the previous configuration, once it is no longer on offer. */
+export function bindPreviousNotStartedText(host: string, port: number, model: string): string {
+  return `Not started: starting the previous configuration (${model}) with network access (${formatEndpoint(host, port)}) needs your confirmation. Select its row and start it there.`;
+}
+
 /** The confirmation's buttons, one line high: they sit beside its text (`bindText`) in the server
  *  panel's notice slot. */
 export function BindActions({ action, busy, onConfirm, onCancel }: { action: "start" | "save"; busy: boolean; onConfirm: () => void; onCancel: () => void }) {

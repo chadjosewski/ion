@@ -574,7 +574,8 @@ describe("a refused Start", () => {
     await settle(() => { button(START).click(); });
     await show({ card: rowCard("setup:p3", "other", { ...cfg, port: 9090 }) });
     await settle(() => answer.resolve(refused(reading)));
-    expect(container.textContent).not.toContain("Still reading the model.");
+    expect(disabled(START)).toBe(false);
+    expect(notice("late")).toBe("coding: The server was not started: Still reading the model.");
   });
 });
 

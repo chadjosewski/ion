@@ -172,7 +172,7 @@ describe("a save that ends after another row was chosen", () => {
     await press(SAVE);
     await show({ card: rowCard("setup:p3", "coding 16k", { ...cfg, ctx_size: 16384 }) });
     await settle(() => answer.resolve(refusal));
-    expect(container.textContent).not.toContain("Still reading the model.");
+    expect(notice("late")).toBe('coding: "coding" was not saved: Still reading the model.');
     expect(disabled("Start server")).toBe(false);
   });
 

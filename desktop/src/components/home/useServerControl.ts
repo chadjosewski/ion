@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { api, events, type ServerConfig, type SignInServer } from "../../api/tauri";
+import { bindNotStartedText, bindPreviousNotStartedText } from "../BindConfirmation";
 import { isLoopbackHost } from "../../lib/bindGuard";
-import { giveUpOf, type GiveUp } from "../../lib/cardCheck";
+import { giveUpOf, refusedText, type GiveUp } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
-import { setupId, switchTarget, type TopCard } from "../../lib/homeModel";
+import { fileName, setupId, switchTarget, type TopCard } from "../../lib/homeModel";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
-import { NO_START_OUTCOME, readinessUnknown, useAppStore, type StartOutcome } from "../../store/appStore";
+import { NO_START_OUTCOME, readinessUnknown, useAppStore } from "../../store/appStore";
 import { exitView, startStage } from "./StartProgress";
 import type { useBindConfirmation } from "./useBindConfirmation";
+import type { CardOutcome } from "./useCardOutcome";
 
 async function clearLogBeforeLaunch(): Promise<void> {
   try {
@@ -22,17 +24,18 @@ async function clearLogBeforeLaunch(): Promise<void> {
 /** The panel's Start (a switch while a server Home can switch from runs), Start the previous
  *  configuration and Stop, one at a time, and what they leave to show: the switch's check and stop
  *  (`switchCheck`, `stopping`), the stop's note, the start's `stage` and the last server's exit. Each
- *  works with the configuration, row and callbacks of its click, and its failure belongs to that row. */
+ *  works with the configuration, row and callbacks of its click, and what comes of it belongs to that
+ *  row (`useCardOutcome`): on another row chosen since, it asks nothing. */
 export function useServerControl({
-  card, current, currentKey, cardRow, decisionKey, startable, running, signIn, signInConfig, queue, bind,
-  setError, setStopError, patchOutcome, showGiveUp, clearGiveUp, onSaved, onClearSelection, onServersChanged,
+  card, current, currentKey, name, decisionKey, startable, running, signIn, signInConfig, queue, bind,
+  outcome: cardOutcome, showGiveUp, clearGiveUp, onSaved, onClearSelection, onServersChanged,
 }: {
   card: TopCard;
   /** The panel's configuration and its `stableKey`, of `useConfigDraft`. */
   current: ServerConfig | null;
   currentKey: string;
-  /** The row the card's errors belong to. */
-  cardRow: string;
+  /** What the user knows the row by. */
+  name: string;
   /** What a kept refusal answers, and whether Start may run, from `cardCheck`. */
   decisionKey: string;
   startable: boolean;
@@ -42,9 +45,7 @@ export function useServerControl({
   signInConfig: ServerConfig | null;
   queue: CheckQueue;
   bind: ReturnType<typeof useBindConfirmation>;
-  setError(text: string | null): void;
-  setStopError(id: number, text: string): void;
-  patchOutcome(patch: Partial<StartOutcome>): void;
+  outcome: CardOutcome;
   showGiveUp(giveUp: GiveUp): void;
   clearGiveUp(): void;
   /** The card's own `onSaved`, `onClearSelection` and `onServersChanged`. */
@@ -52,6 +53,7 @@ export function useServerControl({
   onClearSelection(): void;
   onServersChanged(): void;
 }) {
+  const { setError, setStopError, patchOutcome, report, tell, startsHere, moved } = cardOutcome;
   const server = useAppStore((s) => s.server);
   const setServerBusy = useAppStore((s) => s.setServerBusy);
   const clearServerStatus = useAppStore((s) => s.clearServerStatus);
@@ -99,7 +101,7 @@ export function useServerControl({
    *  the start wrote the last used into, is read again. */
   const onStarted = () => {
     patchOutcome(NO_START_OUTCOME);
-    bind.clear();
+    bind.clearOwn();
     onSaved();
     onClearSelection();
     onServersChanged();
@@ -114,7 +116,6 @@ export function useServerControl({
     const config = current;
     const key = decisionKey;
     const configKey = currentKey;
-    const row = cardRow;
     const presetId = setupId(card.rowId);
     const switching = switchTarget(st.server, signIn);
     const runningId = switching === "managed" ? st.server.id : null;
@@ -162,42 +163,45 @@ export function useServerControl({
       const offered = (config: ServerConfig | null) => (config ? { config, presetId: previousId, decision: null } : null);
       switch (outcome.kind) {
         case "confirm":
-          bind.ask({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
+          if (startsHere()) bind.ask({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
+          else tell("not-started", "Not started", bindNotStartedText(config.host, config.port, name));
           break;
         case "started":
           started = true;
           onStarted();
           break;
         case "refused": {
-          bind.clear();
+          bind.clearOwn();
           const after = queue.answer("top")?.checkedAt ?? null;
+          const says = refusedText("The server was not started", outcome.decision);
           if (outcome.decision.transient) {
             // A plain Start's transient refusal is younger than 30 s, so the card is Checking; a
             // switch that used up its window shows Can't check, until the recheck answers.
-            showGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
+            if (startsHere()) showGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
+            else setError(says);
           } else {
-            patchOutcome({ rowId: row, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: true } });
+            report({ refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: true } }, says);
           }
           // The kept answer that enabled the click is no longer the newest: check "top" again.
           recheckTop = true;
-          if (outcome.previous) patchOutcome({ rowId: row, previous: offered(outcome.previous) });
+          if (outcome.previous) report({ previous: offered(outcome.previous) });
           break;
         }
         case "check_failed":
-          patchOutcome({ rowId: row, error: ["ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
+          report({ error: ["ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
           break;
         case "stop_failed": {
           const text = `ion could not stop the running server, so nothing was started: ${outcome.error}`;
           if (runningId !== null) setStopError(runningId, text);
-          else patchOutcome({ rowId: row, error: text });
+          else report({ error: text });
           break;
         }
         case "start_failed":
-          patchOutcome({ rowId: row, error: outcome.error, previous: offered(outcome.previous) });
+          report({ error: outcome.error, previous: offered(outcome.previous) });
           break;
       }
     } catch (e) {
-      patchOutcome({ rowId: row, error: errorText(e, "The server could not be started.") });
+      report({ error: errorText(e, "The server could not be started.") });
     } finally {
       queue.hold(false);
       if (recheckTop) queue.recheck("top");
@@ -216,7 +220,6 @@ export function useServerControl({
     const prev = st.startOutcome.previous;
     if (prev === null || st.serverBusy || st.pathsBusy || inFlight.current) return;
     if (confirmed && bind.current?.action !== "previous") return;
-    const row = cardRow;
     const idBefore = st.server.id;
     inFlight.current = true;
     let started = false;
@@ -231,17 +234,21 @@ export function useServerControl({
       await queue.idle();
       if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
+      // The choice of another row ends the offer, which does not come back there.
+      const ended = moved() && useAppStore.getState().startOutcome.previous === null;
       if (outcome.kind === "confirm") {
-        bind.ask({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
+        if (ended) tell("not-started", "Not started", bindPreviousNotStartedText(prev.config.host, prev.config.port, fileName(prev.config.model_path)));
+        else bind.ask({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
-        bind.clear();
-        patchOutcome({ previous: { ...prev, decision: outcome.decision } });
+        bind.clearOwn();
+        if (ended) setError(refusedText("The previous configuration was not started", outcome.decision));
+        else patchOutcome({ previous: { ...prev, decision: outcome.decision } });
       } else {
         started = true;
         onStarted();
       }
     } catch (e) {
-      patchOutcome({ rowId: row, error: errorText(e, "The previous configuration could not be started.") });
+      report({ error: errorText(e, "The previous configuration could not be started.") });
     } finally {
       queue.hold(false);
       if (!started || useAppStore.getState().server.id !== idBefore) setRequest(null);

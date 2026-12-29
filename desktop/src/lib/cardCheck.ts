@@ -29,6 +29,11 @@ export function giveUpOf(decision: Decision, after: number | null, key = "", exp
   return { key, headline: decision.headline, checkingFiles: decision.findings.some((f) => f.limit === "checking_files"), after, expired };
 }
 
+/** What a refusal says as an error, where the card's check cannot show it: `what` did not happen. */
+export function refusedText(what: string, decision: Decision): string {
+  return `${what}: ${decision.headline || "a launch policy refused it."}`;
+}
+
 /** Whether a give-up still shows: for the configuration it was made on, until a newer answer
  *  arrives. An answer that has gone (a switch target appeared or went, so the queue's answers were
  *  dropped) is no newer answer. */
