@@ -367,6 +367,18 @@ async fn a_picture_file_that_was_begun_is_preselected() {
     cut.unwrap_err();
     let offer = ask(&hub, &home, "Q4_K_M").await;
     assert_eq!(offer.chosen.as_deref(), Some(f32));
+
+    // One that is whole goes before one that was begun, likelier or not.
+    hub.fault(f32, None);
+    accept(&hub, &home, "Q4_K_M").await.unwrap();
+    hub.fault(PICTURE, Fault::Cut(3000));
+    let choice = take(&ask(&hub, &home, "Q4_K_M").await, Some(PICTURE));
+    let cut = download(&hub, &home, &sink, "Q4_K_M", Some(&choice)).await;
+    cut.unwrap_err();
+    let offer = ask(&hub, &home, "Q4_K_M").await;
+    assert_eq!(offer.files[0].path, PICTURE);
+    assert!(offer.files[0].bytes_left < offer.files[0].size_bytes);
+    assert_eq!(offer.chosen.as_deref(), Some(f32));
 }
 
 #[tokio::test]

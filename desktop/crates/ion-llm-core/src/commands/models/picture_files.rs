@@ -937,6 +937,11 @@ mod tests {
                     "a/b/c/mmproj-F16.gguf",
                 ],
             ),
+            (
+                "M-Q4_K_M.gguf",
+                &[],
+                &["a/mmproj-F16.gguf", "mmproj-F16.gguf"],
+            ),
             // Out of reach of both.
             ("a/M-Q4_K_M.gguf", &[], &["vision/old/mmproj-F16.gguf"]),
         ] {
