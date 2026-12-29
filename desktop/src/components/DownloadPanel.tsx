@@ -504,7 +504,7 @@ export function DownloadStatus(): JSX.Element | null {
       )}
       {download.status === "finished" && download.picture_file && (
         <FullText stop="cut" lines={2} className="text-zinc-400"
-          text={`Pictures stay off until you choose this under Picture file on Basics: ${download.picture_file}`} />
+          text={`No setup was changed. To use pictures, choose this under Picture file on Basics: ${download.picture_file}`} />
       )}
       {(download.status === "finished" || download.status === "cancelled") && download.note && (
         <FullText stop="cut" lines={2} className="text-orange-400" text={download.note} />

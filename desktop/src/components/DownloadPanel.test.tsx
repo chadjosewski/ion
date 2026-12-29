@@ -323,7 +323,7 @@ it("an MLX download asks for no picture file", async () => {
   expect(download.mock.calls).toEqual([[MODEL, null, false, expect.any(String)]]);
 });
 
-it("the result names the picture file and that pictures stay off, or what is missing", async () => {
+it("the result names the picture file and that no setup was changed, or what is missing", async () => {
   const state: DownloadState = {
     request_id: "r1", repo_id: MODEL, current_file: "", file_index: 0, total_files: 0, bytes_done: 0, bytes_total: 0,
     overall_bytes_done: 0, overall_bytes_total: 0, status: "finished", stage: "transferring",
@@ -334,7 +334,7 @@ it("the result names the picture file and that pictures stay off, or what is mis
   await show({});
   expect(held().some((t) => /picture/i.test(t))).toBe(false);
   await show({ picture_file: "mmproj-F16.gguf" });
-  expect(held()).toContain("Pictures stay off until you choose this under Picture file on Basics: mmproj-F16.gguf");
+  expect(held()).toContain("No setup was changed. To use pictures, choose this under Picture file on Basics: mmproj-F16.gguf");
   const note = "The model is ready to use. Missing: its picture file mmproj-F16.gguf.";
   await show({ status: "cancelled", note });
   expect(held()).toContain(note);
