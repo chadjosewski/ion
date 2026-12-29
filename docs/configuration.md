@@ -142,7 +142,8 @@ deletes and for auto-start.
   `LLAMA_ARG_ALIAS` environment variable is left out of that launch. A
   llama.cpp `config.ini` that names the model stops Check and Start until its
   `alias` (or `a`, `LLAMA_ARG_ALIAS`) line is removed or Model name is cleared.
-- The field shows when the engine build lists `--alias`.
+- The field shows when the engine build lists `--alias`. With another build, a
+  name that is already set can only be cleared.
 
 ## Extra arguments
 
