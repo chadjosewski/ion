@@ -9,11 +9,9 @@ import { ValueOrigin } from "./ValueOrigin";
 
 const KEY = "mmproj";
 const ID = `advanced-${KEY}`;
-/** The list's last choice, which is no path. */
-const ANOTHER = "another";
 
 const HELP = "The second file of a model that can look at pictures, often named mmproj. With it, clients can send pictures. "
-  + "The list has the files ion found near this model; ion never chooses one by itself and cannot tell how well a pair works. "
+  + "The list has the files ion found near this model, and Path takes any other; ion never chooses one by itself and cannot tell how well a pair works. "
   + "It needs memory of its own. If Extra arguments name one with --mmproj, leave this at None.";
 
 /** Why `path` is not a full path, which ion-llm-core refuses for the whole launch and not at this
@@ -84,9 +82,11 @@ export function PictureFileField({ value, onValidity, disabled, preset, sourcePe
       meta={path === "" ? found && <span>{foundText(found)}</span>
         : <ValueOrigin field={`advanced/${KEY}`} configured preset={preset} pending={sourcePending} presetSelected={presetSelected} />}
       reset={failed !== null ? <button type="button" onClick={retry} className={action}>Retry</button>
-        : (typing || path !== "") && (
+        : (supported || path !== "") && (
           <span className="flex gap-2">
-            {typing && <button type="button" aria-label={`Choose ${PICTURE_FILE_LABEL} from the list`} disabled={disabled} onClick={() => setView("list")} className={action}>List</button>}
+            {/* Not a choice in the list: the arrow keys choose as they pass, and would take the list away. */}
+            {supported && <button type="button" aria-label={typing ? `Choose ${PICTURE_FILE_LABEL} from the list` : `Enter the path of another ${PICTURE_FILE_LABEL}`}
+              disabled={disabled} onClick={() => setView(typing ? "list" : "path")} className={action}>{typing ? "List" : "Path"}</button>}
             {path !== "" && <button type="button" aria-label={`Reset ${PICTURE_FILE_LABEL}`} disabled={disabled}
               onClick={() => { reset(KEY); if (typing) setView("list"); }} className={action}>Reset</button>}
           </span>
@@ -99,13 +99,12 @@ export function PictureFileField({ value, onValidity, disabled, preset, sourcePe
       ) : (
         // Held to a text field's height, so Basics keeps its own from 978 px up.
         <select {...control} value={path} autoFocus={view === "list"}
-          onChange={(e) => { if (e.target.value === ANOTHER) setView("path"); else change(KEY, e.target.value || null); }}
+          onChange={(e) => change(KEY, e.target.value || null)}
           className={`${control.className} max-h-[30px]`}>
           <option value="">None</option>
           {paths.map((each) => (
             <option key={each} value={each} title={each}>{names.get(each)}{each === found?.guess ? " (best guess)" : ""}</option>
           ))}
-          <option value={ANOTHER}>Another file…</option>
         </select>
       )}
       {message !== null && (

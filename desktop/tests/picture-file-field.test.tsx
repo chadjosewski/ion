@@ -15,7 +15,7 @@ const OWN = "D:\\models\\a\\mmproj-F16.gguf";
 const OTHER = "D:\\models\\a\\mmproj-Q8_0.gguf";
 const ELSEWHERE = "E:\\old\\mmproj-old.gguf";
 const file = (path: string, fits = true) => ({ name: path.split("\\").at(-1)!, path, size_bytes: 1, fits });
-const FOUND: PictureFiles = { files: [file(OTHER), file(OWN)], guess: OWN };
+const FOUND: PictureFiles = { files: [file(OWN), file(OTHER)], guess: OWN };
 const modelOf = (picture_files?: PictureFiles): LocalModel => ({ name: "a.gguf", path: "D:\\models\\a\\a.gguf", size_bytes: 1, context_length: null, picture_files });
 
 let container: HTMLDivElement;
@@ -69,6 +69,7 @@ const type = (text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
+const enterPath = () => act(async () => button("Enter the path of another Picture file")!.click());
 /** The options the card hands on, once its edits have settled. */
 async function handedOn() {
   await settle(450);
@@ -77,7 +78,7 @@ async function handedOn() {
 
 it("offers the files ion found, marks its best guess, and chooses none by itself", async () => {
   await render({ batch_size: 64 });
-  expect(options()).toEqual(["None", "mmproj-Q8_0.gguf", "mmproj-F16.gguf (best guess)", "Another file…"]);
+  expect(options()).toEqual(["None", "mmproj-F16.gguf (best guess)", "mmproj-Q8_0.gguf"]);
   expect([field()!.value, row().textContent!.includes("2 files found, none used"), button("Reset Picture file")]).toEqual(["", true, undefined]);
   await settle(450);
   expect(changed).not.toHaveBeenCalled();
@@ -96,17 +97,17 @@ it("says how many files are there, also when there is none", async () => {
   expect(row().textContent).toContain("1 file found, not used");
   await render(null, { found: { files: [], guess: null } });
   expect(row().textContent).toContain("No file found near the model");
-  expect(options()).toEqual(["None", "Another file…"]);
+  expect(options()).toEqual(["None"]);
 });
 
 it("tells files of one name apart by their folder", async () => {
   await render(null, { found: { files: [file("D:\\models\\a\\mmproj.gguf"), file("D:\\models\\b\\mmproj.gguf")], guess: null } });
-  expect(options()).toEqual(["None", "a/mmproj.gguf", "b/mmproj.gguf", "Another file…"]);
+  expect(options()).toEqual(["None", "a/mmproj.gguf", "b/mmproj.gguf"]);
 });
 
 it("takes the full path of a file ion did not find, and goes back to the list with it", async () => {
   await render(null);
-  await pick("another");
+  await enterPath();
   const input = field<HTMLInputElement>()!;
   expect([input.tagName, input.value, document.activeElement === input]).toEqual(["INPUT", "", true]);
   await type(` ${ELSEWHERE} `);
@@ -114,10 +115,10 @@ it("takes the full path of a file ion did not find, and goes back to the list wi
   expect(await handedOn()).toEqual({ mmproj: ELSEWHERE });
   await act(async () => button("Choose Picture file from the list")!.click());
   expect([field()!.tagName, field()!.value, document.activeElement === field()]).toEqual(["SELECT", ELSEWHERE, true]);
-  expect(options()).toEqual(["None", "mmproj-Q8_0.gguf", "mmproj-F16.gguf (best guess)", "mmproj-old.gguf", "Another file…"]);
+  expect(options()).toEqual(["None", "mmproj-F16.gguf (best guess)", "mmproj-Q8_0.gguf", "mmproj-old.gguf"]);
   // Only looking at the path changes nothing.
   changed.mockClear();
-  await pick("another");
+  await enterPath();
   expect(field<HTMLInputElement>()!.value).toBe(ELSEWHERE);
   await settle(450);
   expect(changed).not.toHaveBeenCalled();
@@ -127,7 +128,7 @@ it("takes the full path of a file ion did not find, and goes back to the list wi
 
 it("holds Start and saves while a typed path is not a full one, for the computer's own kind of path", async () => {
   await render(null);
-  await pick("another");
+  await enterPath();
   for (const path of ["mmproj.gguf", "models\\mmproj.gguf", "D:mmproj.gguf", "\\models\\mmproj.gguf"]) {
     await type(path);
     expect([path, alertText(), field<HTMLInputElement>()!.getAttribute("aria-invalid")]).toEqual([path, "Enter the full path, starting with its drive or root.", "true"]);
@@ -156,6 +157,7 @@ it("shows no row for an engine that takes no picture file, unless one is set, wh
   expect(field()).toBeNull();
   await render({ batch_size: 64, mmproj: OWN });
   expect([field()!.value, field()!.disabled, alertText()]).toEqual([OWN, true, "This engine cannot use a picture file. Reset the field."]);
+  expect(button("Enter the path of another Picture file")).toBeUndefined();
   await act(async () => button("Reset Picture file")!.click());
   expect([field(), await handedOn()]).toEqual([null, { batch_size: 64 }]);
 });
