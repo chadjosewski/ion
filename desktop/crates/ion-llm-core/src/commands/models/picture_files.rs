@@ -80,20 +80,26 @@ pub(super) fn find(dir: &Path, models: &[ModelEntry]) -> Vec<Option<PictureFiles
 }
 
 /// The names of the listed models that may need the file at `path`, when it is
-/// a picture file.
+/// a picture file: those its name fits, or, when it fits none, every model it
+/// is offered to.
 pub(super) fn needed_by(dir: &Path, path: &Path, models: &[ModelEntry]) -> Vec<String> {
     if projector_facts(path).is_none() {
         return Vec::new();
     }
-    let needs = with_candidates(dir, models, |candidates| {
+    let offered: Vec<Option<Name>> = with_candidates(dir, models, |candidates| {
         candidates
             .iter()
-            .any(|candidate| candidate.projector.path == path && candidate.name > Name::Other)
-    });
+            .find(|candidate| candidate.projector.path == path)
+            .map(|candidate| candidate.name)
+    })
+    .into_iter()
+    .map(Option::flatten)
+    .collect();
+    let named = offered.iter().flatten().any(|name| *name > Name::Other);
     models
         .iter()
-        .zip(needs)
-        .filter(|(_, needs)| *needs == Some(true))
+        .zip(offered)
+        .filter(|(_, name)| name.is_some_and(|name| !named || name > Name::Other))
         .map(|(model, _)| model.name.clone())
         .collect()
 }
@@ -689,6 +695,8 @@ mod tests {
             ("r/a-mmproj-f16.gguf", "p8"),
             ("r/projector.mmproj.gguf", "p8"),
             ("s/a-Q4_K_M.gguf", "m8"),
+            ("t/d-Q8_0.gguf", "?"),
+            ("t/z-mmproj-f16.gguf", "p8"),
         ]);
         let needed = |at: &str| {
             needed_by(
@@ -698,6 +706,12 @@ mod tests {
             )
         };
         assert_eq!(needed("r/a-mmproj-f16.gguf"), ["a-Q4_K_M", "a-Q8_0"]);
+        // Its name fits no model, so it may be that of each it is offered to:
+        // the width leaves out c, and s is another repository.
+        let any = ["a-Q4_K_M", "a-Q8_0", "b-Q8_0"];
+        assert_eq!(needed("r/projector.mmproj.gguf"), any);
+        // Also where ion cannot tell whether the two fit.
+        assert_eq!(needed("t/z-mmproj-f16.gguf"), ["d-Q8_0"]);
         // A model is nobody's picture file.
         assert!(needed("r/a-Q8_0.gguf").is_empty());
         assert!(needed("r/gone.gguf").is_empty());
