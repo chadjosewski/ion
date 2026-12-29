@@ -25,6 +25,7 @@ mod checked;
 mod download_plan;
 mod hf_api;
 pub(crate) mod mlx_folder;
+mod picture_download;
 mod picture_files;
 mod switch;
 mod transfer;
@@ -33,6 +34,8 @@ use checked::CheckedDownload;
 pub use download_plan::WholeRepoPlan;
 use download_plan::*;
 use hf_api::*;
+use picture_download::{missing, model_state, Pictures};
+pub use picture_download::{OfferedPicture, PictureChoice, PictureOffer, PictureState};
 pub use picture_files::{PictureFile, PictureFiles};
 pub(crate) use switch::{settle_model, settle_model_by};
 use transfer::*;
@@ -124,6 +127,10 @@ pub struct DownloadFinished {
     /// What the user should know about files ion left in the folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The path in the repository of the picture file the user chose, which
+    /// is in the folder now. No setup names it yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_file: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -146,6 +153,9 @@ pub struct DownloadStarted {
 /// The `download://cancelled` payload, its fields in sorted key order.
 #[derive(Debug, Serialize, Clone)]
 pub struct DownloadCancelled {
+    /// What is complete and what is missing, when only the picture file is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub repo_id: String,
     pub request_id: Option<String>,
 }
@@ -161,6 +171,9 @@ pub enum DownloadOutcome {
         /// As in `DownloadFinished`.
         #[serde(skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// As in `DownloadFinished`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        picture_file: Option<String>,
     },
     /// llama.cpp with no quant filter, which fetches every file in the repo:
     /// nothing was downloaded. Show the size, then call again with
@@ -172,9 +185,22 @@ pub enum DownloadOutcome {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         changed: bool,
     },
+    /// The call asked for the repository's picture files, and there are some:
+    /// nothing was downloaded. Show them, then call again with the choice.
+    /// `changed` is set when the call sent a choice from another offer.
+    ChoosePicture {
+        #[serde(flatten)]
+        offer: PictureOffer,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        changed: bool,
+    },
     /// `cancel_download` stopped it. A `.part` it was writing stays, so
     /// running it again resumes.
-    Cancelled,
+    Cancelled {
+        /// As in `DownloadCancelled`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 // ========================================================================
@@ -1378,7 +1404,9 @@ pub async fn check_hf_auth() -> IonResult<bool> {
 /// Download a repo (see `do_download`). With no quant on llama.cpp the first
 /// call only reports the plan; pass `confirm_all` with that `plan` to go
 /// ahead. `confirm_all` without a plan that still matches downloads nothing
-/// and reports the plan again.
+/// and reports the plan again. With a quant, `picture` asks for the picture
+/// files of the repository and then says which one to fetch with the model.
+#[allow(clippy::too_many_arguments)]
 pub async fn download_model(
     state: AppState,
     sink: Arc<dyn EventSink>,
@@ -1387,6 +1415,7 @@ pub async fn download_model(
     confirm_all: Option<bool>,
     request_id: Option<String>,
     plan: Option<WholeRepoPlan>,
+    picture: Option<PictureChoice>,
 ) -> IonResult<DownloadOutcome> {
     let source = Source {
         hub: HUGGING_FACE,
@@ -1401,6 +1430,7 @@ pub async fn download_model(
         confirm_all,
         request_id,
         plan,
+        picture,
     };
     download_from(&source, state, sink, request).await
 }
@@ -1423,6 +1453,7 @@ struct DownloadRequest {
     confirm_all: Option<bool>,
     request_id: Option<String>,
     plan: Option<WholeRepoPlan>,
+    picture: Option<PictureChoice>,
 }
 
 /// `download_model` from `source`.
@@ -1438,6 +1469,7 @@ async fn download_from(
         confirm_all,
         request_id,
         plan,
+        picture,
     } = request;
     let quant = quant
         .map(|q| q.trim().to_string())
@@ -1470,6 +1502,7 @@ async fn download_from(
             token,
             whole_folder: source.whole_folder,
             available: source.available,
+            picture: picture.as_ref(),
         };
         do_download(
             &env,
@@ -1483,12 +1516,17 @@ async fn download_from(
         .await
     }
     .await;
-    if let Err(IonError::Cancelled) = result {
-        sink.emit(IonEvent::DownloadCancelled(download_cancelled_payload(
-            &repo_id,
-            request_id.as_deref(),
-        )));
-        return Ok(DownloadOutcome::Cancelled);
+    let cancelled = match &result {
+        Err(IonError::Cancelled) => Some(None),
+        Ok(DownloadOutcome::Cancelled { note }) => Some(note.clone()),
+        _ => None,
+    };
+    if let Some(note) = cancelled {
+        sink.emit(IonEvent::DownloadCancelled(DownloadCancelled {
+            note: note.clone(),
+            ..download_cancelled_payload(&repo_id, request_id.as_deref())
+        }));
+        return Ok(DownloadOutcome::Cancelled { note });
     }
     if let Err(e) = &result {
         sink.emit(IonEvent::DownloadError(DownloadErrorEvent {
@@ -1506,6 +1544,7 @@ pub(crate) fn download_cancelled_payload(
     request_id: Option<&str>,
 ) -> DownloadCancelled {
     DownloadCancelled {
+        note: None,
         repo_id: repo_id.to_string(),
         request_id: request_id.map(str::to_owned),
     }
@@ -1565,6 +1604,9 @@ struct Env<'a> {
     whole_folder: bool,
     /// The free bytes on a folder's disk.
     available: fn(&Path) -> IonResult<u64>,
+    /// What the call says about the repo's picture files; counts only with a
+    /// quant.
+    picture: Option<&'a PictureChoice>,
 }
 
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
@@ -1574,6 +1616,10 @@ struct Env<'a> {
 /// unless `confirm` is the plan this call computes again: the same commit,
 /// files and destination. Otherwise the call returns the plan to review,
 /// marked `changed` when it confirmed another.
+///
+/// With a quant and `env.picture`, the call returns the repo's picture files
+/// to choose from, or fetches the chosen one as the last file: whatever
+/// happens to it, the model is complete by then.
 ///
 /// Every file comes from the commit `main` points at and is written to
 /// `<name>.part`, which replaces the file in place only once its content is
@@ -1629,12 +1675,17 @@ async fn do_download(
         cancellable_network(cancel, list_tree(&client, env.hub, token, repo_id, &commit)).await?;
 
     // 2. Pick the files and where they go
-    let selected = select_files(&tree, quant);
+    let mut selected = select_files(&tree, quant);
     if let Some(q) = quant {
         if !quant_selects_gguf(&selected) {
             return Err(IonError::not_found(no_match_message(&tree, repo_id, q)));
         }
     }
+    let choice = env.picture.filter(|_| !env.whole_folder && quant.is_some());
+    let pictures = match choice {
+        Some(_) => picture_download::take_out(&tree, &mut selected),
+        None => Vec::new(),
+    };
     let mut files = planned_files(&selected, &target, repo_id)?;
     // The repo folder may itself link to another drive.
     let lands_on = if target.is_dir() { &target } else { &models };
@@ -1674,13 +1725,42 @@ async fn do_download(
         manifest: load_manifest(&target)?,
         cancel,
         foreign: BTreeSet::new(),
+        picture: None,
     };
     if env.whole_folder {
         download.adopt_new_case(&files)?;
     }
     let mut steps: Vec<FileStep> = download.plan(&files);
-    let needed = bytes_still_needed(&files, &steps)?;
+    let mut needed = bytes_still_needed(&files, &steps)?;
     all_files_present(&steps)?;
+    // The picture file's place in `files`, behind the model's own.
+    let mut picture = None;
+    if let Some(choice) = choice {
+        let found = Pictures::of(&pictures, &tree, &files, &target, repo_id)?;
+        let (commit, manifest) = (&download.commit, &download.manifest);
+        let offer = found.offer(repo_id, &target, commit, &files, needed, manifest);
+        match found.decide(choice, &offer) {
+            Err(changed) => {
+                // An installed model may stay as it is.
+                let least = if offer.installed { 0 } else { needed };
+                ensure_disk_space(lands_on, least, env.available).await?;
+                check_cancel(cancel)?;
+                return Ok(DownloadOutcome::ChoosePicture { offer, changed });
+            }
+            Ok((None, _)) => {}
+            Ok((Some(file), only)) => {
+                if only {
+                    files.clear();
+                    notes.clear();
+                }
+                download.picture = Some(file.repo_path.to_string());
+                picture = Some((files.len(), only));
+                files.push(file);
+                steps = download.plan(&files);
+                needed = bytes_still_needed(&files, &steps)?;
+            }
+        }
+    }
     let total_files = files.len();
     let overall_total = overall_total(&files)?;
     if !env.whole_folder && quant.is_none() {
@@ -1721,31 +1801,50 @@ async fn do_download(
         ensure_disk_space(&target, needed, env.available).await?;
     }
     let mut already_present = all_files_present(&steps)?;
+    let model_files = picture.map_or(files.len(), |(at, _)| at);
     let units = match env.whole_folder {
         true => vec![mlx_folder::unit(&files)],
-        false => download_plan::units(&files),
+        false => download_plan::units(&files[..model_files]),
     };
     // A cancel counts while something is still to be fetched.
     for unit in units {
         let retired = download.update(&unit, &files, &steps, &mut progress);
         already_present &= !retired.await?;
     }
+    if let Some((at, only)) = picture {
+        if !only {
+            download.finish(&files[..at], &steps[..at])?;
+        }
+        let fetched = download.update_picture(at, &files, &steps, &mut progress);
+        match fetched.await {
+            Ok(()) => {}
+            Err(IonError::Cancelled) => {
+                let (model, missing) = (model_state(only), missing(&files[at]));
+                let note = Some(format!("{model} {missing}"));
+                return Ok(DownloadOutcome::Cancelled { note });
+            }
+            Err(e) => return Err(e.led_by(model_state(only))),
+        }
+    }
     download.finish(&files, &steps)?;
     notes.extend(checked::kept_note(&target));
 
     let note = (!notes.is_empty()).then(|| notes.join(" "));
     let local_path = target.to_string_lossy().into_owned();
+    let picture_file = picture.map(|(at, _)| files[at].repo_path.to_string());
     sink.emit(IonEvent::DownloadFinished(DownloadFinished {
         request_id: request_id.map(str::to_owned),
         repo_id: repo_id.to_string(),
         local_path: local_path.clone(),
         already_present,
         note: note.clone(),
+        picture_file: picture_file.clone(),
     }));
     Ok(DownloadOutcome::Finished {
         local_path,
         already_present,
         note,
+        picture_file,
     })
 }
 
@@ -1838,6 +1937,8 @@ pub(crate) mod test_dirs {
 mod download_tests;
 #[cfg(test)]
 mod mlx_download_tests;
+#[cfg(test)]
+mod picture_download_tests;
 #[cfg(test)]
 pub(crate) use download_tests::interrupted_update;
 #[cfg(test)]
@@ -3545,6 +3646,7 @@ mod tests {
                     local_path: "/models/owner__repo".into(),
                     already_present,
                     note: None,
+                    picture_file: None,
                 })
                 .unwrap(),
                 serde_json::json!({"status": "finished", "local_path": "/models/owner__repo", "already_present": already_present})
@@ -3554,13 +3656,14 @@ mod tests {
             local_path: "m".into(),
             already_present: false,
             note: Some("kept".into()),
+            picture_file: None,
         };
         assert_eq!(
             serde_json::to_value(noted).unwrap(),
             serde_json::json!({"status": "finished", "local_path": "m", "already_present": false, "note": "kept"})
         );
         assert_eq!(
-            serde_json::to_value(DownloadOutcome::Cancelled).unwrap(),
+            serde_json::to_value(DownloadOutcome::Cancelled { note: None }).unwrap(),
             serde_json::json!({"status": "cancelled"})
         );
         let plan = WholeRepoPlan {

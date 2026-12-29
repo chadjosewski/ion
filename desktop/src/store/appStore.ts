@@ -72,8 +72,10 @@ export interface DownloadState {
   status: "downloading" | "finished" | "error" | "cancelled";
   stage: "preparing" | "transferring";
   already_present?: boolean;
-  /** What to know about files ion left in the model folder. */
+  /** What to know about files ion left in the model folder, or about a picture file a cancel left out. */
   note?: string;
+  /** The picture file it fetched or found, by its path in the repository. */
+  picture_file?: string;
   error?: string;
   /** Read from get_download_state rather than started here (this window was reloaded during it):
    *  no download_model answer will end it, only its events or a later read. */

@@ -3,7 +3,8 @@
 use tauri::{AppHandle, State};
 
 use crate::commands::models::{
-    self, CatalogEntry, DeletePlan, DownloadOutcome, DownloadSnapshot, ModelEntry, WholeRepoPlan,
+    self, CatalogEntry, DeletePlan, DownloadOutcome, DownloadSnapshot, ModelEntry, PictureChoice,
+    WholeRepoPlan,
 };
 use crate::tauri_sink::sink;
 use crate::{AppState, IonResult};
@@ -53,6 +54,7 @@ pub async fn check_hf_auth() -> IonResult<bool> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn download_model(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -61,6 +63,7 @@ pub async fn download_model(
     confirm_all: Option<bool>,
     request_id: Option<String>,
     plan: Option<WholeRepoPlan>,
+    picture: Option<PictureChoice>,
 ) -> IonResult<DownloadOutcome> {
     models::download_model(
         state.inner().clone(),
@@ -70,6 +73,7 @@ pub async fn download_model(
         confirm_all,
         request_id,
         plan,
+        picture,
     )
     .await
 }

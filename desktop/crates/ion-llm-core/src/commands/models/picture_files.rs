@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::is_delete_staging;
-use super::{split_shard, ModelEntry};
+use super::{is_ion_repo_dir, split_shard, ModelEntry};
 use crate::model_context::picture::{self, Facts, Gguf};
 
 /// The picture files that may belong to a model.
@@ -242,8 +242,20 @@ fn with_candidates<T>(
 
 /// The folders the picture file of a model in `own` may be in, the nearest
 /// first: `own`, the one above within the models folder, and those directly
-/// below.
+/// below. A folder ion downloads a repository into holds nothing else, so
+/// there also every folder above `own` and those directly below them.
 fn folders_around(dir: &Path, own: &Path) -> Vec<PathBuf> {
+    let repo = own
+        .strip_prefix(dir)
+        .ok()
+        .and_then(|below| below.components().next())
+        .filter(|first| first.as_os_str().to_str().is_some_and(is_ion_repo_dir))
+        .map(|first| dir.join(first));
+    let within: Vec<&Path> = own
+        .ancestors()
+        .skip(1)
+        .take_while(|above| repo.as_ref().is_some_and(|repo| above.starts_with(repo)))
+        .collect();
     let mut folders = vec![own.to_path_buf()];
     if own != dir {
         folders.extend(
@@ -252,6 +264,19 @@ fn folders_around(dir: &Path, own: &Path) -> Vec<PathBuf> {
                 .map(Path::to_path_buf),
         );
     }
+    folders.extend(within.iter().skip(1).map(|above| above.to_path_buf()));
+    for folder in std::iter::once(own).chain(within) {
+        for below in folders_below(folder) {
+            if !folders.contains(&below) {
+                folders.push(below);
+            }
+        }
+    }
+    folders
+}
+
+/// The folders directly in `folder`, by name.
+fn folders_below(folder: &Path) -> Vec<PathBuf> {
     // Only a link needs a look at what it leads to. A look at every file
     // takes long in a large folder.
     let is_folder = |entry: &fs::DirEntry| {
@@ -259,15 +284,103 @@ fn folders_around(dir: &Path, own: &Path) -> Vec<PathBuf> {
             .file_type()
             .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
     };
-    let below = fs::read_dir(own).into_iter().flatten().flatten();
+    let below = fs::read_dir(folder).into_iter().flatten().flatten();
     let mut below: Vec<PathBuf> = below
         .filter(|entry| !entry.file_name().to_str().is_some_and(is_delete_staging))
         .filter(is_folder)
         .map(|entry| entry.path())
         .collect();
     below.sort();
-    folders.extend(below);
-    folders
+    below
+}
+
+/// Whether a file of this name is taken for a picture file before its header
+/// can be read.
+pub(super) fn is_named_picture_file(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower.ends_with(".gguf") && lower.contains("mmproj")
+}
+
+/// A picture file of a repository, as `rank` puts them in order.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Ranked<'a> {
+    pub(super) path: &'a str,
+    /// Its name ties it to the model.
+    pub(super) named: bool,
+    /// Nothing speaks against choosing it.
+    pub(super) likely: bool,
+}
+
+/// `find` for files that are not downloaded yet, all by their paths in one
+/// repository: those of `pictures` it would find for the model files `taken`
+/// once they are in the repository's folder, the likeliest first. `models`
+/// are all model files of the repository. Only names and folders can tell.
+pub(super) fn rank<'a>(taken: &[&str], models: &[&str], pictures: &[&'a str]) -> Vec<Ranked<'a>> {
+    let mut ranked: Vec<_> = pictures
+        .iter()
+        .filter_map(|&path| {
+            let picture = Named::of(file_name(path));
+            let of_taken = |&model: &&str| {
+                let step = steps(model, path)?;
+                let name = Named::of(file_name(model));
+                let relation = picture.relation(&name);
+                let mut others = models
+                    .iter()
+                    .filter(|&&other| other != model && steps(other, path).is_some())
+                    .map(|other| Named::of(file_name(other)));
+                let likely = match relation {
+                    Name::Same => true,
+                    Name::Longer => !others.any(|other| picture.relation(&other) == Name::Same),
+                    Name::None => others.all(|other| other.model == name.model),
+                    Name::Other => false,
+                };
+                let order = (
+                    Reverse(relation),
+                    step,
+                    picture.bits.abs_diff(name.bits),
+                    picture.brain,
+                );
+                Some((order, relation, likely))
+            };
+            let best = taken.iter().filter_map(of_taken);
+            let (order, relation, likely) = best.min_by(|a, b| a.0.cmp(&b.0))?;
+            let ranked = Ranked {
+                path,
+                named: relation > Name::Other,
+                likely,
+            };
+            Some(((order, path), ranked))
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0));
+    ranked.into_iter().map(|(_, ranked)| ranked).collect()
+}
+
+/// How far `folders_around` looks from the model at `model` to come to the
+/// folder of `picture`, both paths in one repository. None when it does not.
+fn steps(model: &str, picture: &str) -> Option<usize> {
+    let folders = |path: &str| -> Vec<String> {
+        let mut parts: Vec<String> = path.split('/').map(str::to_string).collect();
+        parts.pop();
+        parts
+    };
+    let (own, at) = (folders(model), folders(picture));
+    if own.starts_with(&at) {
+        return Some(own.len() - at.len());
+    }
+    let (_, above) = at.split_last()?;
+    let up = || own.len() - above.len();
+    own.starts_with(above).then(|| own.len() + 1 + up())
+}
+
+/// The file name in a repository path.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The precision a file name states, as it is usually written: `Q8_0`.
+pub(super) fn stated_precision(path: &str) -> Option<String> {
+    Named::of(file_name(path)).stated
 }
 
 fn is_gguf(path: &Path) -> bool {
@@ -331,6 +444,8 @@ struct Named {
     bits: u32,
     /// Stored as bf16, which fewer graphics cards compute with than f16.
     brain: bool,
+    /// The precision in capitals, when the name states one.
+    stated: Option<String>,
 }
 
 impl Named {
@@ -348,7 +463,7 @@ impl Named {
         }
         // Halfway for a name that does not say.
         let (mut bits, mut brain) = (8, false);
-        let mut said = false;
+        let mut stated = None;
         loop {
             // "q4_k_m" is one word, and so is the "f16" of "model_f16".
             let word = [&BETWEEN[..2], &BETWEEN[..]]
@@ -363,8 +478,9 @@ impl Named {
             let Some((at, word, precision)) = word else {
                 break;
             };
-            if let Some(found) = precision.filter(|_| !said) {
-                (bits, brain, said) = (found, word.starts_with("bf"), true);
+            if let Some(found) = precision.filter(|_| stated.is_none()) {
+                (bits, brain) = (found, word.starts_with("bf"));
+                stated = Some(word.to_ascii_uppercase());
             }
             rest = rest[..at].trim_end_matches(BETWEEN);
         }
@@ -372,6 +488,7 @@ impl Named {
             model: if rest == "model" { "" } else { rest }.to_string(),
             bits,
             brain,
+            stated,
         }
     }
 
@@ -758,6 +875,108 @@ mod tests {
                 (model, bits, brain),
                 "{name}"
             );
+        }
+    }
+
+    /// `rank` promises before a download what `find` says after it: the same
+    /// files in the same order, and the same guess.
+    #[test]
+    fn a_repositorys_paths_rank_as_the_downloaded_files_are_found() {
+        for (first, rest, pictures) in [
+            // The nearest precision, then f16 before bf16.
+            (
+                "M-Q4_K_M.gguf",
+                &["M-Q8_0.gguf"][..],
+                &["mmproj-F32.gguf", "mmproj-BF16.gguf", "mmproj-F16.gguf"][..],
+            ),
+            // The model's own name before none, and none before another's.
+            (
+                "Small-Q8_0.gguf",
+                &["Large-Q8_0.gguf"],
+                &[
+                    "mmproj-Large-f16.gguf",
+                    "mmproj-f16.gguf",
+                    "mmproj-Small-f16.gguf",
+                ],
+            ),
+            // A file without a model's name, and two models it could be for.
+            (
+                "Small-Q8_0.gguf",
+                &["Large-Q8_0.gguf"],
+                &["mmproj-f16.gguf"],
+            ),
+            // Only a file of the other model.
+            (
+                "Small-Q8_0.gguf",
+                &["Large-Q8_0.gguf"],
+                &["mmproj-Large-f16.gguf"],
+            ),
+            // A longer name, alone and beside the model it is for.
+            ("M-Q4_K_M.gguf", &[], &["mmproj-M-Instruct-f16.gguf"]),
+            (
+                "M-Q4_K_M.gguf",
+                &["M-Instruct-Q4_K_M.gguf"],
+                &["mmproj-M-Instruct-f16.gguf"],
+            ),
+            // The nearer folder first; every folder of the repository.
+            (
+                "a/b/M-Q4_K_M.gguf",
+                &["M-Q8_0.gguf"],
+                &[
+                    "mmproj-F16.gguf",
+                    "a/mmproj-F16.gguf",
+                    "a/b/mmproj-F16.gguf",
+                ],
+            ),
+            (
+                "a/b/M-Q4_K_M.gguf",
+                &[],
+                &[
+                    "vision/mmproj-F16.gguf",
+                    "a/v/mmproj-F16.gguf",
+                    "a/b/c/mmproj-F16.gguf",
+                ],
+            ),
+            // Out of reach of both.
+            ("a/M-Q4_K_M.gguf", &[], &["vision/old/mmproj-F16.gguf"]),
+        ] {
+            let models: Vec<&str> = [first].into_iter().chain(rest.iter().copied()).collect();
+            let ranked = rank(&[first], &models, pictures);
+            let at = |path: &str| format!("owner__repo/{path}");
+            let files: Vec<(String, &str)> = models
+                .iter()
+                .map(|path| (at(path), "m8"))
+                .chain(pictures.iter().map(|path| (at(path), "p8")))
+                .collect();
+            let files: Vec<(&str, &str)> =
+                files.iter().map(|(at, what)| (&at[..], *what)).collect();
+            let folder = Folder::new(&files);
+            let found = find(folder.dir.path(), &folder.listed).remove(0).unwrap();
+            let place = |path: &str| folder.dir.path().join(at(path));
+            let promised: Vec<PathBuf> = ranked.iter().map(|ranked| place(ranked.path)).collect();
+            let there: Vec<PathBuf> = found.files.iter().map(|f| (&f.path).into()).collect();
+            assert_eq!(promised, there, "{first} {pictures:?}");
+            let guess = ranked.first().filter(|best| best.likely);
+            assert_eq!(
+                guess.map(|best| place(best.path)),
+                found.guess.map(PathBuf::from),
+                "{first} {pictures:?}"
+            );
+        }
+    }
+
+    /// Only a folder of ion's downloads holds one repository; in any other,
+    /// a picture file further away may be for anything.
+    #[test]
+    fn a_picture_file_further_away_is_found_only_in_a_downloaded_repository() {
+        for (repo, found) in [("owner__repo", true), ("my-models", false)] {
+            let model = format!("{repo}/a/b/M-Q4_K_M.gguf");
+            for picture in ["mmproj-F16.gguf", "vision/mmproj-F16.gguf"] {
+                let picture = format!("{repo}/{picture}");
+                let folder = Folder::new(&[(&model, "m8"), (&picture, "p8")]);
+                let guess = found.then(|| "mmproj-F16.gguf".to_string());
+                assert_eq!(folder.first().1, guess, "{picture}");
+            }
         }
     }
 }

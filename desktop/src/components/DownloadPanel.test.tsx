@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type CatalogEntry, type WholeRepoPlan } from "../api/tauri";
+import { api, type CatalogEntry, type DownloadOutcome, type OfferedPicture, type WholeRepoPlan } from "../api/tauri";
 import { useAppStore, type DownloadState } from "../store/appStore";
 import { DownloadPanel, DownloadStatus } from "./DownloadPanel";
 
@@ -176,4 +176,160 @@ it("shows the download's status in held lines, without scrolling the window to i
   expect([...status.querySelectorAll("[data-full-text]")].some((el) => el.textContent?.startsWith("Disk full.") && /line-clamp-2/.test(el.className))).toBe(true);
   await act(async () => useAppStore.setState({ download: { ...state, status: "finished", error: undefined, note: "ion kept files. ".repeat(30) } }));
   expect([...status.querySelectorAll("[data-full-text]")].some((el) => el.textContent?.startsWith("ion kept files.") && /line-clamp-2/.test(el.className))).toBe(true);
+});
+
+const MODEL = "owner/model-1-GGUF";
+const picture = (precision: string, extra: Partial<OfferedPicture> = {}): OfferedPicture => ({
+  path: `mmproj-${precision}.gguf`, size_bytes: GIB, bytes_left: GIB, precision, state: "new", ...extra,
+});
+/** What download_model answers when it is asked for a repository's picture files. */
+const offer = (extra: Partial<Extract<DownloadOutcome, { status: "choose_picture" }>> = {}): DownloadOutcome => ({
+  status: "choose_picture", files: [picture("F16"), picture("F32", { size_bytes: 2 * GIB, bytes_left: 2 * GIB })],
+  chosen: "mmproj-F16.gguf", model_bytes: 4 * GIB, installed: false, plan_id: "1".repeat(40), ...extra,
+});
+const offerBox = () => container.querySelector("[data-picture-offer]");
+const pictures = () => offerBox()!.querySelector<HTMLSelectElement>("select")!;
+const choose = (path: string) => act(async () => {
+  pictures().value = path;
+  pictures().dispatchEvent(new Event("change", { bubbles: true }));
+});
+/** The form on a catalog entry, with `answers` for the clicks to come; the last click's stays open. */
+const quantForm = async (...answers: DownloadOutcome[]) => {
+  llama([entry(1)]);
+  const download = vi.spyOn(api, "downloadModel");
+  answers.forEach((answer) => download.mockResolvedValueOnce(answer));
+  download.mockReturnValueOnce(new Promise(() => {}));
+  await act(async () => root.render(<DownloadPanel onClose={() => {}} />));
+  await act(async () => button("Start download")!.click());
+  return download;
+};
+const reviewed = (path: string | null, only = false, plan_id = "1".repeat(40)) => ({ choice: "reviewed", path, only, plan_id });
+
+it("offers a repository's picture files with their sizes and the sum before anything starts", async () => {
+  const download = await quantForm(offer());
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(download).toHaveBeenCalledWith(MODEL, "Q4_K_M", false, expect.any(String), undefined, { choice: "ask" });
+  expect(useAppStore.getState().download).toBeNull();
+  expect([...pictures().options].map((o) => o.textContent)).toEqual([
+    "No picture file", "F16 · 1.0 GB · mmproj-F16.gguf", "F32 · 2.0 GB · mmproj-F32.gguf",
+  ]);
+  expect(container.querySelector(`label[for="${pictures().id}"]`)?.textContent).toBe("Picture file");
+  expect(pictures().value).toBe("mmproj-F16.gguf");
+  const sum = () => offerBox()!.querySelector("[data-picture-sum]")!.textContent;
+  expect(sum()).toBe("To download: 5.0 GB, about 7 minutes at 100 Mbit/s (model 4.0 GB, picture file 1.0 GB).");
+  await choose("mmproj-F32.gguf");
+  expect(sum()).toBe("To download: 6.0 GB, about 9 minutes at 100 Mbit/s (model 4.0 GB, picture file 2.0 GB).");
+  expect(button("Download 6.0 GB")).toBeDefined();
+  await choose("");
+  expect(sum()).toBe("To download: 4.0 GB, about 6 minutes at 100 Mbit/s (model 4.0 GB, no picture file).");
+  await act(async () => button("Cancel")!.click());
+  expect(offerBox()).toBeNull();
+  expect(button("Start download")).toBeDefined();
+});
+
+it.each([
+  ["the preselected file", null, "Download 5.0 GB", "mmproj-F16.gguf"],
+  ["another one", "mmproj-F32.gguf", "Download 6.0 GB", "mmproj-F32.gguf"],
+  ["none", "", "Download 4.0 GB", null],
+])("the click sends back %s", async (_, choice, label, path) => {
+  const download = await quantForm(offer());
+  if (choice !== null) await choose(choice);
+  await act(async () => button(label)!.click());
+  expect(download).toHaveBeenCalledTimes(2);
+  expect(download).toHaveBeenLastCalledWith(MODEL, "Q4_K_M", false, expect.any(String), undefined, reviewed(path));
+});
+
+it("says what is there under each picture file's name, and a foreign file cannot be chosen", async () => {
+  await quantForm(offer({ chosen: null, files: [
+    picture("F16", { state: "taken" }), picture("BF16", { state: "in_place", bytes_left: 0 }),
+    picture("F32", { state: "older" }), picture("Q8_0", { bytes_left: GIB / 2 }),
+  ] }));
+  expect([...pictures().options].map((o) => [o.textContent, o.disabled])).toEqual([
+    ["No picture file", false],
+    ["F16 · 1.0 GB · another file here has this name · mmproj-F16.gguf", true],
+    ["BF16 · 1.0 GB · already here · mmproj-BF16.gguf", false],
+    ["F32 · 1.0 GB · replaces the older one here · mmproj-F32.gguf", false],
+    ["Q8_0 · 1.0 GB · 512.0 MB left · mmproj-Q8_0.gguf", false],
+  ]);
+  // Nothing says which one belongs to the model: the user decides.
+  expect(pictures().value).toBe("");
+  expect(button("Download 4.0 GB")).toBeDefined();
+});
+
+it("fetches only the picture file for a model that is there", async () => {
+  // Up to date: the one button does it.
+  const download = await quantForm(offer({ installed: true, model_bytes: 0 }));
+  expect(offerBox()!.textContent).toMatch(/To download: 1\.0 GB, about 1 minute at 100 Mbit\/s \(model already here, picture file 1\.0 GB\)\./);
+  expect(button("Only the picture file (1.0 GB)")).toBeUndefined();
+  expect(button("Download 1.0 GB")).toBeDefined();
+  await choose("");
+  expect(button("Check files")).toBeDefined();
+  expect(download).toHaveBeenCalledTimes(1);
+});
+
+it("can leave an installed model with a newer version as it is", async () => {
+  const download = await quantForm(offer({ installed: true }));
+  expect(offerBox()!.textContent).toMatch(/update of the model 4\.0 GB, picture file 1\.0 GB/);
+  await choose("");
+  expect(button("Only the picture file (1.0 GB)")).toBeUndefined();
+  await choose("mmproj-F16.gguf");
+  await act(async () => button("Only the picture file (1.0 GB)")!.click());
+  expect(download).toHaveBeenLastCalledWith(MODEL, "Q4_K_M", false, expect.any(String), undefined, reviewed("mmproj-F16.gguf", true));
+});
+
+it("asks again when the repository changed, and keeps the choice while it is offered", async () => {
+  const again = { changed: true, plan_id: "2".repeat(40) };
+  const download = await quantForm(offer(), offer(again), offer({ ...again, files: [picture("F16")] }));
+  expect(offerBox()!.textContent).not.toMatch(/changed/);
+  await choose("mmproj-F32.gguf");
+  await act(async () => button("Download 6.0 GB")!.click());
+  expect(offerBox()!.textContent).toMatch(/The repository changed since you reviewed it\. Nothing was downloaded\./);
+  expect(pictures().value).toBe("mmproj-F32.gguf");
+  await act(async () => button("Download 6.0 GB")!.click());
+  expect(download).toHaveBeenLastCalledWith(MODEL, "Q4_K_M", false, expect.any(String), undefined, reviewed("mmproj-F32.gguf", false, "2".repeat(40)));
+  // The chosen one is gone: what ion would take shows instead.
+  expect(pictures().value).toBe("mmproj-F16.gguf");
+});
+
+it("an offer is for the quant it was asked for", async () => {
+  const download = await quantForm(offer());
+  await act(async () => all<HTMLButtonElement>("[data-quant]")[1].click());
+  expect(offerBox()).toBeNull();
+  await act(async () => button("Start download")!.click());
+  expect(download).toHaveBeenLastCalledWith(MODEL, "Q8_0", false, expect.any(String), undefined, { choice: "ask" });
+});
+
+it("an MLX download asks for no picture file", async () => {
+  llama([entry(1, [])], { platform: { engine: "mlx" } as ReturnType<typeof useAppStore.getState>["platform"] });
+  const download = vi.spyOn(api, "downloadModel").mockReturnValue(new Promise(() => {}));
+  await act(async () => root.render(<DownloadPanel onClose={() => {}} />));
+  await act(async () => button("Start download")!.click());
+  expect(download.mock.calls).toEqual([[MODEL, null, false, expect.any(String)]]);
+});
+
+it("the result names the picture file and that pictures stay off, or what is missing", async () => {
+  const state: DownloadState = {
+    request_id: "r1", repo_id: MODEL, current_file: "", file_index: 0, total_files: 0, bytes_done: 0, bytes_total: 0,
+    overall_bytes_done: 0, overall_bytes_total: 0, status: "finished", stage: "transferring",
+  };
+  const show = (extra: Partial<DownloadState>) => act(async () => useAppStore.setState({ download: { ...state, ...extra } }));
+  const held = () => all("[data-download-status] [data-full-text]").map((el) => el.textContent ?? "");
+  await act(async () => root.render(<DownloadStatus />));
+  await show({});
+  expect(held().some((t) => /picture/i.test(t))).toBe(false);
+  await show({ picture_file: "mmproj-F16.gguf" });
+  expect(held()).toContain("Pictures stay off until you choose this under Picture file on Basics: mmproj-F16.gguf");
+  const note = "The model is complete and can be used. Its picture file mmproj-F16.gguf is missing.";
+  await show({ status: "cancelled", note });
+  expect(held()).toContain(note);
+});
+
+it("the answer's picture file and note reach the download shown", async () => {
+  await quantForm(offer(), { status: "finished", local_path: "/m", already_present: false, picture_file: "mmproj-F16.gguf" });
+  await act(async () => button("Download 5.0 GB")!.click());
+  expect(useAppStore.getState().download).toMatchObject({ status: "finished", picture_file: "mmproj-F16.gguf" });
+  await act(async () => root.render(null));
+  vi.restoreAllMocks();
+  await quantForm({ status: "cancelled", note: "kept" });
+  expect(useAppStore.getState().download).toMatchObject({ status: "cancelled", note: "kept" });
 });

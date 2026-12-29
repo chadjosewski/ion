@@ -19,8 +19,8 @@ use super::switch::{self, in_use_or_io, Change, Journal, RealDisk};
 use super::transfer::{cancellable_network, check_cancel, write_download_stream};
 use super::verify::{file_step, is_users_edit, part_step, Digest, FileStep, Hasher};
 use super::{
-    is_weight, local_path_for, mlx_folder, model_users, part_key, part_of, split_shard,
-    with_suffix, Env, Loaded, Manifest, Progress, Stamp, Writing,
+    is_weight, local_path_for, mlx_folder, model_users, part_key, part_of, picture_download,
+    split_shard, with_suffix, Env, Loaded, Manifest, Progress, Stamp, Writing,
 };
 use crate::error::ErrorCode;
 use crate::paths::store_lock::{lock_store, Store};
@@ -43,6 +43,9 @@ pub(super) struct CheckedDownload<'a> {
     pub cancel: &'a Arc<AtomicBool>,
     /// Files in place whose content is not what the manifest records.
     pub foreign: BTreeSet<String>,
+    /// The picture file among the files: it never takes the place of a file
+    /// ion cannot prove it wrote.
+    pub picture: Option<String>,
 }
 
 impl CheckedDownload<'_> {
@@ -214,6 +217,30 @@ impl CheckedDownload<'_> {
         })
     }
 
+    fn is_picture(&self, file: &PlannedFile<'_>) -> bool {
+        self.picture.as_deref() == Some(file.repo_path)
+    }
+
+    /// Fetch and install the picture file, unless a file of its name is there
+    /// that ion cannot prove it wrote: found out before anything is fetched.
+    pub(super) async fn update_picture(
+        &mut self,
+        index: usize,
+        files: &[PlannedFile<'_>],
+        steps: &[FileStep],
+        progress: &mut Progress<'_>,
+    ) -> IonResult<()> {
+        let file = &files[index];
+        if steps[index] != FileStep::Done
+            && self.change_for(file, index, progress).await? == Change::SetAside
+        {
+            return Err(picture_download::taken(file));
+        }
+        let updated = self.update(&[index], files, steps, progress).await;
+        updated.map_err(|e| e.led_by(&picture_download::missing(file)))?;
+        Ok(())
+    }
+
     /// Whether the file at `local` holds what ion recorded for `path`.
     async fn is_ours(
         &mut self,
@@ -340,6 +367,9 @@ impl CheckedDownload<'_> {
         let mut changes = Vec::new();
         for &i in &staged {
             let change = self.change_for(&files[i], i, progress).await?;
+            if change == Change::SetAside && self.is_picture(&files[i]) {
+                return Err(picture_download::taken(&files[i]));
+            }
             changes.push((files[i].repo_path, change));
         }
         let mut retired = Vec::new();
