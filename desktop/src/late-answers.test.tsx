@@ -628,6 +628,29 @@ describe("a new auto-start default", () => {
     expect(notice("late")).toBe(`a.gguf is the auto-start default. ${note}`);
   });
 
+  it("asked for in the menu of another row than the one shown is not set for that one", async () => {
+    await show({ card: FIRST });
+    await show({ setDefault: { rowId: "setup:p2", n: 1 } });
+    expect(setDefault).not.toHaveBeenCalled();
+  });
+
+  it("asked for in a row's menu while something is being saved is not set, and the row says so", async () => {
+    const at = deferred<Written>();
+    update.mockReturnValueOnce(at.promise);
+    await show();
+    await press(SAVE);
+    await show({ card: SECOND, setDefault: { rowId: "setup:p2", n: 1 } });
+    const text = "coding copy was not set as the auto-start default: ion was still saving. Choose it again.";
+    expect(notice("error")).toBe(text);
+    // The save's own failure does not take its place.
+    await settle(() => at.reject("disk full"));
+    expect(await notices()).toContain(text);
+    expect(await notices()).toContain("coding: disk full");
+    expect(setDefault).not.toHaveBeenCalled();
+    await show({ setDefault: { rowId: "setup:p2", n: 2 } });
+    expect(setDefault.mock.calls).toEqual([["p2"]]);
+    expect(notice("error")).toBeNull();
+  });
 });
 
 describe("in Home, a row chosen while a start is made", () => {

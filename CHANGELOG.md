@@ -27,6 +27,9 @@ All notable changes to ion are recorded here. The format follows
 - When a decision action's change to Settings ends, or meets a change made
   elsewhere, after you chose another row, it no longer changes or asks about that
   row. The panel says what was not done.
+- **Set as auto-start default** in a row's menu, chosen while ion is still saving,
+  now says that the default was not set. Before, nothing happened and nothing was
+  said.
 
 ### Security
 

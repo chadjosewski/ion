@@ -186,7 +186,10 @@ export function usePresetSave({
     const request = setDefault;
     if (!request || request.n === defaultsDone.current) return;
     defaultsDone.current = request.n;
-    if (request.rowId === rowId) void handleSetDefault();
+    if (request.rowId !== rowId) return;
+    // It is not done later, when another row may show.
+    if (savingRef.current) setError(`${rowName} was not set as the auto-start default: ion was still saving. Choose it again.`);
+    else void handleSetDefault();
   });
 
   return { saving, defaultNote, writePreset, handleUpdate, handleCreate, handleSetDefault };
