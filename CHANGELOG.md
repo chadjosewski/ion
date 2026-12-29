@@ -64,6 +64,24 @@ All notable changes to ion are recorded here. The format follows
 
 ### Security
 
+- ion asks before it starts or saves a setup with engine options that let a
+  model or a client run programs, change or read files, reach other servers or
+  open this computer to others: llama-server's `--tools`, `--agent`,
+  `--mcp-servers-config`, `--mcp-servers-json`, `--ui-mcp-proxy`, `--connect`,
+  `--media-path`, `--path` and `--slot-save-path`, and mlx-lm's
+  `--trust-remote-code`. Before, Extra arguments, a variable or a `config.ini`
+  turned them on without a word. The answer is saved with the setup and asked for
+  again when the setup would allow more. See
+  [Options that act on this computer](docs/configuration.md#options-that-act-on-this-computer).
+- **What to do after the update:** each setup you already have with such an
+  option needs your confirmation once. Until then it is **not started at
+  sign-in**; **Settings → Auto-start on login** names it. Choose it on Home, press
+  **Start server** and confirm. See
+  [Setups that need an answer first](docs/windows-autostart.md#setups-that-need-an-answer-first).
+- **Settings → Server defaults** says beside **Extra arguments** when they turn
+  such an option on for every setup.
+- The JSON of `--mcp-servers-json` and the code of `--connect-code`, which can
+  hold keys, no longer show in the launch arguments on Home.
 - Other web pages can no longer read a server's answers. Both engines let any
   page open in your browser read them unless told otherwise, and MLX has no API
   key that would stop one. ion now names the server's own address as the only

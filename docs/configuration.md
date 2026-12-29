@@ -125,6 +125,7 @@ Each setup:
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
 | `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, **Model name** from **Basics**, and the [picture file](#picture-file), which has no field on the screen yet; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)), and `mmproj` `--mmproj` (see [Picture file](#picture-file)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
+| `options_confirmed` | object, optional | What was confirmed of the [options that act on this computer](#options-that-act-on-this-computer): `confirmed_at` (when), `host` (for which address) and `grants` (what was allowed: tool names, folders and files, and a hash in place of a value that can hold keys). Another host, or a launch that allows more, needs a new answer. An answer ion cannot read counts as none. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
 
 ## Model name
@@ -319,6 +320,77 @@ engine; no shell runs and nothing is expanded.
 - Prefer `--api-key-file <path>` to `--api-key <value>`: a literal key is
   visible in the process list. ion never writes a key value to its log or to
   `last_used`.
+- Options that let a model or a client run programs, change files or open this
+  computer to others need your confirmation; see [Options that act on this
+  computer](#options-that-act-on-this-computer). Settings says so beside its
+  field, because they then apply to every setup.
+
+## Options that act on this computer
+
+Some engine options let a model, or anyone who uses the server, do more than
+get answers: run programs, change or read files, reach other servers, or open
+the server to other computers. ion asks before it starts a server with one of
+them. For llama-server (the list is that of b12110):
+
+| Option | What it allows |
+| --- | --- |
+| `--tools`, `--agent` (`-ag`) | The tools named, or all: run programs, change files, read files. `--agent` also turns on the MCP proxy. |
+| `--tools-runtime` | Where the tools run: this computer, a container or another computer. Asked only while a tool is on. |
+| `--mcp-servers-config`, `--mcp-servers-json` | Starts the programs named there, for the model and every client to use. |
+| `--ui-mcp-proxy` (`--webui-mcp-proxy`) | Every client can reach other servers through this computer. |
+| `--connect`, `--connect-code` | Opens the server to other computers over the internet, to whoever has the code. |
+| `--media-path`, `--path` | Every client can have the pictures, sound and video in that folder read, or read its files. |
+| `--slot-save-path` | Every client can write files into that folder. |
+
+For MLX it is `--trust-remote-code`: programs in a model's folder run on your
+Mac, and a request can name another model than the one you started.
+
+ion looks for them wherever the engine does: Extra arguments in Settings and of
+the setup, the `LLAMA_ARG_*` variables, a llama.cpp `config.ini`, and what a
+launch policy extension adds. An option that is switched off again, such as
+`--agent` followed by `--no-agent`, is not asked about.
+
+**The question.** **Start server**, **Switch to this**, **Start the previous
+configuration** and saving a setup ask in the server panel, on the line where
+ion asks about network access. It names the options; point at it, or move to it
+with the Tab key, to read each one's value, where it is set and what it allows.
+The value of `--mcp-servers-json` and the code of `--connect-code` are never
+shown or logged. When the setup also listens beyond this computer, the one
+question covers both. A running server is not stopped before you answer; only
+when a launch policy extension adds an option, and its check gives no answer in
+time, can the question come after the stop. ion then offers the stopped
+server's configuration again.
+
+**How long the answer holds.** It is saved with the setup. ion asks again when
+the setup would allow more than you confirmed: another option, another tool,
+another folder, file or place where the tools run, another code, or another
+host. This is so too when the change is in Settings, a variable or `config.ini`,
+which every setup shares: each setup then needs its own answer. A changed port
+or temperature, or an option taken away, does not ask again. A start with
+changes you did not save asks each time, and leaves the setup with an answer for
+its saved options only.
+
+ion reads the file that `--mcp-servers-config` names, and asks again when its
+contents changed. A start fails with a message when ion cannot read that file or
+a `config.ini`.
+
+**What ion does not notice:**
+
+- a changed program that an MCP server file names, or changed files in a folder
+  you confirmed;
+- a file changed between ion's check and the moment the engine reads it;
+- an option of the same kind that a newer llama-server adds: the list is
+  b12110's;
+- a script that you set as the engine and that adds options itself.
+
+**Auto-start.** Nobody can answer at sign-in, so ion does not start a setup
+without the answer; see [Windows
+autostart](windows-autostart.md#setups-that-need-an-answer-first).
+**Set as auto-start default** asks first.
+
+ion does not ask about options that only make the engine itself load or fetch
+something: a model or projector from a URL or Hugging Face, a chat template
+file, a log file or a grammar file. The model and clients cannot use those.
 
 ## Web pages that may read the answers
 

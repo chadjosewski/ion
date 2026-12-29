@@ -288,7 +288,10 @@ reads; Settings files are replaced whole, so a read sees the old or the new
 file. A read that does not answer in time means one serve, and a stop (systemd
 stop, launchd unload, **Stop task**) during the read ends the launcher at once.
 A binding check that cannot finish in time, or cannot read Settings, exits 1,
-not 4.
+not 4. On every platform, a preset that turns on [options that act on this
+computer](configuration.md#options-that-act-on-this-computer) without a saved
+answer is refused with code 4, as a non-loopback preset without its confirmation
+is; Settings' auto-start section names the options.
 When recovery has used up its restarts the launcher logs that it stopped; the
 Windows and macOS badge then reads **failed (exit N)**, from Task Scheduler's
 last run result or launchd's last exit code, and Linux shows the unit as
