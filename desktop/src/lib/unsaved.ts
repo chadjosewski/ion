@@ -1,5 +1,5 @@
 import type { AdvancedOptions, ControlGroup, ServerConfig } from "../api/tauri";
-import { ADVANCED_LABELS, generationKeys, MODEL_NAME_LABEL, PLACEMENT_LABELS, placementKeys } from "./fieldLabels";
+import { ADVANCED_LABELS, generationKeys, MODEL_NAME_LABEL, PICTURE_FILE_LABEL, PLACEMENT_LABELS, placementKeys } from "./fieldLabels";
 
 /** The server panel's tabs that hold a configuration's fields. */
 export type FieldTab = "basics" | "runtime" | "generation" | "placement" | "fit";
@@ -7,11 +7,11 @@ export type FieldTab = "basics" | "runtime" | "generation" | "placement" | "fit"
 /** What Fit check calls the launch policy extensions' controls. */
 export const CONTROLS_LABEL = "Launch policy controls";
 
-type BasicKey = "host" | "port" | "advanced-model_alias" | "ctx_size" | "n_gpu_layers" | "threads" | "extra_args";
+type BasicKey = "host" | "port" | "advanced-model_alias" | "advanced-mmproj" | "ctx_size" | "n_gpu_layers" | "threads" | "extra_args";
 
 /** Basics' fields by the names they report under, in the order the tab shows them. */
 const BASIC_LABELS: readonly (readonly [BasicKey, string])[] = [
-  ["host", "Host"], ["port", "Port"], ["advanced-model_alias", MODEL_NAME_LABEL], ["ctx_size", "Context size"], ["n_gpu_layers", "GPU layers"], ["threads", "Threads"], ["extra_args", "Extra arguments"],
+  ["host", "Host"], ["port", "Port"], ["advanced-model_alias", MODEL_NAME_LABEL], ["advanced-mmproj", PICTURE_FILE_LABEL], ["ctx_size", "Context size"], ["n_gpu_layers", "GPU layers"], ["threads", "Threads"], ["extra_args", "Extra arguments"],
 ];
 
 const ADVANCED_ORDER: readonly (readonly [keyof AdvancedOptions, string])[] = [
@@ -20,7 +20,10 @@ const ADVANCED_ORDER: readonly (readonly [keyof AdvancedOptions, string])[] = [
   ...(Object.entries(PLACEMENT_LABELS) as [keyof AdvancedOptions, string][]),
 ];
 
-const basicValue = (config: ServerConfig, key: BasicKey) => (key === "advanced-model_alias" ? config.advanced?.model_alias : config[key]);
+function basicValue(config: ServerConfig, key: BasicKey) {
+  if (key === "advanced-model_alias") return config.advanced?.model_alias;
+  return key === "advanced-mmproj" ? config.advanced?.mmproj : config[key];
+}
 
 /** A field's value as a save stores it: blank, null, empty and absent are one. */
 function stored(value: unknown): string {
