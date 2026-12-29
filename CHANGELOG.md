@@ -38,6 +38,9 @@ All notable changes to ion are recorded here. The format follows
 
 - In Home's server panel, Host and Port on Basics are laid out like the fields
   below them: one line each, with a help button.
+- A picture file (multimodal projector) with `mmproj` further in its name, such as
+  `Model.mmproj-f16.gguf`, is no longer listed as a model, as `mmproj-….gguf`
+  never was: no engine can start it. ion therefore no longer offers to delete it.
 
 ### Fixed
 

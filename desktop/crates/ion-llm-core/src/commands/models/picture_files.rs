@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::is_delete_staging;
-use super::{is_ion_repo_dir, split_shard, ModelEntry};
+use super::{is_ion_repo_dir, is_projector, split_shard, ModelEntry};
 use crate::model_context::picture::{self, Facts, Gguf};
 
 /// The picture files that may belong to a model.
@@ -109,7 +109,7 @@ fn with_candidates<T>(
     models: &[ModelEntry],
     answer: impl Fn(&[Candidate]) -> T,
 ) -> Vec<Option<T>> {
-    // A projector whose name does not start with "mmproj" is listed as a model.
+    // A projector whose name does not say so is listed as a model.
     let ready: Vec<Option<&Path>> = models
         .iter()
         .map(|model| {
@@ -299,6 +299,23 @@ fn folders_below(folder: &Path) -> Vec<PathBuf> {
 pub(super) fn is_named_picture_file(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     lower.ends_with(".gguf") && lower.contains("mmproj")
+}
+
+/// Whether the partial download of the file `file_name` is a projector's, by
+/// its name alone: it need not hold a whole header yet. A split one keeps its
+/// place in its set.
+pub(crate) fn is_partial_projector(file_name: &str) -> bool {
+    is_projector(file_name)
+        || (is_named_picture_file(file_name)
+            && split_shard(file_name).is_none_or(|shard| shard.total == 1))
+}
+
+/// Whether the finished file at `path`, called `file_name`, is a projector and
+/// so no model of its own. Where `mmproj` stands further in, a model may be
+/// called so too, and the header decides.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // only llama.cpp's discovery uses it
+pub(crate) fn is_whole_projector(path: &Path, file_name: &str) -> bool {
+    is_projector(file_name) || (is_partial_projector(file_name) && projector_facts(path).is_some())
 }
 
 /// A picture file of a repository, as `rank` puts them in order.
@@ -534,7 +551,7 @@ mod tests {
 
     /// A models folder with `files`, each a path and what it is: "m8" is a
     /// model of width 8, "p8" its projector, anything else is written as it
-    /// is. Every file that is no `mmproj…` is listed, as discovery does.
+    /// is. Every file that is no projector is listed, as discovery does.
     struct Folder {
         dir: TempDir,
         listed: Vec<ModelEntry>,
@@ -555,7 +572,7 @@ mod tests {
                 };
                 fs::write(&path, bytes).unwrap();
                 let name = path.file_name().unwrap().to_str().unwrap();
-                if !crate::commands::models::is_projector(name) {
+                if !is_whole_projector(&path, name) {
                     listed.push(ModelEntry::ready(LocalModel {
                         name: name.trim_end_matches(".gguf").into(),
                         path: path.to_string_lossy().into_owned(),
@@ -609,6 +626,10 @@ mod tests {
                 "r/mmproj-moondream2-f16.gguf",
             ),
             ("r/ggml-model-q4_k.gguf", "r/mmproj-model-f16.gguf"),
+            (
+                "r/moondream2-text-model-f16.gguf",
+                "r/moondream2-mmproj-f16.gguf",
+            ),
             // A split quant in a folder of its own, the projector above.
             (
                 "r/UD-Q4_K_XL/Big-UD-Q4_K_XL-00001-of-00002.gguf",
@@ -786,15 +807,15 @@ mod tests {
         );
     }
 
-    /// Discovery lists a projector whose name does not start with "mmproj" as
-    /// a model: it gets no picture files, and its own model finds it.
+    /// Discovery lists a projector whose name does not say so as a model: it
+    /// gets no picture files, and its own model finds it.
     #[test]
     fn a_projector_listed_as_a_model_is_its_models_picture_file() {
         let folder = Folder::new(&[
             ("r/moondream2-text-model-f16.gguf", "m8"),
-            ("r/moondream2-mmproj-f16.gguf", "p8"),
+            ("r/moondream2-vision-f16.gguf", "p8"),
         ]);
-        let name = "moondream2-mmproj-f16.gguf";
+        let name = "moondream2-vision-f16.gguf";
         assert_eq!(folder.first(), (vec![format!("={name}")], some(name)));
         assert_eq!(find(folder.dir.path(), &folder.listed)[1], None);
         let mut incomplete = folder.listed;

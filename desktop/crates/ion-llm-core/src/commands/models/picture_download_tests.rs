@@ -644,6 +644,36 @@ async fn a_picture_file_with_the_quants_tag_is_offered_and_not_taken_for_a_weigh
     assert_eq!(hub.take_fetched(), [tagged]);
 }
 
+/// The name and state of each row of the model list.
+fn rows(home: &Home) -> Vec<(String, Option<String>)> {
+    let models = list_models_sync(&home.state.data_root).unwrap();
+    let mut rows: Vec<_> = models
+        .into_iter()
+        .map(|entry| (entry.model.name, entry.incomplete))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Half of the names have the model's first. The file is no model there
+/// either: nothing to start, and called what it is while it is not whole.
+#[tokio::test]
+async fn a_picture_file_named_after_its_model_is_not_listed_as_a_model() {
+    for name in ["Model.mmproj-f16.gguf", "Model-mmproj-F16.gguf"] {
+        let (hub, home) = (hub_with(&[name]).await, Home::new("pic-row"));
+        let model = ("Model-Q4_K_M".to_string(), None);
+        hub.fault(name, Fault::Cut(3000));
+        accept(&hub, &home, "Q4_K_M").await.unwrap_err();
+        let stem = name.strip_suffix(".gguf").unwrap().to_string();
+        let cut = Some("vision projector, download cut off".to_string());
+        assert_eq!(rows(&home), [model.clone(), (stem, cut)]);
+        hub.fault(name, None);
+        accept(&hub, &home, "Q4_K_M").await.unwrap();
+        assert_eq!(rows(&home), [model]);
+        assert_eq!(paired(&home, MODEL), Some(at(&home, name)));
+    }
+}
+
 /// The folders repositories use: where the file lands, ion finds it.
 #[tokio::test]
 async fn an_offered_picture_file_is_paired_wherever_the_repository_keeps_it() {

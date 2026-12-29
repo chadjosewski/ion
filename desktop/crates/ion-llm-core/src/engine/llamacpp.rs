@@ -17,8 +17,8 @@ use super::option_grammar::{definition, OptionGrammar};
 use super::{origins, InferenceEngine, Readiness};
 use crate::commands::models::model_files::{model_id, ModelId};
 use crate::commands::models::{
-    is_delete_staging, is_downloading, is_projector, model_file_name, split_shard, with_suffix,
-    CatalogEntry, LocalModel, ModelEntry,
+    is_delete_staging, is_downloading, is_partial_projector, is_whole_projector, model_file_name,
+    split_shard, with_suffix, CatalogEntry, LocalModel, ModelEntry,
 };
 use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, Settings};
@@ -1363,9 +1363,9 @@ impl InferenceEngine for LlamaCpp {
     /// A partial download (`.gguf.part`) is never loadable: a shard that is
     /// only partial is missing, and a lone one is listed as an incomplete
     /// model of its own, so it can be resumed or deleted. A finished vision
-    /// projector (mmproj*) is skipped, as it is no model; its partial
-    /// download is listed as incomplete like a lone one, even beside a
-    /// finished projector.
+    /// projector (`is_whole_projector`) is skipped, as it is no model; its
+    /// partial download is listed as incomplete like a lone one, even beside
+    /// a finished projector.
     fn discover_all(dir: &Path) -> IonResult<Vec<ModelEntry>> {
         let mut files = Vec::new();
         collect_gguf(dir, SCAN_DEPTH, &mut files);
@@ -1381,10 +1381,11 @@ impl InferenceEngine for LlamaCpp {
             };
             let (model, partial) = model_file_name(file_name);
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if is_projector(model) {
-                if partial {
-                    partials.push((path, size, true));
-                }
+            if partial && is_partial_projector(model) {
+                partials.push((path, size, true));
+                continue;
+            }
+            if !partial && is_whole_projector(&path, model) {
                 continue;
             }
             if let Some(shard) = split_shard(model) {
@@ -2956,6 +2957,41 @@ mod tests {
         assert!(all[4].path.ends_with("single-Q8_0.gguf.part"));
         assert!(all.iter().all(|m| !m.downloading));
         assert_eq!(LlamaCpp::discover_models(models).unwrap().len(), 2);
+    }
+
+    /// A name with `mmproj` further in: the header says whether the finished
+    /// file is a projector, and a partial one goes by its name. A split set
+    /// is one entry whatever it is called.
+    #[test]
+    fn a_projector_is_no_model_wherever_its_name_says_mmproj() {
+        use crate::model_context::picture::fixtures::{model, projector};
+        let dir = TempDir::new("projector-names");
+        let write = |name: &str, bytes: &[u8]| fs::write(dir.path().join(name), bytes).unwrap();
+        write("M-Q4_K_M.gguf", &model(8));
+        write("M.mmproj-f16.gguf", &projector(8));
+        write("M.mmproj-f16.gguf.part", b"GGUF");
+        write("M-MMPROJ-Q8_0.GGUF", &projector(8));
+        write("without-mmproj-Q4_K_M.gguf", &model(8));
+        write("cut-mmproj-f16.gguf", &projector(8)[..40]);
+        write("S-mmproj-00001-of-00002.gguf", &projector(8));
+        write("S-mmproj-00002-of-00002.gguf.part", b"GGUF");
+        let mut all: Vec<(String, Option<String>)> = LlamaCpp::discover_all(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.model.name, entry.incomplete))
+            .collect();
+        all.sort();
+        let row = |name: &str, why: Option<&str>| (name.to_string(), why.map(str::to_string));
+        assert_eq!(
+            all,
+            [
+                row("M-Q4_K_M", None),
+                row("M.mmproj-f16", Some("vision projector, download cut off")),
+                row("S-mmproj", Some("missing shard 2 of 2")),
+                row("cut-mmproj-f16", None),
+                row("without-mmproj-Q4_K_M", None),
+            ]
+        );
     }
 
     /// An executable stand-in for llama-server.

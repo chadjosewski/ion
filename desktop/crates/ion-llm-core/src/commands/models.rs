@@ -36,6 +36,9 @@ use download_plan::*;
 use hf_api::*;
 use picture_download::{missing, model_state, Pictures};
 pub use picture_download::{OfferedPicture, PictureChoice, PictureOffer, PictureState};
+pub(crate) use picture_files::is_partial_projector;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use picture_files::is_whole_projector;
 pub use picture_files::{PictureFile, PictureFiles};
 pub(crate) use switch::{settle_model, settle_model_by};
 use transfer::*;
@@ -758,7 +761,8 @@ fn is_imatrix(file_name_lower: &str) -> bool {
 }
 
 /// A vision projector (`mmproj*.gguf`) by file name: it goes with a model
-/// and is never loaded as one.
+/// and is never loaded as one. For names that hold `mmproj` further in, see
+/// `is_whole_projector` and `is_partial_projector`.
 pub(crate) fn is_projector(file_name: &str) -> bool {
     file_name.to_ascii_lowercase().starts_with("mmproj")
 }
@@ -4065,7 +4069,7 @@ mod tests {
             assert!(model.exists());
         }
 
-        /// A picture file whose name does not start with "mmproj" is listed, so
+        /// A picture file whose name does not say that it is one is listed, so
         /// it can be deleted. The review says which models may need it, used or
         /// not, and is bound to them; a preset or a server that uses it counts
         /// as for any model; and its model's delete leaves the file.
@@ -4079,7 +4083,7 @@ mod tests {
                 file.to_string_lossy().into_owned()
             };
             let first = write("vl-Q4_K_M.gguf", text(8));
-            let picture = write("vl-mmproj-f16.gguf", projector(8));
+            let picture = write("vl-vision-f16.gguf", projector(8));
             let entry = |models: &[ModelEntry], path: &str| {
                 let found = models.iter().find(|model| model.path == path).unwrap();
                 found.picture_files.clone()

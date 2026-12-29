@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::is_folder_weight;
-use super::{is_projector, model_file_name, split_shard};
+use super::{is_partial_projector, model_file_name, split_shard};
 use crate::engine::launch::{as_read, EnvChange, Resolved};
 
 /// The model a file is part of. Files with one id are one model, and a
@@ -33,7 +33,7 @@ pub(crate) fn model_id(path: &Path) -> ModelId {
     };
     let (model, partial) = model_file_name(name);
     let gguf = model.to_ascii_lowercase().ends_with(".gguf");
-    if partial && (is_projector(model) || !gguf) {
+    if partial && (is_partial_projector(model) || !gguf) {
         return single();
     }
     match split_shard(model) {
@@ -684,6 +684,10 @@ mod tests {
         assert!(!same_model(
             &file("mmproj-a.gguf"),
             &file("mmproj-a.gguf.part")
+        ));
+        assert!(!same_model(
+            &file("a.mmproj-f16.gguf"),
+            &file("a.mmproj-f16.gguf.part")
         ));
     }
 
