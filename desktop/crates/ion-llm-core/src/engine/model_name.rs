@@ -243,6 +243,7 @@ mod tests {
             "alias = other ; note",
             "alias = other#note",
             "[m]\nctx-size = 1\n[*] ; every model\nalias = other",
+            "[*] ; not [m]\nalias = other",
             // Any line ending, and blanks before a section's name.
             "ctx-size = 512\ralias = other\r",
             "[ *]\nalias = other",
