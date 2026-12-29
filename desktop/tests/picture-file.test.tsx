@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-// The picture file a preset or settings file names: it has no row yet, so the panel keeps it through
-// other edits, a refusal about it shows as text, and deleting one says which models may need it.
+// The picture file of a setup beside the rest of the panel: it stays through other edits, with its
+// own model and preset, and deleting one says which models may need it. Its row on Basics is
+// tested in picture-file-field.test.tsx.
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type LaunchCheck, type LocalModel, type ModelUsage, type Preset, type ServerConfig } from "../src/api/tauri";
+import { api, type LocalModel, type ModelUsage, type Preset, type ServerConfig } from "../src/api/tauri";
 import { TopCardContainer } from "../src/components/home/TopCard";
 import { breaks, modelUses } from "../src/components/home/useDeleteReview";
 import type { CheckQueue } from "../src/lib/checkQueue";
@@ -40,11 +41,10 @@ afterEach(async () => {
 });
 
 const settle = (ms = 0) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
-async function render(check: LaunchCheck | null = null, tab: ComponentProps<typeof TopCardContainer>["tab"] = "basics") {
+async function render(tab: ComponentProps<typeof TopCardContainer>["tab"] = "basics") {
   const queue: CheckQueue = {
     setConfigs() {}, setRevision() {}, revision: () => "r1", recheck() {}, hold() {}, idle: async () => {},
-    answer: () => (check ? { check, error: null, revision: "r1", transientSince: null, checkedAt: Date.now() } : null),
-    pending: () => false, subscribe: () => () => {}, stop() {},
+    answer: () => null, pending: () => false, subscribe: () => () => {}, stop() {},
   };
   await act(async () => root.render(
     <TopCardContainer card={{ kind: "config", rowId: "model:/m/a.gguf", config, label: "Selected", setupName: null }} queue={queue} signIn={null} signInConfig={null}
@@ -53,9 +53,8 @@ async function render(check: LaunchCheck | null = null, tab: ComponentProps<type
   await settle();
 }
 
-it("keeps the picture file through edits of other options, and shows no row for it", async () => {
+it("keeps the picture file through edits of other options", async () => {
   await render();
-  expect(container.querySelector("#advanced-mmproj")).toBeNull();
   const name = container.querySelector<HTMLInputElement>("#advanced-model_alias")!;
   for (const [typed, advanced] of [
     ["short", { batch_size: 64, mmproj: FILE, model_alias: "short" }],
@@ -78,14 +77,14 @@ it("keeps the picture file through edits and Reset on the tabs with typed option
     input.value = typed;
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await render(null, "generation");
+  await render("generation");
   await edit("temperature", "0.5");
-  await render(null, "runtime");
+  await render("runtime");
   await edit("batch_size", "128");
   await settle(450);
   expect(changed.mock.lastCall?.[0].advanced).toEqual({ batch_size: 128, temperature: 0.5, mmproj: FILE });
   await act(async () => { reset("Batch size").click(); });
-  await render(null, "generation");
+  await render("generation");
   await act(async () => { reset("Temperature").click(); });
   await settle(450);
   expect(changed.mock.lastCall?.[0].advanced).toEqual({ mmproj: FILE });
@@ -97,12 +96,6 @@ it("names it after the model name among the unsaved changes", () => {
   expect(unsavedChanges(config, plain)).toEqual(["Picture file"]);
   expect(unsavedChanges(plain, { ...plain, advanced: { ...plain.advanced, mmproj: " " } })).toEqual([]);
   expect(fieldPlace("advanced-mmproj")).toEqual({ tab: "basics", label: "Picture file" });
-});
-
-it("shows a refusal about it, though no field is there to mark", async () => {
-  const text = `The picture file is missing: ${FILE}. Put it back, or take it out of this setup.`;
-  await render({ outcome: "refuse", transient: false, blocks_save: false, headline: text, findings: [{ field: "advanced/mmproj", text }], actions: [], working: [] } as unknown as LaunchCheck);
-  expect(container.textContent).toContain(text);
 });
 
 it("stays with its own model and preset", () => {
