@@ -221,6 +221,13 @@ impl CheckedDownload<'_> {
         self.picture.as_deref() == Some(file.repo_path)
     }
 
+    /// Whether `check_files` found a file in the picture file's place that
+    /// ion cannot prove it wrote.
+    pub(super) fn picture_is_taken(&self) -> bool {
+        let picture = self.picture.as_ref();
+        picture.is_some_and(|path| self.foreign.contains(path))
+    }
+
     /// Fetch and install the picture file, unless a file of its name is there
     /// that ion cannot prove it wrote: found out before anything is fetched.
     pub(super) async fn update_picture(

@@ -1801,7 +1801,13 @@ async fn do_download(
         overall_done: 0,
     };
     if download.check_files(&files, &mut steps, &progress).await? {
-        let needed = bytes_still_needed(&files, &steps)?;
+        // The user's own file in the picture file's place stays, so nothing
+        // is fetched for it.
+        let fetched = match picture {
+            Some((at, _)) if download.picture_is_taken() => at,
+            _ => files.len(),
+        };
+        let needed = bytes_still_needed(&files[..fetched], &steps[..fetched])?;
         ensure_disk_space(&target, needed, env.available).await?;
     }
     let mut already_present = all_files_present(&steps)?;

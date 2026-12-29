@@ -745,3 +745,65 @@ async fn the_picture_file_needs_room_too() {
         assert_eq!(home.target().exists(), fits);
     }
 }
+
+/// Another file of its name and size looks like the picture file until it is
+/// read. It stays, so the model needs no room for the picture file.
+#[tokio::test]
+async fn a_file_of_the_users_takes_no_room_from_the_model() {
+    let (hub, home) = (hub_with(&[PICTURE]).await, Home::new("pic-taken-tight"));
+    let mine = body(picture().len(), 7);
+    installed(&home, &[(PICTURE, &mine)], None);
+    let offer = ask(&hub, &home, "Q4_K_M").await;
+    let sink = RecordingSink::default();
+    let run = async |available: fn(&Path) -> IonResult<u64>| {
+        let choice = take(&offer, Some(PICTURE));
+        let env = Env {
+            available,
+            picture: Some(&choice),
+            ..home.env(&hub)
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let outcome = do_download(&env, &sink, REPO, Some("Q4_K_M"), None, None, &cancel).await;
+        outcome.unwrap_err().detail()
+    };
+    let refusal = run(|_| Ok(DISK_HEADROOM + model(WIDTH).len() as u64 + 4)).await;
+    assert!(refusal.starts_with("Not enough disk space"), "{refusal}");
+    assert!(!exists(&home, MODEL));
+
+    let refusal = run(|_| Ok(DISK_HEADROOM + model(WIDTH).len() as u64 + 5)).await;
+    let start = "The model is ready to use. mmproj-F16.gguf in the model's folder is not the file";
+    assert!(refusal.starts_with(start), "{refusal}");
+    assert_eq!(hub.take_fetched(), [MODEL, "README.md"]);
+    assert_eq!(read(&home, MODEL), model(WIDTH));
+    assert_eq!(read(&home, PICTURE), mine);
+}
+
+/// One ion downloaded, of the new version's size, is replaced, which needs
+/// its room.
+#[tokio::test]
+async fn an_older_picture_file_of_the_same_size_needs_room_for_its_update() {
+    let (hub, home) = (hub_with(&[PICTURE]).await, Home::new("pic-older-tight"));
+    accept(&hub, &home, "Q4_K_M").await.unwrap();
+    hub.move_main(&"c".repeat(40));
+    let mut new = picture();
+    *new.last_mut().unwrap() ^= 1;
+    put_stored(&hub, PICTURE, &new);
+    let offer = ask(&hub, &home, "Q4_K_M").await;
+    let choice = take(&offer, Some(PICTURE));
+    let run = async |available: fn(&Path) -> IonResult<u64>| {
+        let env = Env {
+            available,
+            picture: Some(&choice),
+            ..home.env(&hub)
+        };
+        let (sink, cancel) = (RecordingSink::default(), Arc::new(AtomicBool::new(false)));
+        do_download(&env, &sink, REPO, Some("Q4_K_M"), None, None, &cancel).await
+    };
+    let room = |_: &Path| Ok(DISK_HEADROOM + picture().len() as u64 - 1);
+    let refusal = run(room).await.unwrap_err().detail();
+    assert!(refusal.starts_with("Not enough disk space"), "{refusal}");
+    run(|_| Ok(DISK_HEADROOM + picture().len() as u64))
+        .await
+        .unwrap();
+    assert_eq!(read(&home, PICTURE), new);
+}
