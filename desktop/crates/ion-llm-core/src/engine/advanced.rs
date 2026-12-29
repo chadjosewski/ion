@@ -946,7 +946,7 @@ impl AdvancedOptions {
                 }
                 let names = super::repeated_text::DRAFT_MODEL.names;
                 if let Some(flag) = flags.iter().find(|flag| names.contains(&flag.as_str())) {
-                    return Err(invalid("spec_type", &format!("(Repeated text) does not go with {flag} in Extra arguments in {source}: the engine does not use a draft model with it. Remove one of the settings.")));
+                    return Err(invalid("spec_type", &format!("(Repeated text) does not go with {flag} in Extra arguments in {source}: newer llama.cpp builds do not use a draft model with it. Remove one of the settings.")));
                 }
             }
         }
@@ -2193,8 +2193,8 @@ mod tests {
             &["--spec-type=ngram-simple"],
             &["--spec-default"],
             &["--spec_default"],
-            // llama-server guesses with these by itself only while no kind is
-            // asked for.
+            // A newer llama-server guesses with these by itself only while no
+            // kind is asked for.
             &["--spec-draft-model", "x.gguf"],
             &["--spec_draft_model", "x.gguf"],
             &["-md", "x.gguf"],

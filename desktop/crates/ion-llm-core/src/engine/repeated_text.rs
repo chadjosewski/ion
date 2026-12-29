@@ -3,8 +3,8 @@
 //! seen, and the model checks them together. The option's values add up over
 //! the command line, a variable and `config.ini`; none replaces another. So a
 //! launch with this choice may not get a second one from elsewhere. Nor may it
-//! name a draft model: llama-server picks the way to guess with such a model
-//! itself only while no kind is asked for, and would load it for nothing.
+//! name a draft model: newer builds (b12110, not b9200) guess with one by
+//! themselves only while no kind is asked for, and would load it for nothing.
 use super::context_pool::environment;
 use super::launch::{PreparedLaunch, Resolved};
 use super::option_grammar::{definition, OptionGrammar};
@@ -133,7 +133,7 @@ pub(crate) async fn validate(
         // An empty one names no model.
         let named = |name: &&&str| environment(resolved, name).is_some_and(|v| !v.is_empty());
         if let Some(name) = DRAFT_MODEL.variables.iter().find(named) {
-            return refuse(format!("The environment variable {name} names a draft model, which the engine does not use with Repeated text. Remove the variable, or clear Repeated text."));
+            return refuse(format!("The environment variable {name} names a draft model, which newer llama.cpp builds do not use with Repeated text. Remove the variable, or clear Repeated text."));
         }
         let files: Vec<(PathBuf, bool)> = resolved.config_files.clone();
         let search = tokio::task::spawn_blocking(move || {
@@ -141,7 +141,7 @@ pub(crate) async fn validate(
         });
         match tokio::time::timeout_at(deadline, search).await {
             Ok(Ok([true, _])) => return refuse("A llama.cpp config.ini sets spec-type or spec-default too, and the engine would use both. Remove that line, or clear Repeated text.".into()),
-            Ok(Ok([_, true])) => return refuse("A llama.cpp config.ini names a draft model, which the engine does not use with Repeated text. Remove that line, or clear Repeated text.".into()),
+            Ok(Ok([_, true])) => return refuse("A llama.cpp config.ini names a draft model, which newer llama.cpp builds do not use with Repeated text. Remove that line, or clear Repeated text.".into()),
             _ => {}
         }
     }
@@ -156,7 +156,7 @@ pub(crate) async fn validate(
         return refuse("A launch policy extension sets --spec-default, which is the same choice as Repeated text. Clear Repeated text, or change the extension.".into());
     }
     if super::origins::llama_sets(&words, DRAFT_MODEL.names, Some(grammar)) {
-        return refuse("A launch policy extension names a draft model, which the engine does not use with Repeated text. Clear Repeated text, or change the extension.".into());
+        return refuse("A launch policy extension names a draft model, which newer llama.cpp builds do not use with Repeated text. Clear Repeated text, or change the extension.".into());
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     check_batch(grammar, &words, |name| {

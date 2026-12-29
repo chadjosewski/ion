@@ -114,8 +114,8 @@ async fn repeated_text_is_refused_beside_a_variable_or_a_config_ini_that_sets_on
     assert!(!check(&ext, &other, Purpose::Check, true).await.is_refusal());
 }
 
-/// Without a kind asked for, llama-server picks the one the draft model is
-/// for; with this one it would only load the model.
+/// Without a kind asked for, a newer llama-server picks the one the draft
+/// model is for; with this one it would only load the model.
 #[tokio::test]
 async fn repeated_text_is_refused_beside_a_draft_model_from_a_variable_or_a_config_ini() {
     let dir = TempDir::new("repeated-text-draft");

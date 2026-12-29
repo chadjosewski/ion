@@ -230,12 +230,13 @@ models; nothing was measured on a graphics card.
 - The engine adds up the kinds of guessing that are set in several places
   instead of using one. So `--spec-type` or `--spec-default` in Extra arguments
   is refused beside On.
-- The engine does not use a draft model beside On: b12110 loaded an ordinary one
-  and made no use of it. Without On, b11000 and b12110 choose the kind of guessing
-  for some draft models by themselves, but only while none is set; b10000 does
-  not. That is read from their source, not tried with a working model. So
+- Newer engine builds do not use a draft model beside On: b12110 loaded an
+  ordinary one and made no use of it. Without On, b11000 and b12110 choose the
+  kind of guessing for some draft models by themselves, but only while none is
+  set. An older build, b9200, uses both. What these builds do with other draft
+  models and what b9200 does is read from their source, not tried. So
   `--spec-draft-model` (`-md`) and `--spec-draft-hf` (`-hfd`) in Extra arguments,
-  in every spelling, are refused beside On.
+  in every spelling, are refused beside On, with every build.
 - A start on this computer is also refused beside On when an environment
   variable (`LLAMA_ARG_SPEC_TYPE`, `LLAMA_ARG_SPEC_DRAFT_MODEL`,
   `LLAMA_ARG_SPEC_DRAFT_HF_REPO`) or a llama.cpp `config.ini` sets one of these.
