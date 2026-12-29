@@ -1,7 +1,7 @@
-import type { Decision, ServerConfig, StartStatus } from "../api/tauri";
-import { isBindConfirmation } from "./bindGuard";
+import type { Decision, LaunchCheck, OptionsQuestion, ServerConfig, StartStatus } from "../api/tauri";
+import { isConfirmation, optionsQuestion } from "./bindGuard";
 import { errorText } from "./errorText";
-import { isRefused } from "./launchPolicy";
+import { isRefused, stableKey } from "./launchPolicy";
 import { TRANSIENT_GIVE_UP_MS } from "./rowState";
 
 /** A switch checks, or starts, again this long after a transient refusal. */
@@ -19,7 +19,7 @@ export const REAL_CLOCK: LaunchClock = {
 };
 
 export interface PresetLaunchApi {
-  checkLaunch(config: ServerConfig, replacingCurrent: boolean): Promise<Decision>;
+  checkLaunch(config: ServerConfig, replacingCurrent: boolean): Promise<LaunchCheck>;
   stopServer(serverId: number): Promise<void>;
   /** Ends the sign-in task by the Stop task path and waits for its port to be free. */
   stopSignInServer(): Promise<void>;
@@ -28,7 +28,8 @@ export interface PresetLaunchApi {
 
 export type PresetLaunchOutcome =
   | { kind: "started" }
-  | { kind: "confirm" }
+  /** ion asks about `question`, or about network access alone when it is null. */
+  | { kind: "confirm"; question: OptionsQuestion | null; previous: ServerConfig | null }
   | { kind: "refused"; decision: Decision; previous: ServerConfig | null }
   | { kind: "check_failed"; error: string }
   | { kind: "stop_failed"; error: string }
@@ -36,6 +37,8 @@ export type PresetLaunchOutcome =
 
 export interface LaunchOptions {
   confirmed: boolean;
+  /** The question about options that `confirmed` answers; null when it was about network access alone. */
+  asked?: OptionsQuestion | null;
   loopback: boolean;
   /** ion's own running server, which a switch stops. */
   runningId: number | null;
@@ -88,22 +91,18 @@ export async function launchPreset(
 ): Promise<PresetLaunchOutcome> {
   const presetId = opts.presetId ?? null;
   const clock = opts.clock ?? REAL_CLOCK;
-  // Ask before stopping an existing model. The backend's unconfirmed
-  // remote-bind path has no process or server-state side effects.
-  if (!opts.confirmed && !opts.loopback) {
-    const preview = await api.startServer(config, undefined, presetId);
-    if (isBindConfirmation(preview)) return { kind: "confirm" };
-    if (isRefused(preview)) return { kind: "refused", decision: preview.decision, previous: null };
-    return { kind: "started" };
-  }
-  if (opts.runningId == null && !opts.signIn) {
-    const outcome = await api.startServer(config, opts.confirmed, presetId);
-    if (isBindConfirmation(outcome)) return { kind: "confirm" };
+  const start = async (confirmed: boolean | undefined): Promise<PresetLaunchOutcome> => {
+    const outcome = await api.startServer(config, confirmed, presetId);
+    if (isConfirmation(outcome)) return { kind: "confirm", question: optionsQuestion(outcome), previous: null };
     if (isRefused(outcome)) return { kind: "refused", decision: outcome.decision, previous: null };
     return { kind: "started" };
-  }
+  };
+  // Ask before stopping an existing model. The backend's unconfirmed
+  // remote-bind path has no process or server-state side effects.
+  if (!opts.confirmed && !opts.loopback) return start(undefined);
+  if (opts.runningId == null && !opts.signIn) return start(opts.confirmed);
 
-  let decision: Decision | null;
+  let decision: LaunchCheck | null;
   try {
     decision = await retryTransient(() => api.checkLaunch(config, true), (d) => (isTransientRefusal(d) ? d : null), clock, opts.onChecking);
   } catch (error) {
@@ -113,6 +112,10 @@ export async function launchPreset(
   if (decision?.outcome !== "admit" && decision?.outcome !== "admit_watched") {
     return { kind: "check_failed", error: "The launch check returned no usable decision." };
   }
+  // Ask about its options before anything stops, and again when they are not the ones confirmed. A
+  // check asks nothing itself: the unconfirmed Start does, and answers before it changes anything.
+  const question = decision.question ?? null;
+  if (question !== null && !(opts.confirmed && stableKey(question) === stableKey(opts.asked ?? null))) return start(undefined);
 
   opts.onStopping?.();
   try {
@@ -136,21 +139,21 @@ export async function launchPreset(
   } catch (e) {
     return { kind: "start_failed", error: errorText(e, "The server could not be started."), previous };
   }
-  if (isBindConfirmation(outcome)) return { kind: "confirm" };
+  if (isConfirmation(outcome)) return { kind: "confirm", question: optionsQuestion(outcome), previous };
   if (isRefused(outcome)) return { kind: "refused", decision: outcome.decision, previous };
   return { kind: "started" };
 }
 
 /** Starts the previous configuration, recording `presetId` (the previous server's setup) as the
- *  last used. A non-loopback bind asks first (`confirm`) unless confirmed. */
+ *  last used. A non-loopback bind, and an option ion asks about, ask first (`confirm`) unless confirmed. */
 export async function startPreviousConfig(
   api: Pick<PresetLaunchApi, "startServer">,
   previous: ServerConfig,
   confirmed: boolean,
   presetId: string | null = null,
-): Promise<{ kind: "started" } | { kind: "confirm" } | { kind: "refused"; decision: Decision }> {
+): Promise<{ kind: "started" } | { kind: "confirm"; question: OptionsQuestion | null } | { kind: "refused"; decision: Decision }> {
   const outcome = await api.startServer(previous, confirmed, presetId);
-  if (isBindConfirmation(outcome)) return { kind: "confirm" };
+  if (isConfirmation(outcome)) return { kind: "confirm", question: optionsQuestion(outcome) };
   if (isRefused(outcome)) return { kind: "refused", decision: outcome.decision };
   return { kind: "started" };
 }

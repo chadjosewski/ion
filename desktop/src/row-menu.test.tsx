@@ -277,6 +277,22 @@ it("asks before renaming a preset with network access, and writes it confirmed",
   expect(update.mock.calls.map((c) => [c[1], c[6]])).toEqual([["lan", false], ["lan", true]]);
 });
 
+it("asks before renaming a preset with options that act on this computer, naming them", async () => {
+  const options = [{ option: "--tools", value: "all", place: "Extra arguments in Settings", allows: "Example." }];
+  vi.spyOn(api, "updatePreset").mockResolvedValue({ status: "confirm_options", network: false, host: "127.0.0.1", options });
+  await render();
+  await rightClick(row("setup:p1"));
+  await choose("Rename");
+  const input = row("setup:p1").querySelector<HTMLInputElement>("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "lan");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await flush();
+  expect(row("setup:p1").textContent).toContain("Save a preset with --tools? --tools all (Extra arguments in Settings): Example.");
+});
+
 it("sets a model as the auto-start default from its menu through the panel's own path", async () => {
   const create = vi.spyOn(api, "createPreset").mockImplementation(async (name, model_path, host, port) => {
     const made: Preset = { id: "p9", name, model_path, host, port, created_at: 2 };

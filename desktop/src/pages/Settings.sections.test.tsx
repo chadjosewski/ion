@@ -240,3 +240,25 @@ it("holds an MLX saved value's resplit warning to its lines in Server defaults",
   expect(block).not.toBeNull();
   expect(block.querySelector<HTMLElement>("[data-full-text]")?.title).toContain("[--alias] [a b]");
 });
+
+it("says beside Settings' Extra arguments what the options ion asks about mean, on the hint's own line", async () => {
+  vi.spyOn(api, "getSettings").mockResolvedValue({
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--tools all --path /srv", recommended_flags: false, allowed_web_pages: null, metrics: false,
+  });
+  const check = vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: null, allows: ["--tools", "--path"] });
+  const texts = async () => {
+    await act(async () => { root.render(<Settings />); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    const defaults = container.querySelector<HTMLElement>('[data-settings-section="defaults"]')!;
+    return Array.from(defaults.querySelectorAll<HTMLElement>("[data-full-text]")).map((text) => text.title);
+  };
+  const said = (await texts()).filter((text) => text.includes("Split like a shell"));
+  expect(said).toHaveLength(1);
+  expect(said[0]).toMatch(/^--tools, --path let models or clients act on this computer, for every setup\. ion asks once for each setup, and starts none at sign-in without that answer\. /);
+
+  check.mockResolvedValue({ problem: null, resplit: null });
+  await act(async () => { root.unmount(); });
+  root = createRoot(container);
+  expect((await texts()).some((text) => text.includes("act on this computer"))).toBe(false);
+});

@@ -1,3 +1,5 @@
+import type { ConfirmStatus, OptionsQuestion } from "../api/tauri";
+
 /** Mirrors Rust's loopback predicate; never resolves host names through DNS. */
 export function isLoopbackHost(host: string): boolean {
   if (/\s/.test(host)) return false;
@@ -23,7 +25,14 @@ export function isLoopbackHost(host: string): boolean {
     && Number.parseInt(groups[7], 16) === 1;
 }
 
-export function isBindConfirmation(value: unknown): value is { status: "confirm_nonloopback" } {
-  return typeof value === "object" && value !== null
-    && "status" in value && value.status === "confirm_nonloopback" && !("id" in value);
+/** Whether a start, a save or a new default waits on the user: on network access, on options with
+ *  which a model or a client can act on this computer, or on both. */
+export function isConfirmation(value: unknown): value is ConfirmStatus {
+  return typeof value === "object" && value !== null && "status" in value && !("id" in value)
+    && (value.status === "confirm_nonloopback" || value.status === "confirm_options");
+}
+
+/** The question about options in `status`; null when it is about network access alone. */
+export function optionsQuestion(status: ConfirmStatus): OptionsQuestion | null {
+  return status.status === "confirm_options" ? { network: status.network, host: status.host, options: status.options } : null;
 }

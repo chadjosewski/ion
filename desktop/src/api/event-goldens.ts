@@ -14,6 +14,7 @@ import type {
   LaunchCheck,
   LaunchRecord,
   LogEvent,
+  OptionsQuestion,
   ServerConfig,
   ServerState,
   StartStatus,
@@ -196,6 +197,12 @@ export const downloadCancelled: Parameters<Parameters<typeof events.onDownloadCa
 /** start_server */
 export const startStatusStarted: StartStatus = { status: "started", server_id: 3 };
 export const startStatusConfirmNonloopback: StartStatus = { status: "confirm_nonloopback" };
+const optionsQuestion: OptionsQuestion = {
+  network: true,
+  host: "0.0.0.0",
+  options: [{ option: "--tools", value: "get_info", place: "Extra arguments in Settings", allows: "Example sentence." }],
+};
+export const startStatusConfirmOptions: StartStatus = { status: "confirm_options", ...optionsQuestion };
 export const startStatusRefused: StartStatus = {
   status: "refused",
   decision: {
@@ -236,6 +243,7 @@ export const checkLaunchAdmitWatched: LaunchCheck = {
   working: [],
   applied: [],
 };
+export const checkLaunchQuestion: LaunchCheck = { ...checkLaunchAdmitWatched, outcome: "admit", headline: "", question: optionsQuestion };
 
 /** download_model */
 export const downloadOutcomeFinished: DownloadOutcome = {

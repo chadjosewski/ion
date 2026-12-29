@@ -121,6 +121,7 @@ export function useServerControl({
     const key = decisionKey;
     const configKey = currentKey;
     const presetId = setupId(card.rowId);
+    const asked = confirmed ? bind.current?.question ?? null : null;
     const switching = switchTarget(st.server, signIn);
     const runningId = switching === "managed" ? st.server.id : null;
     const idBefore = st.server.id;
@@ -137,10 +138,12 @@ export function useServerControl({
     queue.hold(true);
     try {
       await queue.idle();
-      const proceeds = confirmed || isLoopbackHost(config.host);
-      if (proceeds && !switching) await clearLogBeforeLaunch();
+      // A Start that asks first starts nothing yet, so the last server's log stays.
+      const asks = !isLoopbackHost(config.host) || queue.answer("top")?.check?.question != null;
+      if ((confirmed || !asks) && !switching) await clearLogBeforeLaunch();
       const outcome: PresetLaunchOutcome = await launchPreset(api, config, {
         confirmed,
+        asked,
         loopback: isLoopbackHost(config.host),
         runningId,
         signIn: switching === "sign_in",
@@ -168,8 +171,9 @@ export function useServerControl({
       const offered = (config: ServerConfig | null) => (config ? { config, presetId: previousId, decision: null } : null);
       switch (outcome.kind) {
         case "confirm":
-          if (startsHere()) bind.ask({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
-          else tell("not-started", "Not started", bindNotStartedText(config.host, config.port, name));
+          if (outcome.previous) report({ previous: offered(outcome.previous) });
+          if (startsHere()) bind.ask({ action: "start", config: { ...config }, save: null, question: outcome.question, revision: st.pathsRevision });
+          else tell("not-started", "Not started", bindNotStartedText(config.host, config.port, outcome.question, name));
           break;
         case "started":
           started = true;
@@ -245,8 +249,8 @@ export function useServerControl({
       // row neither, and a refusal brings it back only there.
       const ended = useAppStore.getState().startOutcome.previous === null;
       if (outcome.kind === "confirm") {
-        if (ended) tell("not-started", "Not started", bindPreviousNotStartedText(prev.config.host, prev.config.port, fileName(prev.config.model_path)));
-        else bind.ask({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
+        if (ended) tell("not-started", "Not started", bindPreviousNotStartedText(prev.config.host, prev.config.port, outcome.question, fileName(prev.config.model_path)));
+        else bind.ask({ action: "previous", config: { ...prev.config }, save: null, question: outcome.question, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
         bind.clearOwn();
         if (ended && moved()) setError(refusedText("The previous configuration was not started", outcome.decision));

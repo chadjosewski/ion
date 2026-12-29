@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { api, type ServerConfig } from "../../api/tauri";
 import { bindNotSavedText } from "../BindConfirmation";
-import { isBindConfirmation } from "../../lib/bindGuard";
+import { isConfirmation, optionsQuestion } from "../../lib/bindGuard";
 import { giveUpOf, refusedText, type GiveUp } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
@@ -17,7 +17,7 @@ import type { CardOutcome } from "./useCardOutcome";
  *  before the click that waited goes on. */
 export function usePresetSave({
   current, currentKey, currentRef, rowId, presetId, setupName, name: rowName, decisionKey, queue, bind,
-  outcome: cardOutcome, showGiveUp, leaving, setDefault, onSaved, onCreated,
+  outcome: cardOutcome, edited, showGiveUp, leaving, setDefault, onSaved, onCreated,
 }: {
   /** The panel's configuration, its `stableKey`, and the ref that holds the newest one, all of
    *  `useConfigDraft`. */
@@ -34,6 +34,8 @@ export function usePresetSave({
   queue: CheckQueue;
   bind: ReturnType<typeof useBindConfirmation>;
   outcome: CardOutcome;
+  /** Whether the panel holds changes its preset does not. */
+  edited: boolean;
   showGiveUp(giveUp: GiveUp): void;
   /** The card's own `leaving`, `setDefault`, `onSaved` and `onCreated`. */
   leaving: { onProceed(): void; onEditsSaved(): void } | null;
@@ -71,7 +73,7 @@ export function usePresetSave({
   };
 
   /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
-   *  default, set); false when it waits on a bind confirmation, was refused or failed. A confirmation
+   *  default, set); false when it waits on a confirmation, was refused or failed. A confirmation
    *  the panel can no longer ask, as it shows another row or configuration, is not kept for later: the
    *  panel says that nothing was saved. */
   const writePreset = async (target: SaveTarget, confirmed = false): Promise<boolean> => {
@@ -97,13 +99,14 @@ export function usePresetSave({
       const outcome = target.kind === "update"
         ? await api.updatePreset(id!, name, config.model_path, config.host, config.port, config, confirmed)
         : await api.createPreset(name, config.model_path, config.host, config.port, config, confirmed);
-      if (isBindConfirmation(outcome)) {
+      if (isConfirmation(outcome)) {
+        const question = optionsQuestion(outcome);
         const now = useAppStore.getState();
         if (sameRow() && currentRef.current !== null && stableKey(currentRef.current) === configKey
           && !now.pathsBusy && now.pathsRevision === st.pathsRevision) {
-          bind.ask({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
+          bind.ask({ action: "save", config: { ...config }, save: target, question, revision: st.pathsRevision });
         } else {
-          tell("not-saved", "Not saved", bindNotSavedText(name, config.host, config.port, setupName ?? fileName(config.model_path), target.asDefault));
+          tell("not-saved", "Not saved", bindNotSavedText(name, config.host, config.port, question, setupName ?? fileName(config.model_path), target.asDefault));
         }
         return false;
       }
@@ -123,7 +126,14 @@ export function usePresetSave({
       bind.clearOwn();
       if (target.asDefault) {
         try {
-          sayDefault((await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!)).note);
+          const saved = await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!);
+          // Its options were confirmed with the save; Settings can have added one since.
+          if (isConfirmation(saved)) {
+            setError("Not set as the auto-start default: what it turns on changed meanwhile. Choose Set as auto-start default again.");
+            onSaved();
+            return false;
+          }
+          sayDefault(saved.note);
         } catch (e) {
           setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
           onSaved();
@@ -167,15 +177,26 @@ export function usePresetSave({
     setSaving(true);
     setError(null);
     setDefaultNote(null);
+    let asks = false;
     try {
-      sayDefault((await api.setDefaultPreset(presetId)).note);
-      onSaved();
+      const saved = await api.setDefaultPreset(presetId);
+      asks = isConfirmation(saved);
+      if (!isConfirmation(saved)) {
+        sayDefault(saved.note);
+        onSaved();
+      }
     } catch (e) {
       setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
+    // Auto-start has nobody to ask, so the preset needs the answer first: a save of it asks, and
+    // then sets the default. Changes not saved yet are not part of what was chosen.
+    if (!asks) return;
+    if (!sameRow()) tell("not-saved", "Not saved", `${rowName} was not set as the auto-start default: it needs your confirmation. Select ${rowName} and set it again.`);
+    else if (edited) setError("Not set as the auto-start default: it needs your confirmation. Save or discard your changes first, then set it again.");
+    else await writePreset({ kind: "update", asDefault: true });
   };
 
   // A row menu's Set as auto-start default runs the panel's own. Home selects the row in the same

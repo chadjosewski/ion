@@ -1,10 +1,10 @@
 import { useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
-import { api, type LocalModel } from "../../api/tauri";
+import { api, type LocalModel, type OptionsQuestion } from "../../api/tauri";
 import { BindActions, bindText } from "../BindConfirmation";
 import { DownloadStatus } from "../DownloadPanel";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
 import { FullText } from "../ui/FullText";
-import { isBindConfirmation } from "../../lib/bindGuard";
+import { isConfirmation, optionsQuestion } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { formatBytes } from "../../lib/format";
@@ -99,7 +99,7 @@ export interface MenuAt {
 export interface Renaming {
   id: string;
   name: string;
-  confirm: { host: string; port: number } | null;
+  confirm: { host: string; port: number; question: OptionsQuestion | null } | null;
   pending: boolean;
 }
 
@@ -363,10 +363,10 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
           const editing = renaming?.id === row.id ? renaming : null;
           const rowClass = `${ROW} cursor-pointer ${isSelected ? "bg-sky-500/10" : "hover:bg-zinc-800/70"}`;
           if (editing?.confirm) {
-            // A rename of a preset that listens beyond this computer waits on that network access.
+            // A rename of a preset with network access or options ion asks about waits on the answer.
             return (
               <div key={row.id} data-row-id={row.id} onClick={(event) => event.stopPropagation()} className={rowClass}>
-                <FullText text={bindText("save", editing.confirm.host, editing.confirm.port)} className="flex-1 text-orange-200" />
+                <FullText text={bindText("save", editing.confirm.host, editing.confirm.port, editing.confirm.question)} className="flex-1 text-orange-200" />
                 <BindActions action="save" busy={editing.pending} onConfirm={() => onRenameConfirmed(true)} onCancel={() => onRenameConfirmed(false)} />
               </div>
             );
@@ -530,8 +530,8 @@ export function ModelList(props: {
     const config = row.config;
     try {
       const outcome = await api.updatePreset(preset.id, name, config.model_path, config.host, config.port, config, confirmed);
-      if (isBindConfirmation(outcome)) {
-        setRenaming({ id, name, confirm: { host: config.host, port: config.port }, pending: false });
+      if (isConfirmation(outcome)) {
+        setRenaming({ id, name, confirm: { host: config.host, port: config.port, question: optionsQuestion(outcome) }, pending: false });
         return;
       }
       setRenaming(null);

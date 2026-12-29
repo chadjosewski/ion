@@ -194,6 +194,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                   onChange={(extra_args) => setSettings({ ...settings, extra_args })}
                   onValidity={reportValidity}
                   clamp
+                  everySetup
                 />
               </div>
             </div>

@@ -1207,7 +1207,7 @@ export function TopCardContainer(props: {
   useAskingReport(currentConfirmation !== null, props.onAsking);
   const { saving, defaultNote, writePreset, handleUpdate, handleCreate, handleSetDefault } = usePresetSave({
     current, currentKey, currentRef, rowId, presetId, setupName, name: rowName, decisionKey, queue, bind,
-    outcome, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
+    outcome, edited: unsaved.length > 0, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
   });
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
@@ -1295,8 +1295,8 @@ export function TopCardContainer(props: {
   if (currentConfirmation) {
     const action = currentConfirmation.action === "save" ? "save" : "start";
     notices.push({
-      id: "bind", rank: NOTICE_RANK.bind, label: "Network access", tone: "text-orange-200", role: "alert",
-      text: bindText(action, currentConfirmation.config.host, currentConfirmation.config.port),
+      id: "bind", rank: NOTICE_RANK.bind, label: currentConfirmation.question ? "Allow options" : "Network access", tone: "text-orange-200", role: "alert",
+      text: bindText(action, currentConfirmation.config.host, currentConfirmation.config.port, currentConfirmation.question),
       actions: (
         <BindActions action={action} busy={serverBusy || saving}
           onConfirm={() => {

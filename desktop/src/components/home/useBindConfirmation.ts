@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ServerConfig } from "../../api/tauri";
+import type { OptionsQuestion, ServerConfig } from "../../api/tauri";
 import { stableKey } from "../../lib/launchPolicy";
 
 /** What a save writes: the selected preset, or `preset` when it names one (`update`), or a new
@@ -9,10 +9,14 @@ export type SaveTarget = { kind: "update"; preset?: { id: string; name: string }
   | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
 
 /** A Start, a Start of the previous configuration, or a save (`save`) that waits on the user to
- *  allow network access for `config`, asked at the paths `revision` on the row `rowId`. */
-type Confirmation = { action: "start" | "save" | "previous"; rowId: string | null; config: ServerConfig; save: SaveTarget | null; revision: number };
+ *  allow what `config` turns on, asked at the paths `revision` on the row `rowId`: the options of
+ *  `question`, or network access alone when it is null. */
+type Confirmation = {
+  action: "start" | "save" | "previous"; rowId: string | null; config: ServerConfig; save: SaveTarget | null;
+  question: OptionsQuestion | null; revision: number;
+};
 
-/** The network access question. `current` is the question while it still holds, else null: nothing
+/** The question about network access and options. `current` is the question while it still holds, else null: nothing
  *  may be started or saved as confirmed without it. It holds for the configuration it was asked for
  *  only: the panel's, without an invalid value (`hasInvalid`), or the `previous` one on offer; and
  *  while the paths stay as they were. The panel's belongs to its row too, whatever configuration
