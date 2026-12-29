@@ -17,6 +17,10 @@ All notable changes to ion are recorded here. The format follows
   its model, so that clients can send pictures (llama.cpp). ion checks the file
   before a start, and a delete names the presets that use it. There is no field
   on the screen yet. See [Picture file](docs/configuration.md#picture-file).
+- A download of a GGUF model offers the picture file (multimodal projector) when
+  the repository has one: with its size, before anything starts, and also later
+  for a model that is already there. Downloading it does not turn pictures on.
+  See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
 - **Repeated text** on Runtime (llama.cpp), in place of the unavailable Draft
   model row: can speed up answers that repeat text of the conversation, such as
   code copied with one change. It can slow other answers down and takes some more

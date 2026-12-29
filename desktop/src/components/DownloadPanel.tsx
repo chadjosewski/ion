@@ -368,7 +368,7 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
             ))}
           </select>
           <div data-picture-sum>
-            <FullText stop="cut" className="text-[11px] text-zinc-400" text={offerText(pendingPicture)} />
+            <FullText stop="cut" lines={2} className="text-[11px] text-zinc-400" text={offerText(pendingPicture)} />
           </div>
         </div>
       )}

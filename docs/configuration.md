@@ -291,6 +291,35 @@ llama.cpp b12110.
 - A delete names the setups that use the picture file and waits while a server
   uses it. Deleting a model leaves projectors named `mmproj…` in its folder.
 
+### Downloading the picture file
+
+When a Hugging Face repository has a picture file, **Start download** for one
+quant first shows what it offers, and nothing is downloaded yet. The same step
+fetches the picture file later for a model that is already there. A repository
+without one, a blank quant filter (every file) and MLX downloads have no such
+step.
+
+- The list names each picture file with its precision, its size and what is in
+  the folder under its name. A file counts as one when its name contains
+  `mmproj` and ends in `.gguf`, and when ion would find it for this model. The
+  text below adds up what is still to download and how long that takes at
+  100 Mbit/s.
+- ion preselects the file that is already there, else the likeliest by name,
+  folder and precision. When nothing says that a file belongs to the model, none
+  is preselected. **No picture file** downloads the model alone.
+- The picture file comes from the same version of the repository and is checked
+  like the model's files. It is fetched last: when it fails or is cancelled, the
+  model is complete, and the message names the missing file. Start the same
+  download again to continue it.
+- All quants of a repository share one folder, so the second one uses the picture
+  file that is there.
+- A file of that name that ion did not download, or that was changed since, is
+  never replaced: it cannot be chosen, or the download stops there and says so.
+  An older version ion downloaded itself is replaced, and the list says so.
+- When the installed model has a newer version, **Only the picture file** leaves
+  the model as it is.
+- Downloading changes no setup. Pictures stay off until a setup names the file.
+
 Pictures come from whoever can use the server. ion checks none of them; the
 engine reads them. An address in a request (`http://` or `https://`) makes the
 server fetch it, at most 10 MB in 10 seconds, also from your own network. Data

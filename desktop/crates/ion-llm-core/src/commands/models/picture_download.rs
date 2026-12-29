@@ -247,15 +247,16 @@ pub(super) fn taken(file: &PlannedFile) -> IonError {
 pub(super) fn model_state(only: bool) -> &'static str {
     match only {
         true => "Your model is unchanged.",
-        false => "The model is complete and can be used.",
+        false => "The model is ready to use.",
     }
 }
 
-/// What is missing when the picture file `file` was not fetched.
+/// What is missing when the picture file `file` was not fetched. Its name comes
+/// last: a long one may be cut.
 pub(super) fn missing(file: &PlannedFile) -> String {
     let name = file.repo_path;
     match fs::symlink_metadata(&file.local) {
-        Ok(_) => format!("The new version of its picture file {name} was not downloaded; the file you have is unchanged."),
-        Err(_) => format!("Its picture file {name} is missing."),
+        Ok(_) => format!("Not updated, the older one stays: its picture file {name}."),
+        Err(_) => format!("Missing: its picture file {name}."),
     }
 }

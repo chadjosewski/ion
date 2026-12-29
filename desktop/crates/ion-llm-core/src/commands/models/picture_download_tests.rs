@@ -332,7 +332,7 @@ async fn a_failed_picture_file_leaves_the_model_usable_and_is_fetched_later() {
     assert_eq!(error["retryable"], true);
     let message = error["message"].as_str().unwrap();
     assert!(
-        message.starts_with("The model is complete and can be used. Its picture file mmproj-F16.gguf is missing. The Hugging Face download"),
+        message.starts_with("The model is ready to use. Missing: its picture file mmproj-F16.gguf. The Hugging Face download"),
         "{message}"
     );
     assert_model_is_usable(&home);
@@ -376,7 +376,10 @@ async fn a_picture_file_with_wrong_content_is_discarded_and_the_model_stays() {
     let error = error_json(accept(&hub, &home, "Q4_K_M").await.unwrap_err());
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("does not match what Hugging Face lists"));
-    assert!(message.contains("The model is complete"), "{message}");
+    assert!(
+        message.starts_with("The model is ready to use. Missing: "),
+        "{message}"
+    );
     assert!(error["details"]["expected"].is_string());
     assert!(!exists(&home, PICTURE) && !exists(&home, &format!("{PICTURE}.part")));
     assert_model_is_usable(&home);
@@ -417,8 +420,7 @@ async fn a_cancelled_picture_file_leaves_the_model_usable_and_says_what_is_missi
     let (outcome, ()) = tokio::time::timeout(Duration::from_secs(20), both)
         .await
         .unwrap();
-    let said =
-        "The model is complete and can be used. Its picture file mmproj-F16.gguf is missing.";
+    let said = "The model is ready to use. Missing: its picture file mmproj-F16.gguf.";
     match outcome {
         Ok(DownloadOutcome::Cancelled { note: Some(note) }) => assert_eq!(note, said),
         other => panic!("{other:?}"),
@@ -461,7 +463,7 @@ async fn only_the_picture_file_can_be_fetched_for_an_older_model() {
     let choice = only(&offer, PICTURE);
     let error = download(&hub, &home, &sink, "Q4_K_M", Some(&choice)).await;
     let message = error.unwrap_err().detail();
-    let start = "Your model is unchanged. Its picture file mmproj-F16.gguf is missing.";
+    let start = "Your model is unchanged. Missing: its picture file mmproj-F16.gguf.";
     assert!(message.starts_with(start), "{message}");
     hub.fault(PICTURE, None);
     hub.take_fetched();
@@ -510,7 +512,7 @@ async fn a_file_ion_did_not_download_is_never_replaced() {
         let message = error["message"].as_str().unwrap();
         assert!(
             message.starts_with(
-                "The model is complete and can be used. mmproj-F16.gguf in the model's folder is not the file Hugging Face lists"
+                "The model is ready to use. mmproj-F16.gguf in the model's folder is not the file Hugging Face lists"
             ),
             "{message}"
         );
@@ -563,7 +565,7 @@ async fn an_older_picture_file_ion_downloaded_is_updated() {
     hub.fault(PICTURE, Fault::Cut(3000));
     let message = accept(&hub, &home, "Q4_K_M").await.unwrap_err().detail();
     assert!(
-        message.contains("mmproj-F16.gguf was not downloaded; the file you have is unchanged."),
+        message.contains("Not updated, the older one stays: its picture file mmproj-F16.gguf."),
         "{message}"
     );
     assert_eq!(read(&home, PICTURE), picture());
@@ -627,6 +629,36 @@ async fn an_offered_picture_file_is_paired_wherever_the_repository_keeps_it() {
         let guess = paired(&home, name);
         assert_eq!(guess, Some(at(&home, picture_path)), "{picture_path}");
     }
+}
+
+/// A disk without room for the model's new version may have room for the
+/// picture file alone.
+#[tokio::test]
+async fn the_offer_for_an_installed_model_needs_no_room_for_its_update() {
+    let (hub, home) = (hub_with(&[]).await, Home::new("pic-tight"));
+    let sink = RecordingSink::default();
+    let first = download(&hub, &home, &sink, "Q4_K_M", None).await;
+    first.unwrap();
+    hub.move_main(&"c".repeat(40));
+    put_stored(&hub, MODEL, &body(4 * picture().len(), 3));
+    put_stored(&hub, PICTURE, &picture());
+    let room: fn(&Path) -> IonResult<u64> = |_| Ok(DISK_HEADROOM + picture().len() as u64);
+    let run = async |choice: &PictureChoice| {
+        let env = Env {
+            available: room,
+            picture: Some(choice),
+            ..home.env(&hub)
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        do_download(&env, &sink, REPO, Some("Q4_K_M"), None, None, &cancel).await
+    };
+    let (offer, _) = offered(run(&PictureChoice::Ask).await.unwrap());
+    assert!(offer.installed && offer.model_bytes > 0);
+    let both = run(&take(&offer, Some(PICTURE))).await;
+    let refusal = both.unwrap_err().detail();
+    assert!(refusal.starts_with("Not enough disk space"), "{refusal}");
+    run(&only(&offer, PICTURE)).await.unwrap();
+    assert_eq!(read(&home, PICTURE), picture());
 }
 
 #[tokio::test]

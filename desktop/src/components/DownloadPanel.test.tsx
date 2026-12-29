@@ -319,7 +319,7 @@ it("the result names the picture file and that pictures stay off, or what is mis
   expect(held().some((t) => /picture/i.test(t))).toBe(false);
   await show({ picture_file: "mmproj-F16.gguf" });
   expect(held()).toContain("Pictures stay off until you choose this under Picture file on Basics: mmproj-F16.gguf");
-  const note = "The model is complete and can be used. Its picture file mmproj-F16.gguf is missing.";
+  const note = "The model is ready to use. Missing: its picture file mmproj-F16.gguf.";
   await show({ status: "cancelled", note });
   expect(held()).toContain(note);
 });
