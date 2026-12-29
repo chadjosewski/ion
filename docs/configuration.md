@@ -397,7 +397,7 @@ in ion are not affected.
   one (seen in 0.32.2, not in 0.31.2) fetch the web address of a picture that a
   chat request names.
 
-ion adds a line to the log for three of these: a `--draft-model` that is no folder
+ion adds a line to the log in three cases only: a `--draft-model` that is no folder
 on this computer, `HF_HUB_OFFLINE` turned off, and ModelScope turned on. The line
 is in the server log after a start from Home, and in ion's log after a start at
 sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
