@@ -6,6 +6,18 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- In Home's server panel, Host and Port on Basics are laid out like the fields
+  below them: one line each, with a help button.
+
+### Fixed
+
+- Basics no longer cuts off its last fields. A launch policy's long message
+  about the model, Host or Port, or the warning that Start reads a saved Extra
+  arguments value differently, could push them out of the server panel. Each now
+  takes one line; point at it, or move to it with the Tab key, to read all of it.
+
 ## [0.3.0] - 2026-12-28
 
 This release makes downloads, deletes, server starts and auto-start more

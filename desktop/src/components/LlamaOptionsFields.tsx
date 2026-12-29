@@ -4,6 +4,7 @@ import { useAppStore } from "../store/appStore";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField, QUOTING_HINT } from "./ExtraArgsField";
 import { FieldRow } from "./FieldRow";
 import { CTX_SIZE, GPU_LAYERS, IntField, THREADS } from "./IntField";
+import { FullText } from "./ui/FullText";
 import { ValueOrigin } from "./ValueOrigin";
 
 interface Props {
@@ -11,7 +12,7 @@ interface Props {
   onChange: (patch: LlamaOptions) => void;
   onValidity: (name: string, valid: boolean) => void;
   disabled?: boolean;
-  /** Shown under the fields. */
+  /** Shown under the fields, on one line. */
   note: string;
   /** Launch check findings by field name. */
   marks?: Record<string, string>;
@@ -113,7 +114,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
           hideHint
         />
       </FieldRow>
-      <div className="col-span-full text-[10px] text-zinc-600">{note}</div>
+      <div className="col-span-full min-w-0 text-[10px] text-zinc-600"><FullText text={note} stop="cut" /></div>
     </div>
   );
 }

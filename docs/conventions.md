@@ -158,6 +158,15 @@ Preserve unrelated local changes.
   bounded the same way, to fit `TOP_ROW_MIN` in a short window and
   `TOP_ROW_TALL` in a taller one; neither is raised to fit it. Doctor and
   Settings follow the same rule for their cards and sections.
+- **Basics: every field and every text on one line.** Each Basics field, Host
+  and Port included, is a `FieldRow`. A launch policy's mark on the model path,
+  Host or Port, the warning that Start reads a saved Extra arguments value
+  differently, and the note under the options are each held to one line with
+  `FullText`, so a longer text never makes the tab higher. In its worst
+  state, at 1100 × 696 with the panel at its narrowest, the tab leaves room for
+  two more rows (60 px; a row takes 25). `tests/panel-bounds.test.tsx` fails when
+  a text can take a second line, a field leaves its row, or more than two rows
+  are added; measure in a browser before raising that number.
 - **Layout primitives** (`src/components/ui/`):
   - `Splitter`: two panes with a draggable divider and a minimum size for
     each; the position is remembered and a double-click resets it; pane B

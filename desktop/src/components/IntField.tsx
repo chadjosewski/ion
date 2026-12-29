@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { FullText } from "./ui/FullText";
 
 /** Blank means "unset" unless `required`. Whole numbers are the default. */
 export interface IntBounds {
@@ -62,10 +63,12 @@ interface Props {
   id?: string;
   /** Id of the element that describes the input. */
   describedBy?: string;
+  /** Hold the message to one line, its whole text on focus: for a page that does not scroll. */
+  clamp?: boolean;
 }
 
 /** Keeps the draft locally and passes only valid numbers or an optional blank to the caller. */
-export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark, tone = "error", id, describedBy }: Props) {
+export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark, tone = "error", id, describedBy, clamp = false }: Props) {
   const [text, setText] = useState(() => format(value));
   const [error, setError] = useState(() => boundsError(value, bounds));
   const [shown, setShown] = useState(value);
@@ -123,7 +126,7 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
       />
       {message !== null && (
         <div id={messageId} data-field-alert={invalid || undefined} className={`text-[10px] mt-1 short:mt-0.5 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
-          {message}
+          {clamp ? <FullText text={message} stop="cut" /> : message}
         </div>
       )}
     </>

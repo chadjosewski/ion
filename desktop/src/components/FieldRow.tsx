@@ -48,9 +48,11 @@ export function FieldRow({ label, labelSuffix, htmlFor, help, descriptionId, met
     const messages = [...(controlRef.current?.children ?? [])].slice(1) as HTMLElement[];
     messages.forEach((message, index) => {
       if (message.hasAttribute("data-field-block")) return;
-      const title = message.textContent?.trim() ?? "";
+      const text = message.textContent?.trim() ?? "";
+      // A FullText shows its whole text itself: a second tooltip would lie over it.
+      const title = message.querySelector("[data-full-text]") ? "" : text;
       if (message.title !== title) message.title = title;
-      if (!title) return;
+      if (!text) return;
       if (!message.id) message.id = `${metaId}-message-${index}`;
       described.push(message.id);
     });
