@@ -78,6 +78,6 @@ for (const action of ["start", "save"]) {
 }
 // With options, their names come first, and network access joins the same question when it needs one.
 const question = { network: true, host: "0.0.0.0", options: [...options, { option: "--connect", value: null, place: "the variable LLAMA_ARG_CONNECT", allows: "Second." }] };
-assert.match(bindText("start", "0.0.0.0", 18081, question), /^Allow --tools, --connect and network access\? --tools read_file \(Extra arguments in Settings\): Example\. --connect \(the variable LLAMA_ARG_CONNECT\): Second\. Network access: The server will listen on 0\.0\.0\.0:18081\. /);
+assert.match(bindText("start", "0.0.0.0", 18081, question), /^Allow --tools, --connect and network access\?\n--tools read_file \(Extra arguments in Settings\): Example\.\n--connect \(the variable LLAMA_ARG_CONNECT\): Second\.\nNetwork access: The server will listen on 0\.0\.0\.0:18081\. /);
 assert.doesNotMatch(bindText("save", "127.0.0.1", 18081, { ...question, network: false }), /network|18081/i);
 console.log("Bind guard checks passed: strict loopback cases, additive IPC confirmation defaults, and warning/confirmation rendering.");

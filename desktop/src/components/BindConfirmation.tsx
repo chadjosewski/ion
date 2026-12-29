@@ -27,7 +27,8 @@ function subject(host: string, port: number, question: OptionsQuestion | null): 
 
 /** What the confirmation asks, whole. With `question` it is about the options that let a model or a
  *  client act on this computer, and about network access too where the question says so: the options'
- *  names first, as the panel's line cuts it short, then each with where it is set and what it allows. */
+ *  names first, as the panel's line cuts it short, then each on a line of its own, where it is set and
+ *  what it allows. The lines show in the whole text on focus. */
 export function bindText(action: "start" | "save", host: string, port: number, question: OptionsQuestion | null = null): string {
   const listens = `${action === "start" ? "The server" : "This preset"} will listen on ${formatEndpoint(host, port)}. `
     + "Other machines may reach this endpoint where the network permits it. Requests require the engine API key.";
@@ -40,7 +41,7 @@ export function bindText(action: "start" | "save", host: string, port: number, q
     action === "start" ? `Allow ${names}?` : `Save a preset with ${names}?`,
     ...each,
     ...(question.network ? [`Network access: ${listens}`] : []),
-  ].join(" ");
+  ].join("\n");
 }
 
 /** Said in place of a save's confirmation when its answer came too late to ask on the row `row` it was
