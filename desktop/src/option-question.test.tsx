@@ -37,8 +37,10 @@ type CardProps = Parameters<typeof TopCardContainer>[0];
 let shown: CardProps;
 /** What the panel asked of the backend, in order. */
 let did: string[];
-/** The question the backend asks of an unconfirmed start or save, and the one a check carries. */
+/** The question the backend asks of a start or save it has no answer for, and the one a check carries. */
 let question: OptionsQuestion | null;
+/** The question it asked last, which `confirmed` answers. */
+let askedLast: OptionsQuestion | null;
 let start: MockInstance<typeof api.startServer>;
 let update: MockInstance<typeof api.updatePreset>;
 let setDefault: MockInstance<typeof api.setDefaultPreset>;
@@ -55,13 +57,19 @@ beforeEach(() => {
   useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" }, presets: [preset, { ...preset, id: "p2", name: "coding copy" }], defaultPresetId: null });
   did = [];
   question = tools;
+  askedLast = null;
   vi.spyOn(api, "listControls").mockResolvedValue([]);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
   start = vi.spyOn(api, "startServer").mockImplementation(async (_config, confirmed) => {
     did.push(confirmed ? "start confirmed" : "start");
-    return question !== null && !confirmed ? asks(question) : { status: "started", server_id: 4 };
+    if (question === null || (confirmed && askedLast === question)) return { status: "started", server_id: 4 };
+    askedLast = question;
+    return asks(question);
   });
-  vi.spyOn(api, "checkLaunch").mockImplementation(async () => { did.push("check"); return { ...admit, question: question ?? undefined }; });
+  vi.spyOn(api, "checkLaunch").mockImplementation(async () => {
+    did.push("check");
+    return { ...admit, question: question ?? undefined, question_answered: question !== null && askedLast === question };
+  });
   vi.spyOn(api, "stopServer").mockImplementation(async () => { did.push("stop"); });
   vi.spyOn(api, "clearServerLog").mockImplementation(async () => { did.push("clear log"); });
   update = vi.spyOn(api, "updatePreset").mockImplementation(async (id, name, _m, _h, _p, _o, confirmed) => {
@@ -173,8 +181,56 @@ describe("a switch", () => {
     await press("Switch to this");
     question = { ...more, network: false };
     await press("Confirm start");
-    expect(did).toEqual(["check", "start", "check", "start"]);
+    expect(did).toEqual(["check", "start", "check", "start confirmed"]);
     expect(notice("bind")).toContain("--mcp-servers-json");
+    await press("Confirm start");
+    expect(did.slice(4)).toEqual(["check", "clear log", "stop", "start confirmed"]);
+    expect(notice("bind")).toBeNull();
+  });
+
+  /** The backend's answers to a setup with the options `own`, to which a launch policy extension adds
+   *  `added`: a start says `own` first, or network access alone, and `added` only to one that is
+   *  confirmed so far. While the server to replace runs, a start with nothing left to ask fails. */
+  function withExtension(own: string[], added: string[], network: boolean) {
+    const about = (options: string[]): OptionsQuestion => ({
+      network, host: network ? "0.0.0.0" : "127.0.0.1",
+      options: options.map((option) => ({ option, value: null, place: "Example", allows: "Example." })),
+    });
+    let last: string[] = [];
+    const ask = (options: string[]) => { last = options; return asks(about(options)); };
+    const all = [...own, ...added];
+    start.mockImplementation(async (_config, confirmed) => {
+      did.push(confirmed ? "start confirmed" : "start");
+      const open = (options: string[]) => options.some((option) => !confirmed || !last.includes(option));
+      if (open(own)) return ask(own);
+      if (network && !confirmed) { last = []; return { status: "confirm_nonloopback" }; }
+      if (open(added)) return ask(all);
+      if (!did.includes("stop")) throw new Error("A server is already running.");
+      return { status: "started", server_id: 4 };
+    });
+    vi.spyOn(api, "checkLaunch").mockImplementation(async () => {
+      did.push("check");
+      return { ...admit, question: all.length > 0 ? about(all) : undefined, question_answered: all.length > 0 && all.every((option) => last.includes(option)) };
+    });
+    question = all.length > 0 ? about(all) : null;
+    return { ...FIRST, config: { ...cfg, host: network ? "0.0.0.0" : "127.0.0.1" } } as TopCard;
+  }
+
+  it.each([
+    ["adds to the setup's own options", ["--path"], ["--media-path"], false, ["Allow --path?", "Allow --path, --media-path?"]],
+    ["adds one beside network access", [], ["--media-path"], true, ["The server will listen on", "Allow --media-path and network access?"]],
+    ["adds nothing", ["--path"], [], false, ["Allow --path?"]],
+  ])("comes to its start when an extension %s", async (_what, own, added, network, questions) => {
+    await show({ card: withExtension(own, added, network) });
+    await press("Switch to this");
+    for (const [i, text] of questions.entries()) {
+      expect(did, `question ${i + 1}`).not.toContain("stop");
+      expect(notice("bind")).toContain(text);
+      await press("Confirm start");
+    }
+    expect(did.slice(-4)).toEqual(["check", "clear log", "stop", "start confirmed"]);
+    expect(notice("bind")).toBeNull();
+    expect(notice("error")).toBeNull();
   });
 
   it("offers the stopped server's configuration when the question comes only after the stop", async () => {

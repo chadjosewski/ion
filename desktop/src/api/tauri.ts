@@ -287,6 +287,9 @@ export interface LaunchCheck extends Decision {
   launch?: LaunchRecord;
   /** What a start would ask about first; absent when it would not ask about options. */
   question?: OptionsQuestion;
+  /** Whether the question asked last about this launch held all of `question`, so that a confirmed
+   *  start asks nothing more; absent for no. */
+  question_answered?: boolean;
 }
 
 /** The sign-in task's server ion recognises (Windows only). No process id

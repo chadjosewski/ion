@@ -121,7 +121,6 @@ export function useServerControl({
     const key = decisionKey;
     const configKey = currentKey;
     const presetId = setupId(card.rowId);
-    const asked = confirmed ? bind.current?.question ?? null : null;
     const switching = switchTarget(st.server, signIn);
     const runningId = switching === "managed" ? st.server.id : null;
     const idBefore = st.server.id;
@@ -143,7 +142,6 @@ export function useServerControl({
       if ((confirmed || !asks) && !switching) await clearLogBeforeLaunch();
       const outcome: PresetLaunchOutcome = await launchPreset(api, config, {
         confirmed,
-        asked,
         loopback: isLoopbackHost(config.host),
         runningId,
         signIn: switching === "sign_in",

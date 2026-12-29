@@ -497,6 +497,8 @@ fn check_launch_admitted_and_watched() {
         applied: vec![],
         launch: None,
         question: None,
+        question_answered: false,
+        open: Default::default(),
     };
     check(
         &check_result,
@@ -534,6 +536,8 @@ fn check_launch_with_a_question() {
         applied: vec![],
         launch: None,
         question: Some(options_question()),
+        question_answered: true,
+        open: ["--tools=get_info".to_string()].into(),
     };
     check(
         &check_result,

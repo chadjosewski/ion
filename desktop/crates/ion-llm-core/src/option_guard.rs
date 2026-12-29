@@ -89,12 +89,28 @@ impl Asked {
 
     /// Asks about `needs`: what the question shows, remembered for `config`.
     pub(crate) fn ask(&self, config: &ServerConfig, needs: &Needs) -> OptionsQuestion {
+        self.remember(config, needs.grants.clone());
+        question(config, needs)
+    }
+
+    /// `config` was asked about last with `grants` in the question; none when
+    /// it was about network access alone.
+    fn remember(&self, config: &ServerConfig, grants: BTreeSet<String>) {
         let key = Self::key(config);
         let mut asked = self.0.lock().unwrap_or_else(|e| e.into_inner());
         asked.retain(|(other, _)| *other != key);
-        asked.push_front((key, needs.grants.clone()));
+        asked.push_front((key, grants));
         asked.truncate(REMEMBERED);
-        question(config, needs)
+    }
+
+    /// Whether `confirmed` answers all of `open`: the question asked last
+    /// about `config` held it.
+    pub(crate) fn answers(&self, config: &ServerConfig, open: &BTreeSet<String>) -> bool {
+        let needs = Needs {
+            grants: open.clone(),
+            ..Needs::default()
+        };
+        needs.covered(&self.about(config))
     }
 
     fn about(&self, config: &ServerConfig) -> BTreeSet<String> {
@@ -282,6 +298,9 @@ pub(crate) fn admission_of(
     Ok(if !needs.covered(&allowed) {
         Admission::ConfirmOptions(asked.ask(config, needs))
     } else if network == crate::net::GuardDecision::ConfirmNonloopback {
+        // An earlier question about options, which the user may have
+        // cancelled, is not what this one's answer confirms.
+        asked.remember(config, BTreeSet::new());
         Admission::ConfirmNonloopback
     } else {
         Admission::Allowed(allowed)

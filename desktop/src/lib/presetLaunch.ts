@@ -1,7 +1,7 @@
 import type { Decision, LaunchCheck, OptionsQuestion, ServerConfig, StartStatus } from "../api/tauri";
 import { isConfirmation, optionsQuestion } from "./bindGuard";
 import { errorText } from "./errorText";
-import { isRefused, stableKey } from "./launchPolicy";
+import { isRefused } from "./launchPolicy";
 import { TRANSIENT_GIVE_UP_MS } from "./rowState";
 
 /** A switch checks, or starts, again this long after a transient refusal. */
@@ -36,9 +36,8 @@ export type PresetLaunchOutcome =
   | { kind: "start_failed"; error: string; previous: ServerConfig | null };
 
 export interface LaunchOptions {
+  /** Whether the user confirmed what the backend asked last about this configuration. */
   confirmed: boolean;
-  /** The question about options that `confirmed` answers; null when it was about network access alone. */
-  asked?: OptionsQuestion | null;
   loopback: boolean;
   /** ion's own running server, which a switch stops. */
   runningId: number | null;
@@ -112,10 +111,10 @@ export async function launchPreset(
   if (decision?.outcome !== "admit" && decision?.outcome !== "admit_watched") {
     return { kind: "check_failed", error: "The launch check returned no usable decision." };
   }
-  // Ask about its options before anything stops, and again when they are not the ones confirmed. A
-  // check asks nothing itself: the unconfirmed Start does, and answers before it changes anything.
-  const question = decision.question ?? null;
-  if (question !== null && !(opts.confirmed && stableKey(question) === stableKey(opts.asked ?? null))) return start(undefined);
+  // Ask about its options before anything stops, and again while the last answer does not hold all of
+  // them. A check asks nothing itself: the Start does, before it changes anything. It carries the
+  // answer given so far, as the backend asks for the rest, such as what an extension adds, only then.
+  if (decision.question && !(opts.confirmed && decision.question_answered)) return start(opts.confirmed);
 
   opts.onStopping?.();
   try {

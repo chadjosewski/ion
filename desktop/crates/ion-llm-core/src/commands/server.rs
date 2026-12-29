@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
 use std::process::{ExitStatus, Stdio};
@@ -807,7 +808,7 @@ pub async fn start_server(
 async fn extension_question(
     state: &AppState,
     config: &ServerConfig,
-    allowed: &std::collections::BTreeSet<String>,
+    allowed: &BTreeSet<String>,
 ) -> IonResult<Option<OptionsQuestion>> {
     if state.extensions.advisors.is_empty() {
         return Ok(None);
@@ -1043,6 +1044,14 @@ pub struct LaunchCheck {
     /// about options. A check asks nothing itself, so a start still does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<OptionsQuestion>,
+    /// Whether the question asked last about this launch held all of
+    /// `question`, so that a confirmed start asks nothing more. A switch
+    /// reads it before it stops the running server.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub question_answered: bool,
+    /// What `question` is about: the grants the setup has no answer for.
+    #[serde(skip)]
+    pub(crate) open: BTreeSet<String>,
 }
 
 impl From<pipeline::Checked> for LaunchCheck {
@@ -1052,6 +1061,8 @@ impl From<pipeline::Checked> for LaunchCheck {
             applied: checked.applied,
             launch: checked.record,
             question: None,
+            question_answered: false,
+            open: BTreeSet::new(),
         }
     }
 }
@@ -1111,12 +1122,14 @@ pub(crate) async fn check_launch_in(
             return Err(why);
         }
         let kept = option_guard::kept_with(&root, config.preset_id.as_deref());
-        let confirmed = option_guard::confirmed_on(kept.as_ref(), &config.host);
-        Ok((!needs.covered(&confirmed)).then(|| option_guard::question(&config, &needs)))
+        let open = needs.open(&option_guard::confirmed_on(kept.as_ref(), &config.host));
+        let question = (!open.is_empty()).then(|| option_guard::question(&config, &needs));
+        Ok((question, open))
     });
     match tokio::time::timeout(PREPARE_TIMEOUT, asks).await {
-        Ok(Ok(Ok(question))) => Ok(LaunchCheck {
+        Ok(Ok(Ok((question, open)))) => Ok(LaunchCheck {
             question,
+            open,
             ..checked.into()
         }),
         Ok(Ok(Err(why))) => Ok(pipeline::Checked::only(Decision::refuse(why)).into()),
@@ -1134,16 +1147,18 @@ pub async fn check_launch(
     config: ServerConfig,
     replacing_current: Option<bool>,
 ) -> IonResult<LaunchCheck> {
-    check_launch_in(
+    let mut check = check_launch_in(
         &state.extensions,
         &state.data_root,
         &state.server,
         &state.setup,
         &state.sign_in,
-        config,
+        config.clone(),
         replacing_current == Some(true),
     )
-    .await
+    .await?;
+    check.question_answered = check.question.is_some() && state.asked.answers(&config, &check.open);
+    Ok(check)
 }
 
 /// The sign-in task's server as Home shows it. `since` is the engine's
@@ -5145,6 +5160,142 @@ mod tests {
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
         busy(start(None).await);
+    }
+
+    /// What a switch to a setup asks, driven as the desktop drives it: a check
+    /// first, then a start that asks, until the check's question is answered.
+    /// `extension` names a registered advisor, and whether it adds an option.
+    #[cfg(not(target_os = "macos"))]
+    async fn questions_of_a_switch(
+        extension: Option<bool>,
+        host: &str,
+        settings: &str,
+        extra: &str,
+        kept: bool,
+    ) -> Vec<String> {
+        struct Shares(bool);
+        impl crate::launch_policy::Provider for Shares {
+            fn extension_id(&self) -> &str {
+                "example.shares"
+            }
+            fn surface_version(&self) -> u32 {
+                1
+            }
+        }
+        impl crate::launch_policy::LaunchAdvisor for Shares {
+            fn propose(
+                &self,
+                _: &crate::launch_policy::LaunchView,
+            ) -> Vec<crate::launch_policy::Proposal> {
+                let adds = |adds: bool| {
+                    adds.then(|| {
+                        let folder = vec!["/pictures".into()];
+                        crate::launch_policy::Proposal::new("--media-path", folder, "Example.")
+                    })
+                };
+                adds(self.0).into_iter().collect()
+            }
+        }
+        let (dir, root) = crate::paths::root_tests::temp_root("switch-questions");
+        let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+        let model = dir.path().join("model.gguf");
+        std::fs::write(&model, b"fixture").unwrap();
+        let config_dir = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": settings });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        // The setup may have the answer for the extension's part already.
+        let folder = std::path::absolute("/pictures").unwrap();
+        let grants = kept.then(|| format!("--media-path={}", folder.display()));
+        let kept: Vec<String> = grants.into_iter().collect();
+        let store = serde_json::json!({ "default_id": null, "presets": [{
+            "id": "fixture", "name": "Fixture", "model_path": "x", "host": host, "port": 1,
+            "created_at": 0, "options_confirmed": {
+                "confirmed_at": "2026-01-02T03:04:05Z", "host": host, "grants": kept,
+            },
+        }]});
+        std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
+        let mut ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        if let Some(adds) = extension {
+            ext = ext.with_advisor(Arc::new(Shares(adds)));
+        }
+        let state = AppState::with_data_root(ext, root).with_checks(fine_setup(), no_sign_in());
+        let (slot, _kill, _exited) = running_slot();
+        *state.server.lock().await = slot.into_inner();
+        let mut config = config_on(host, 1);
+        config.model_path = model.to_string_lossy().into_owned();
+        config.extra_args = Some(extra.into());
+        config.preset_id = Some("fixture".into());
+        let start = |confirmed| {
+            let sink = Arc::new(crate::events::RecordingSink::default());
+            start_server(state.clone(), sink, config.clone(), confirmed, None)
+        };
+        let (mut said, mut confirmed) = (Vec::new(), false);
+        while said.len() < 5 {
+            if confirmed || crate::net::is_loopback(host) {
+                let check = check_launch(state.clone(), config.clone(), Some(true));
+                let check = check.await.unwrap();
+                assert!(!check.decision.is_refusal(), "{:?}", check.decision);
+                if check.question.is_none() || (confirmed && check.question_answered) {
+                    // Nothing is left to ask, so the start after the stop does
+                    // not: here it fails, as the other server still runs.
+                    assert!(start(Some(confirmed)).await.is_err());
+                    return said;
+                }
+            }
+            said.push(match start(Some(confirmed)).await {
+                Ok(StartStatus::ConfirmOptions(question)) => {
+                    let names = question.options.iter().map(|on| on.option.as_str());
+                    let network = question.network.then_some("network");
+                    names.chain(network).collect::<Vec<_>>().join(" ")
+                }
+                Ok(StartStatus::ConfirmNonloopback) => "network".into(),
+                other => panic!("neither a question nor the switch: {other:?}"),
+            });
+            confirmed = true;
+        }
+        panic!("the switch asks for ever: {said:?}")
+    }
+
+    /// Each question of a switch is answered once, also when an extension adds
+    /// to what the setup itself needs confirmed.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_switch_comes_to_the_end_of_its_questions() {
+        let here = "127.0.0.1";
+        let everyone = "0.0.0.0";
+        let off = "--metrics --no-agent";
+        let and_a_folder = format!("{off} --path /p");
+        let (own, both) = ("--path /p", "--media-path --path");
+        for (extension, host, settings, extra, kept, asked) in [
+            (None, here, "", "--temp 1", false, &[][..]),
+            (None, here, "", own, false, &["--path"]),
+            (Some(true), here, "", own, false, &["--path", both]),
+            (
+                Some(true),
+                everyone,
+                "",
+                "--temp 1",
+                false,
+                &["network", "--media-path network"],
+            ),
+            (Some(false), here, "--agent", off, false, &[]),
+            (
+                Some(false),
+                here,
+                "--agent",
+                &and_a_folder,
+                false,
+                &["--path"],
+            ),
+            (Some(true), here, "", own, true, &["--path"]),
+        ] {
+            let said = questions_of_a_switch(extension, host, settings, extra, kept).await;
+            assert_eq!(
+                said, asked,
+                "{extension:?} {host} {settings} {extra} {kept}"
+            );
+        }
     }
 
     /// While a server runs, a start answers with what an extension would add,

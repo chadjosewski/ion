@@ -359,7 +359,9 @@ ion asks about network access. It names the options; point at it, or move to it
 with the Tab key, to read each one's value, where it is set and what it allows.
 The value of `--mcp-servers-json` and the code of `--connect-code` are never
 shown or logged. When the setup also listens beyond this computer, the one
-question covers both. A running server is not stopped before you answer; only
+question covers both. What a launch policy extension adds is known only after
+your answer, so it can take a second question, which names everything again. A
+running server is not stopped before you answer; only
 when a launch policy extension adds an option, and its check gives no answer in
 time, can the question come after the stop. ion then offers the stopped
 server's configuration again.

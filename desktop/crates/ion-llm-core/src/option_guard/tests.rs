@@ -171,6 +171,30 @@ fn one_question_covers_the_network_and_the_options() {
     assert!(!question(&config("localhost"), &media).network);
 }
 
+/// The answer to a question about network access alone confirms no options, not
+/// even those of an earlier question that the user cancelled.
+#[test]
+fn a_question_about_the_network_alone_confirms_no_options() {
+    let everyone = config("0.0.0.0");
+    let media = needs(&["--media-path=/a"]);
+    let asked = Asked::default();
+    asked.ask(&everyone, &media);
+    assert!(asked.answers(&everyone, &media.grants));
+    let by = |network, confirmed| {
+        let none = Needs::default();
+        admission_of(&none, network, &everyone, confirmed, None, &asked).unwrap()
+    };
+    assert_eq!(
+        by(GuardDecision::ConfirmNonloopback, false),
+        Admission::ConfirmNonloopback
+    );
+    assert_eq!(
+        by(GuardDecision::Allowed, true),
+        Admission::Allowed(BTreeSet::new())
+    );
+    assert!(!asked.answers(&everyone, &media.grants));
+}
+
 #[test]
 fn a_launch_ion_cannot_judge_fails_and_is_no_question() {
     let unknown = Needs {

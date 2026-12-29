@@ -207,13 +207,21 @@ pub(crate) struct Needs {
 /// The grant that covers each single tool.
 const EVERY_TOOL: &str = "--tools=all";
 
+/// Whether `confirmed` allows what `grant` does.
+fn covers(confirmed: &BTreeSet<String>, grant: &str) -> bool {
+    confirmed.contains(grant) || (grant.starts_with("--tools=") && confirmed.contains(EVERY_TOOL))
+}
+
 impl Needs {
     /// Whether everything the launch allows is among `confirmed`.
     pub(crate) fn covered(&self, confirmed: &BTreeSet<String>) -> bool {
-        self.grants.iter().all(|grant| {
-            confirmed.contains(grant)
-                || (grant.starts_with("--tools=") && confirmed.contains(EVERY_TOOL))
-        })
+        self.grants.iter().all(|grant| covers(confirmed, grant))
+    }
+
+    /// The grants that are not among `confirmed`.
+    pub(crate) fn open(&self, confirmed: &BTreeSet<String>) -> BTreeSet<String> {
+        let open = |grant: &&String| !covers(confirmed, grant);
+        self.grants.iter().filter(open).cloned().collect()
     }
 
     /// The options turned on, each once.

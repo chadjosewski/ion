@@ -243,7 +243,7 @@ export const checkLaunchAdmitWatched: LaunchCheck = {
   working: [],
   applied: [],
 };
-export const checkLaunchQuestion: LaunchCheck = { ...checkLaunchAdmitWatched, outcome: "admit", headline: "", question: optionsQuestion };
+export const checkLaunchQuestion: LaunchCheck = { ...checkLaunchAdmitWatched, outcome: "admit", headline: "", question: optionsQuestion, question_answered: true };
 
 /** download_model */
 export const downloadOutcomeFinished: DownloadOutcome = {
