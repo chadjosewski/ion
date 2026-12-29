@@ -64,7 +64,8 @@ pub struct DeletePlan {
 }
 
 /// Picture files (multimodal projectors) that no staying model may need, which the manifest names
-/// and whose size and time are those it recorded: kept unless the user ticks their own box. Their
+/// and whose size and time are those it recorded (`Stamp::holds`, which lets the time differ by
+/// less than two seconds): kept unless the user ticks their own box. Their
 /// content is not read again. They are not in `optional`: they are large, and a tick for a README
 /// must not take them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1176,8 +1177,9 @@ impl Leftovers {
 
     /// Whether the file at `path` in `repo_dir` is a picture file that
     /// discovery does not list, that pairing can find for a model, and that
-    /// the manifest names with the size and time it has now. Its content is
-    /// not read; a record without size and time proves nothing.
+    /// the manifest names with the size and time it has now, as `Stamp::holds`
+    /// compares them. Its content is not read; a record without size and time
+    /// proves nothing.
     fn is_fetched_picture(&self, repo_dir: &Path, path: &Path, meta: &fs::Metadata) -> bool {
         let Leftovers::Listed(manifest) = self else {
             return false;

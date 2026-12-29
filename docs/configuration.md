@@ -344,8 +344,9 @@ offers the picture file there, with its name and size. It stays unless you tick
 its box. That box is apart from the one for other files that came with a model.
 
 - ion offers a file only when its record of the download lists it, with the size
-  and the time the file still has, and when it can read it as a projector. It does
-  not read the whole file again, so a change that kept both goes unnoticed. That
+  the file still has and a time less than two seconds from its own (some disks
+  round times), and when it can read it as a projector. It does not read the whole
+  file again, so a change that kept the size and that time goes unnoticed. That
   record also lists a file you put there yourself when a download found it to be
   the same as the repository's.
 - ion does not offer it while another model may need it: any other model in that
