@@ -431,12 +431,14 @@ impl State {
         if let Some(tools) = &self.tools {
             let names = tool_names(&tools.value);
             let does = tools_do(&names);
+            // A request names another place with the header x-tool-runtime,
+            // with or without --tools-runtime.
             let there = match self.runtime {
                 Some(_) => "where --tools-runtime says",
-                None => "on this computer",
+                None => "on this computer, and in a running container or on a computer reached over SSH if a request names one",
             };
             let through = if both {
-                ", and reach other servers through it"
+                ", and reach other servers through this computer"
             } else {
                 ""
             };
@@ -456,7 +458,7 @@ impl State {
                 add(
                     runtime,
                     Some(shown(&runtime.value)),
-                    "The tools run there, and a request can name another container or computer."
+                    "The tools run there, or in a running container or on a computer reached over SSH if a request names one."
                         .into(),
                 );
             }
@@ -497,10 +499,10 @@ impl State {
             ));
         }
         if let Some(connect) = &self.connect {
-            let code = self
-                .code
-                .as_ref()
-                .map_or("a new code", |_| "the code given with --connect-code");
+            let code = self.code.as_ref().map_or(
+                "the code that llama-server makes at each start and writes to its log",
+                |_| "the code given with --connect-code",
+            );
             add(connect, None, format!("Opens this server to other computers over the internet; whoever has {code} can connect."));
             let code = self
                 .code
@@ -1132,37 +1134,59 @@ mod tests {
 
     #[test]
     fn a_sentence_says_what_the_tools_do() {
+        // A request can send a tool elsewhere, without --tools-runtime too.
+        let there = "on this computer, and in a running container or on a computer reached over SSH if a request names one";
         for (value, does) in [
-            ("read_file,grep_search", "can read files on this computer."),
+            ("read_file,grep_search", "read files"),
             (
                 "write_file,read_file,exec_shell_command",
-                "can run programs, read files and change files on this computer.",
+                "run programs, read files and change files",
             ),
-            (
-                "get_info",
-                "can see the name and version of the system on this computer.",
-            ),
+            ("get_info", "see the name and version of the system"),
             (
                 "get_info,new_tool",
-                "use tools ion does not know on this computer.",
+                "see the name and version of the system and use tools ion does not know",
             ),
         ] {
             let needs = given(&["--tools", value]);
-            assert!(
-                needs.options[0].allows.ends_with(does),
-                "{}",
-                needs.options[0].allows
+            assert_eq!(
+                needs.options[0].allows,
+                format!("The model and anyone using this server can {does} {there}.")
             );
         }
+        let elsewhere = given(&["--tools", "read_file", "--tools-runtime", "docker:x"]);
+        assert!(elsewhere.options[0]
+            .allows
+            .ends_with("read files where --tools-runtime says."));
+        assert!(elsewhere.options[1]
+            .allows
+            .ends_with("if a request names one."));
         let agent = given(&["--agent"]);
         assert_eq!(agent.names(), ["--agent"]);
-        assert!(agent.options[0]
-            .allows
-            .contains("change files on this computer, and reach other servers"));
+        assert!(agent.options[0].allows.ends_with(&format!(
+            "change files {there}, and reach other servers through this computer."
+        )));
         assert_eq!(
             given(&["--agent", "--tools", "all"]).names(),
             ["--tools", "--agent"]
         );
+    }
+
+    #[test]
+    fn the_sentence_about_the_tunnel_says_whose_code_opens_it() {
+        for (words, code) in [
+            (
+                &["--connect"][..],
+                "whoever has the code that llama-server makes at each start and writes to its log can connect.",
+            ),
+            (
+                &["--connect", "--connect-code", "1234"],
+                "whoever has the code given with --connect-code can connect.",
+            ),
+        ] {
+            let needs = given(words);
+            assert!(needs.options[0].allows.ends_with(code), "{:?}", needs.options);
+        }
     }
 
     #[test]

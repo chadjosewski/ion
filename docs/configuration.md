@@ -334,11 +334,11 @@ them. For llama-server (the list is that of b12110):
 
 | Option | What it allows |
 | --- | --- |
-| `--tools`, `--agent` (`-ag`) | The tools named, or all: run programs, change files, read files. `--agent` also turns on the MCP proxy. |
-| `--tools-runtime` | Where the tools run: this computer, a container or another computer. Asked only while a tool is on. |
+| `--tools`, `--agent` (`-ag`) | The tools named, or all: run programs, change files, read files. They act on this computer, and also in any running Docker or Podman container, or on any computer your SSH keys open, that a request names (header `x-tool-runtime`). `--agent` also turns on the MCP proxy. |
+| `--tools-runtime` | Where the tools run when a request names no place: a container or another computer. It keeps no request from naming another. Asked only while a tool is on. |
 | `--mcp-servers-config`, `--mcp-servers-json` | Starts the programs named there, for the model and every client to use. |
 | `--ui-mcp-proxy` (`--webui-mcp-proxy`) | Every client can reach other servers through this computer. |
-| `--connect`, `--connect-code` | Opens the server to other computers over the internet, to whoever has the code. |
+| `--connect`, `--connect-code` | Opens the server to other computers over the internet, to whoever has the code: yours, or one that llama-server makes at each start and writes to its log. |
 | `--media-path`, `--path` | Every client can have the pictures, sound and video in that folder read, or read its files. |
 | `--slot-save-path` | Every client can write files into that folder. |
 

@@ -105,10 +105,11 @@ components and their licenses.
   environment set in Settings is trusted as given.
 - **Options you confirmed.** A server with tools, MCP servers or a shared folder
   does what the option allows for everyone who can reach it and has the key, and
-  a text the model reads can make it use a tool. ion does not limit, watch or
-  record that. It notices a changed `--mcp-servers-config` file, not a changed
-  program the file names, nor an option of this kind that is newer than its list
-  (llama-server b12110). With `--connect`, llama-server prints the code others
+  a text the model reads can make it use a tool. A request can also send a tool
+  to a running container or to a computer that your SSH keys open. ion does not
+  limit, watch or record any of that. It notices a changed
+  `--mcp-servers-config` file, not a changed program the file names, nor an
+  option of this kind that is newer than its list (llama-server b12110). With `--connect`, llama-server prints the code others
   connect with, and it is then in `autostart.log` and the server log.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one
   commit and checks them against the hashes Hugging Face lists. That detects
