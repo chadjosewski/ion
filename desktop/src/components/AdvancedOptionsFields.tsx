@@ -28,7 +28,7 @@ const machineDependent = new Set<Key>([
 /** The thinking limit's help. An engine build without a Thinking switch (`hasSwitch`) is not sent to
  *  it, and one that takes only -1 and 0 (`onlyOffOrNone`) uses 0 as that switch. */
 function limitHelp(hasSwitch: boolean, onlyOffOrNone: boolean): string {
-  const zero = `0 should end thinking at once, but some models ignore it or think in their answer instead${hasSwitch ? "; to avoid thinking, set Thinking to Off" : ""}.`;
+  const zero = `0 should end thinking at once, but some models ignore it or think in their answer instead${hasSwitch ? "; to avoid thinking, set Thinking to Off, or this to 1 if the model ignores Off" : ""}.`;
   return onlyOffOrNone
     ? "This engine build takes only 0 or -1 here. 0 asks the model not to think. Some older builds follow 0 only with --jinja in Extra arguments. -1 is no limit. Blank changes nothing: the engine sets no limit. It does nothing for a model that cannot think, and some models think even with 0. Clients can override this per request."
     : `The most tokens the model may think for before it must answer. It does nothing for a model that does not think. Blank changes nothing: the engine sets no limit. -1 is no limit. ${zero} Thinking also counts towards Max tokens. Clients can override this per request.`;
