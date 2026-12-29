@@ -755,6 +755,7 @@ mod tests {
                 &["--tools-runtime=", "--tools=get_info", "--tools=read_file"][..],
             ),
             (&["--tools", "read_file,\"all\""], &[HERE, EVERY_TOOL]),
+            (&["--tools=read_file"], &[HERE, "--tools=read_file"]),
             (&["-ag"], &[HERE, EVERY_TOOL, "--ui-mcp-proxy"]),
             (&["--agent"], &[HERE, EVERY_TOOL, "--ui-mcp-proxy"]),
             (&["--ui_mcp_proxy"], &["--ui-mcp-proxy"]),

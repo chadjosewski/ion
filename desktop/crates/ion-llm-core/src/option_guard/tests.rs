@@ -316,3 +316,31 @@ fn the_note_beside_settings_names_what_its_own_text_turns_on() {
     assert_eq!(turned_on_by("--tools get_datetime --no-agent"), [""; 0]);
     assert_eq!(turned_on_by("--tools \"get"), [""; 0]);
 }
+
+/// On a Mac the one option is found in Settings and in the setup, each named
+/// as its place, and in the text beside Settings' field.
+#[cfg(target_os = "macos")]
+#[test]
+fn code_from_a_model_folder_is_asked_about_wherever_it_is_set() {
+    let (_dir, root) = crate::paths::root_tests::temp_root("option-guard-mlx");
+    let settings = root.config_dir().unwrap().join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let mut config: ServerConfig = serde_json::from_value(serde_json::json!({
+        "model_path": "m", "host": "127.0.0.1", "port": 8080
+    }))
+    .unwrap();
+    std::fs::write(&settings, r#"{"extra_args":"--trust-remote-code"}"#).unwrap();
+    let needs = needs_of(&root, &config).unwrap();
+    assert_eq!(needs.names(), ["--trust-remote-code"]);
+    assert_eq!(needs.options[0].place, "Extra arguments in Settings");
+    std::fs::write(&settings, "{}").unwrap();
+    assert_eq!(needs_of(&root, &config).unwrap(), Needs::default());
+    config.extra_args = Some("--temp 0.5 --trust-remote-code".into());
+    let needs = needs_of(&root, &config).unwrap();
+    assert_eq!(needs.options[0].place, "Extra arguments of this setup");
+    assert_eq!(
+        turned_on_by("--temp 1 --trust-remote-code"),
+        ["--trust-remote-code"]
+    );
+    assert!(turned_on_by("--temp 1").is_empty());
+}
