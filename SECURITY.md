@@ -101,10 +101,15 @@ components and their licenses.
     with mlx-lm before 0.32. The version ion recommends, 0.31.2, is one of
     these. With `--trust-remote-code` in Extra arguments it can run with every
     version. Keep only model folders whose source you trust.
+  - Starting without downloads does not stop the engine from fetching pictures.
+    Some versions of mlx-lm newer than the recommended one (seen in 0.32.2, not
+    in 0.31.2) fetch the web address of a picture that a chat request names,
+    from the internet or from your own network. That runs no code.
 - **Web pages that use a loopback MLX engine without reading its answers.** The
   limit on web pages is kept by the browser, on the answers: where the browser
   lets a page you visit send a request at all, the engine carries it out. That
-  costs time and power, and the request can name another model, as said above.
+  costs time and power, and the request can name another model or, with some
+  newer versions of mlx-lm, the web address of a picture, as said above.
 - **Web pages that point their own name at this computer** (DNS rebinding).
   To the browser such a page and a loopback MLX engine then have one address,
   so the page can read the answers. MLX does not check the name it is called

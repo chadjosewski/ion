@@ -390,11 +390,17 @@ in ion are not affected.
   adapters.
 - `HF_HUB_OFFLINE=0` in ion's environment has no effect, although the server's own
   error message suggests it. There is no setting that allows the downloads.
+- With `--trust-remote-code` in Extra arguments, tokenizer code that a model takes
+  from another repository must already be in the Hugging Face cache. Otherwise the
+  start does not succeed, and the server's error speaks of a failed connection.
+- This does not cover pictures. Some versions of mlx-lm newer than the recommended
+  one (seen in 0.32.2, not in 0.31.2) fetch the web address of a picture that a
+  chat request names.
 
-A start says so when this changes something you set up: a `--draft-model` that is
-no folder on this computer, `HF_HUB_OFFLINE` turned off, or ModelScope turned on.
-The line is in the server log after a start from Home, and in ion's log after a
-start at sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
+ion adds a line to the log for three of these: a `--draft-model` that is no folder
+on this computer, `HF_HUB_OFFLINE` turned off, and ModelScope turned on. The line
+is in the server log after a start from Home, and in ion's log after a start at
+sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
 
 ## Web pages that may read the answers
 

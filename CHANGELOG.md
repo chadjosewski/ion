@@ -89,7 +89,8 @@ All notable changes to ion are recorded here. The format follows
   - A client that names another model now gets an error unless that model is on
     the disk. Download it in ion, then give the client its folder.
   - A `--draft-model` in Extra arguments must be a folder, or be in the Hugging
-    Face cache already.
+    Face cache already. With `--trust-remote-code`, so must tokenizer code that
+    a model takes from another repository.
   - A model that is already on the disk is still loaded when a request names it,
     and its Python code can still run with mlx-lm before 0.32. Keep only
     model folders whose source you trust.
