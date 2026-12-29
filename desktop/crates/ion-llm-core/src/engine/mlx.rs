@@ -183,21 +183,28 @@ impl InferenceEngine for Mlx {
                 None,
             ),
         ];
+        let mut catalog = None;
         if let Some(options) = config
             .advanced
             .as_deref()
             .filter(|o| **o != super::advanced::AdvancedOptions::default())
         {
-            let catalog = advanced_catalog(&venv_python)?;
-            let words = options.words(&catalog, [&settings_extra, &launch_extra])?;
+            let catalog = catalog.insert(advanced_catalog(&venv_python)?);
+            let words = options.words(catalog, [&settings_extra, &launch_extra])?;
             groups.push(group(Provenance::Launch, words, None));
         }
         let mut pages_warning = None;
         if !origins::mlx_sets(&settings_extra) && !origins::mlx_sets(&launch_extra) {
             let shadow = std::env::var_os("PYTHONPATH");
+            // The typed options have read `--help` for this launch already.
+            let known = catalog.map(|catalog| catalog.lists_allowed_origins);
             let takes = origins::mlx_takes(&venv_python, shadow.as_deref(), || {
-                let catalog = advanced_catalog(&venv_python).ok()?;
-                Some(catalog.lists_allowed_origins)
+                static LAST: origins::Listed = origins::Listed::new(None);
+                let now = std::time::Instant::now;
+                origins::listed_for_a_while(&LAST, &venv_python, known, now, || {
+                    let catalog = advanced_catalog(&venv_python).ok()?;
+                    Some(catalog.lists_allowed_origins)
+                })
             });
             let named = settings.allowed_web_pages.as_deref();
             let port = config.port;

@@ -16,6 +16,8 @@
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::launch::{as_read, ArgGroup};
 use super::option_grammar::OptionGrammar;
@@ -308,6 +310,36 @@ pub(crate) fn mlx_takes(
     } else {
         listed()
     }
+}
+
+/// The last answer of an mlx-lm's `--help` (`listed_for_a_while`): for which
+/// Python, and when it came.
+pub(crate) type Listed = Mutex<Option<(PathBuf, Option<bool>, Instant)>>;
+
+/// How long such an answer is used again.
+const LISTED_LIFETIME: Duration = Duration::from_secs(30);
+
+/// What the `--help` of `python`'s mlx-lm says: as this launch has already
+/// read it (`known`), as it was in `last` for `LISTED_LIFETIME`, also when it
+/// failed, or as `read` gives it. It imports MLX, and Home checks a launch
+/// after every change. It is kept no longer, since where `mlx_takes` has to
+/// ask it no single file tells that the mlx-lm changed.
+pub(crate) fn listed_for_a_while(
+    last: &Listed,
+    python: &Path,
+    known: Option<bool>,
+    now: impl Fn() -> Instant,
+    read: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if let (None, Some((of, answer, at))) = (known, last.as_ref()) {
+        if of == python && now().saturating_duration_since(*at) < LISTED_LIFETIME {
+            return *answer;
+        }
+    }
+    let answer = known.or_else(read);
+    *last = Some((python.to_owned(), answer, now()));
+    answer
 }
 
 #[cfg(test)]
@@ -628,6 +660,46 @@ mod tests {
         // Two Python versions: only the probe knows which one runs.
         place("python3.13", old);
         assert_eq!(mlx_takes(&python, None, || Some(false)), Some(false));
+    }
+
+    #[test]
+    fn an_answer_of_mlx_help_is_used_again_for_a_while_and_for_the_same_python() {
+        use std::cell::Cell;
+        let (last, clock, reads) = (Listed::default(), Cell::new(Instant::now()), Cell::new(0));
+        let ask = |python: &str, answer: Option<bool>| {
+            listed_for_a_while(
+                &last,
+                Path::new(python),
+                None,
+                || clock.get(),
+                || {
+                    reads.set(reads.get() + 1);
+                    // It counts from the answer on, and reading takes a while.
+                    clock.set(clock.get() + Duration::from_secs(10));
+                    answer
+                },
+            )
+        };
+        let later = |seconds| clock.set(clock.get() + Duration::from_secs(seconds));
+        // Also a failed one.
+        for answer in [Some(true), None] {
+            reads.set(0);
+            assert_eq!(ask("a/python", answer), answer);
+            later(29);
+            assert_eq!(ask("a/python", Some(false)), answer);
+            assert_eq!(reads.get(), 1);
+            later(1);
+            assert_eq!(ask("a/python", Some(false)), Some(false));
+            assert_eq!(ask("b/python", Some(true)), Some(true));
+            assert_eq!(reads.get(), 3);
+        }
+        // What the launch has read itself is newer, and is used from then on.
+        let known = |known| {
+            let read = || panic!("--help ran a second time for one launch");
+            listed_for_a_while(&last, Path::new("b/python"), known, || clock.get(), read)
+        };
+        assert_eq!(known(Some(false)), Some(false));
+        assert_eq!(known(None), Some(false));
     }
 
     #[test]
