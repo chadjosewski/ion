@@ -182,6 +182,13 @@ it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why
   expect(input.getAttribute("aria-invalid")).toBe("false");
   expect(saveButton().disabled).toBe(false);
 
+  // A check that fails says so; the save checks again, so it is not held up.
+  vi.mocked(api.checkWebPages).mockRejectedValueOnce({ error: { code: "internal", message: "The check failed.", retryable: false } });
+  await type("http://localhost:30");
+  expect(said()).toEqual(["Not checked: The check failed."]);
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+  expect(saveButton().disabled).toBe(false);
+
   await type("http://localhost:3000");
   expect(said()).toEqual([WEB_PAGES_HINT]);
   expect(saveButton().disabled).toBe(false);

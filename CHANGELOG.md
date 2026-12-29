@@ -23,11 +23,11 @@ All notable changes to ion are recorded here. The format follows
   - A desktop app or an extension that sends an `Origin` of its own, such as
     `app://…` or `tauri://localhost`. Settings takes only `http` and `https`
     addresses, so give the engine's option in Extra arguments.
-  - With llama-server b12311 and later, any client that reaches the server on
-    this computer under another name, such as the computer's own name or that
-    of a reverse proxy. Name the address the client opens in Settings, for
-    example `http://<that name>:8080`, or `https://<that name>` for a proxy with
-    HTTPS on its usual port.
+  - With llama-server b12311 and later, a client whose requests arrive on a
+    loopback address (`127.0.0.1`) under another name, such as the computer's
+    own name or that of a reverse proxy. In Settings, name the address the
+    client opens, for example `http://<that name>:8080`, or
+    `https://<that name>` for a proxy with HTTPS on its usual port.
 
   A llama-server before b12963, so also the recommended b12110, takes only one
   address: with more, none of the pages can read the answers. While
