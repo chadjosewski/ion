@@ -288,8 +288,18 @@ llama.cpp b12110.
   (`--fit`). ion itself neither measures it nor says that a setup fits. With a
   launch policy extension that checks the fit, that answer is the extension's,
   and only it can say whether the picture file is counted.
-- A delete names the setups that use the picture file and waits while a server
-  uses it. Deleting a model leaves projectors named `mmproj…` in its folder.
+- A projector with `mmproj` in its name is not listed as a model, so ion offers
+  no delete for it. One with another name is listed; its delete names the setups
+  that use it and waits while a server uses it. Deleting a model leaves the
+  projectors in its folder.
+
+Pictures come from whoever can use the server. ion checks none of them; the
+engine reads them. An address in a request (`http://` or `https://`) makes the
+server fetch it, at most 10 MB in 10 seconds, also from your own network. Data
+that it cannot read as a picture goes to `ffprobe`, when that program is
+installed. A request cannot name a file on this computer: llama-server refuses
+that without `--media-path`, which ion does not offer. Leave it out of Extra
+arguments, and let only people you trust use such a server.
 
 ### Downloading the picture file
 
@@ -319,14 +329,10 @@ step.
 - When the installed model has a newer version, **Only the picture file** leaves
   the model as it is.
 - Downloading changes no setup. Pictures stay off until a setup names the file.
-
-Pictures come from whoever can use the server. ion checks none of them; the
-engine reads them. An address in a request (`http://` or `https://`) makes the
-server fetch it, at most 10 MB in 10 seconds, also from your own network. Data
-that it cannot read as a picture goes to `ffprobe`, when that program is
-installed. A request cannot name a file on this computer: llama-server refuses
-that without `--media-path`, which ion does not offer. Leave it out of Extra
-arguments, and let only people you trust use such a server.
+- While the picture file is only partly downloaded, **Your models** lists it as an
+  incomplete vision projector, which can be deleted there. A whole one is not
+  listed. It stays, with its folder, when the models there are deleted; remove it
+  by hand when you no longer need it.
 
 ## Extra arguments
 
