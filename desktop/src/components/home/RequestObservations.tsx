@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type ObservedRequestSlot } from "../../api/tauri";
+import { api, type LaunchRecord, type ObservedRequestSlot } from "../../api/tauri";
+import { REPEATED_TEXT } from "../../lib/fieldLabels";
 import { useShortWindow } from "../../lib/shortWindow";
 import { FullText } from "../ui/FullText";
 
@@ -15,6 +16,16 @@ function stateText(state: ObservedRequestSlot["state"]): string {
   return state === "active" ? "Active request" : state === "previous" ? "Previous request (idle)" : "Unused — no request values";
 }
 
+/** Whether a server was started with Repeated text on, whatever its setup says now. */
+export function asksForRepeatedText(launch: LaunchRecord | null | undefined): boolean {
+  return launch?.args.some(({ words }) => words.some((word, at) => word === "--spec-type" && words[at + 1] === REPEATED_TEXT)) ?? false;
+}
+
+/** What the engine says about Repeated text: it can start without it and only write that to its log. */
+function repeatedTextLine(uses: boolean | null | undefined): string {
+  return uses == null ? "Repeated text: not known" : uses ? "Repeated text: on" : "Repeated text: engine runs without it";
+}
+
 /** The slot shown: the chosen one while the server still reports it, else the first active slot,
  *  else the first idle slot with a previous request, else the first slot. */
 export function shownSlot(slots: ObservedRequestSlot[], chosen: number | null): ObservedRequestSlot | null {
@@ -25,8 +36,9 @@ export function shownSlot(slots: ObservedRequestSlot[], chosen: number | null): 
 }
 
 /** The running server's request values, one slot at a time: the height stays the same however
- *  many slots the server has, so the Live tab fits its box without scrolling. */
-export function RequestObservations({ serverId }: { serverId: number }) {
+ *  many slots the server has, so the Live tab fits its box without scrolling. With `repeatedText`,
+ *  a server started with that choice, the line with Refresh says whether the engine uses it. */
+export function RequestObservations({ serverId, repeatedText = false }: { serverId: number; repeatedText?: boolean }) {
   const short = useShortWindow();
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -51,6 +63,7 @@ export function RequestObservations({ serverId }: { serverId: number }) {
   const unavailable = shown?.error ?? (result?.status === "unavailable" ? result.reason : null);
   const slots = result?.status === "available" ? result.slots : [];
   const slot = shownSlot(slots, chosen);
+  const speedUp = repeatedText && shown ? repeatedTextLine(result?.status === "available" ? result.speculative : null) : null;
   const slotLine = slot && `Slot ${slot.id}: ${stateText(slot.state)} · Context size: ${slot.context_size} tokens`;
   return <details open={open} onToggle={event => {
     const nextOpen = event.currentTarget.open;
@@ -70,6 +83,7 @@ export function RequestObservations({ serverId }: { serverId: number }) {
           {slots.map(item => <option key={item.id} value={item.id}>Slot {item.id}: {stateText(item.state)}</option>)}
         </select>}
         {slots.length > 1 && <span className="shrink-0 text-zinc-500">{slots.length} slots</span>}
+        {speedUp && <span role="status" className={`shrink-0 ${result?.status === "available" && result.speculative === false ? "text-orange-300" : ""}`}>{speedUp}</span>}
       </div>
       {!shown && <p role="status">Reading request values…</p>}
       {unavailable && <p role="status" title={`Request values unavailable: ${unavailable}`} className="line-clamp-2">Request values unavailable: {unavailable}</p>}

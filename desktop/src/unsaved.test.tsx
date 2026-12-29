@@ -32,6 +32,12 @@ it("names the thinking options after Generation's other fields, a limit of 0 too
   expect(fieldPlace("advanced-reasoning_budget")).toEqual({ tab: "generation", label: "Thinking limit (tokens)" });
 });
 
+it("names Repeated text with Runtime's fields", () => {
+  expect(unsavedChanges(config, { ...config, advanced: { spec_type: "ngram-mod", seed: 1, load_mode: "mmap" } }))
+    .toEqual(["Load mode", "Repeated text", "Seed"]);
+  expect(fieldPlace("advanced-spec_type")).toEqual({ tab: "runtime", label: "Repeated text" });
+});
+
 it("counts a value set and then cleared again as no change", () => {
   const blankish: ServerConfig = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, preset_id: "p1", advanced: {}, extra_args: "", extensions: { "example.policy": {} } };
   expect(unsavedChanges(config, blankish)).toEqual([]);
