@@ -140,7 +140,8 @@ fn names_an_address(file: &Path) -> bool {
 fn another_model(resolved: &Resolved, prepared: &PreparedLaunch) -> bool {
     let command = prepared.command.as_std();
     command.get_args().any(|word| {
-        word == "--override-kv" || super::moe::alternate_model_source(&word.to_string_lossy())
+        let word = super::launch::as_read(&word.to_string_lossy());
+        word == "--override-kv" || super::moe::alternate_model_source(&word)
     }) || resolved.inherited.iter().any(|(name, value)| {
         !value.is_empty()
             && super::moe::ALTERNATE_MODEL_VARIABLES

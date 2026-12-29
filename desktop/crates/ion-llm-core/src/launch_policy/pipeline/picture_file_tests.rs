@@ -82,6 +82,16 @@ async fn a_picture_file_is_not_compared_with_a_model_the_launch_may_replace_or_c
         "--override-kv".into(),
         "gemma3.embedding_length=int:4".into(),
     ]);
+    // llama.cpp reads `_` as `-` in an option's name.
+    let mut by_option_with_underscore = plain.clone();
+    by_option_with_underscore.groups[2]
+        .words
+        .extend(["--hf_repo".into(), "a/b".into()]);
+    let mut by_metadata_with_underscore = plain.clone();
+    by_metadata_with_underscore.groups[2].words.extend([
+        "--override_kv".into(),
+        "gemma3.embedding_length=int:4".into(),
+    ]);
     let mut by_variable = plain.clone();
     by_variable
         .inherited
@@ -92,6 +102,8 @@ async fn a_picture_file_is_not_compared_with_a_model_the_launch_may_replace_or_c
         (plain, true),
         (by_option, false),
         (by_metadata, false),
+        (by_option_with_underscore, false),
+        (by_metadata_with_underscore, false),
         (by_variable, false),
         (by_file, false),
     ] {
