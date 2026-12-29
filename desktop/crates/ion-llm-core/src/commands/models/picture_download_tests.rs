@@ -651,11 +651,12 @@ async fn a_picture_file_with_the_quants_tag_is_offered_and_not_taken_for_a_weigh
     outcome.unwrap();
     assert_eq!(hub.take_fetched(), [OTHER, "README.md", half]);
     assert_eq!(paired(&home, OTHER), Some(at(&home, half)));
-    // Alone with the tag it is what the quant selects, as before.
+    // Alone with the tag it is no model, and nothing is fetched as one.
     hub.remove(OTHER);
     let outcome = download(&hub, &home, &sink, "Q8_0", Some(&PictureChoice::Ask)).await;
-    assert!(!already_present(&outcome.unwrap()));
-    assert_eq!(hub.take_fetched(), [tagged]);
+    let error = outcome.unwrap_err().to_string();
+    assert!(error.contains("No .gguf files matching Q8_0"), "{error}");
+    assert!(hub.take_fetched().is_empty());
 }
 
 /// The name and state of each row of the model list.

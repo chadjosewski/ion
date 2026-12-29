@@ -2975,6 +2975,8 @@ mod tests {
         write("cut-mmproj-f16.gguf", &projector(8)[..40]);
         write("S-mmproj-00001-of-00002.gguf", &projector(8));
         write("S-mmproj-00002-of-00002.gguf.part", b"GGUF");
+        write("one-mmproj-00001-of-00001.gguf", &projector(8));
+        write("one-mmproj-00001-of-00001.gguf.part", b"GGUF");
         let mut all: Vec<(String, Option<String>)> = LlamaCpp::discover_all(dir.path())
             .unwrap()
             .into_iter()
@@ -2989,6 +2991,10 @@ mod tests {
                 row("M.mmproj-f16", Some("vision projector, download cut off")),
                 row("S-mmproj", Some("missing shard 2 of 2")),
                 row("cut-mmproj-f16", None),
+                row(
+                    "one-mmproj-00001-of-00001",
+                    Some("vision projector, download cut off")
+                ),
                 row("without-mmproj-Q4_K_M", None),
             ]
         );

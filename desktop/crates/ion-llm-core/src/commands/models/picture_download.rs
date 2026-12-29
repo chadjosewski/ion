@@ -78,12 +78,12 @@ pub enum PictureState {
 }
 
 /// Takes the picture files out of what a quant selects and gives all of the
-/// repository's. A split one is left out: no engine loads it. Where the quant
-/// selects nothing else, what it selects stays.
+/// repository's. A split one is left out: no engine loads it. None when the
+/// quant selects no model: a picture file alone is none.
 pub(super) fn take_out<'a>(
     tree: &'a [HfTreeEntry],
     selected: &mut Vec<&'a HfTreeEntry>,
-) -> Vec<&'a HfTreeEntry> {
+) -> Option<Vec<&'a HfTreeEntry>> {
     let name = |entry: &HfTreeEntry| {
         let path = &entry.path;
         path.rsplit('/').next().unwrap_or(path).to_string()
@@ -91,14 +91,16 @@ pub(super) fn take_out<'a>(
     let is_picture = |entry: &HfTreeEntry| is_named_picture_file(&name(entry));
     let is_gguf = |entry: &HfTreeEntry| entry.path.to_ascii_lowercase().ends_with(".gguf");
     if !selected.iter().any(|e| is_gguf(e) && !is_picture(e)) {
-        return Vec::new();
+        return None;
     }
     selected.retain(|entry| !is_picture(entry));
-    tree.iter()
+    let pictures = tree
+        .iter()
         .filter(|entry| entry.entry_type == "file" && is_picture(entry))
         .filter(|entry| entry.size.is_some_and(|size| size > 0))
         .filter(|entry| split_shard(&name(entry)).is_none_or(|shard| shard.total == 1))
-        .collect()
+        .collect();
+    Some(pictures)
 }
 
 /// The picture files a download can offer, as they would be fetched.
