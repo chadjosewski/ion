@@ -218,6 +218,102 @@ llama-server's `--help`, or mlx-lm's own code, to find out. An engine without
 the option, or one ion cannot read, starts without a limit, and ion's log and
 the server log say so.
 
+## Claude Code and Codex CLI with a local model
+
+llama-server also answers the requests of two coding clients: Claude Code
+(`/v1/messages`) and Codex CLI (`/v1/responses`). ion adds nothing for this and
+writes no file of theirs; you set the client up yourself. It works with
+llama.cpp only: the MLX server ion uses on a Mac (mlx-lm 0.31.2) does not have
+these addresses.
+
+Tried on Windows on 2026-12-28 with llama-server b12110, Claude Code 2.1.358 and
+Codex CLI 0.179.0, each with one-off commands (`claude -p`, `codex exec`): a
+plain answer, a streamed answer, and a tool call that wrote a file. Longer
+sessions and the interactive screens were not tried. llama.cpp makes no strong
+claim that these addresses match the originals, so another version of the client
+or the engine may behave differently.
+
+You need:
+
+- **A model that can use tools.** The clients act only through tool calls. With a
+  very small model, plain answers worked, but many tool calls were wrong.
+- **A large context.** Before your first word, Claude Code sends about 13,000
+  tokens of its own instructions and Codex about 8,000. ion's Windows default,
+  16,384, was enough for one small task; for real work set **Context size** much
+  higher if the model and your memory allow it. When it is too small, the client
+  shows `exceeds the available context size`.
+- **The engine API key.** Start the server, then choose **Copy API key** in
+  Home's server panel. In the examples below, paste it in place of `<key>`. They
+  put it in a variable that lasts until you close the terminal.
+
+Use the port your server runs on in place of `8080`. The model name can be
+anything, `local` here: llama-server answers with the model it has loaded. Both
+clients warn that they do not know the name; they worked all the same.
+
+Neither client needed a login or the internet: in the trial they could reach
+only the server on this computer. To stop their own update checks and usage
+statistics, set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to `1` for Claude
+Code, and `check_for_update_on_startup = false` and, under `[analytics]`,
+`enabled = false` in Codex's `config.toml`.
+
+### Claude Code
+
+In PowerShell:
+
+```powershell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8080"
+$env:ANTHROPIC_AUTH_TOKEN = "<key>"
+$env:ANTHROPIC_MODEL = "local"
+$env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "40960"
+$env:CLAUDE_CODE_MAX_OUTPUT_TOKENS = "4096"
+claude -p "What is the capital of France?"
+```
+
+In a Linux shell, write each as `export ANTHROPIC_BASE_URL=http://127.0.0.1:8080`.
+
+- The address has no `/v1` at the end.
+- Set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the server's Context size. Without it
+  Claude Code takes an unknown model to have room for a million tokens.
+- Claude Code keeps room for an answer of up to 32,000 tokens. With a context of
+  40,960 it therefore began to shorten the conversation after two steps;
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS` at 4,096 stopped that.
+- `ANTHROPIC_API_KEY` in place of `ANTHROPIC_AUTH_TOKEN` works too.
+- With a wrong key it tries again for about three minutes, then says
+  `API Error: 401 Invalid API Key`.
+
+### Codex CLI
+
+Codex reads a server's address from a file. A profile keeps your other settings
+as they are: create `ion.config.toml` in Codex's folder (`~/.codex`, on Windows
+`%USERPROFILE%\.codex`) with
+
+```toml
+model = "local"
+model_provider = "ion"
+model_context_window = 40960
+
+[model_providers.ion]
+name = "ion"
+base_url = "http://127.0.0.1:8080/v1"
+env_key = "ION_API_KEY"
+```
+
+and start Codex with that profile:
+
+```powershell
+$env:ION_API_KEY = "<key>"
+codex exec --profile ion "What is the capital of France?"
+```
+
+- The address ends in `/v1`.
+- Set `model_context_window` to the server's Context size.
+- `env_key` is the name of the variable that holds the key, not the key.
+- Outside a Git repository, `codex exec` also needs `--skip-git-repo-check`.
+- llama-server leaves out Codex's web search and its grouped tools, among them
+  the ones for subagents, so the model cannot use them.
+- With a wrong key it tries five more times, then says
+  `401 Unauthorized: Invalid API Key`.
+
 ## Usage figures for monitoring tools
 
 llama-server can report how much it is used and how fast it answers: counts of
@@ -230,9 +326,8 @@ Turn on **Settings → Server defaults → Usage figures**, save, and start the
 server again. It applies to every llama-server ion starts, at sign-in too. ion
 then passes `--metrics`, unless your Extra arguments already give it or the
 engine's `--help` does not list it; in the second case the server starts
-without the figures, and after a start from Home the server log says so. It is
-off by default, and MLX
-has no such figures.
+without the figures, and after a start from Home the server log says so. The
+switch is off by default, and MLX has no such figures.
 
 Reading them needs the engine API key, as `Authorization: Bearer <key>`, like
 every other request; without it the server answers 401. **Copy API key** in
