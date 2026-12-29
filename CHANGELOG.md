@@ -26,6 +26,10 @@ All notable changes to ion are recorded here. The format follows
   projector) when the repository has one for it: with its size, before anything starts, and also later
   for a model that is already there. Downloading it does not turn pictures on.
   See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
+- Deleting the last model of a folder that ion downloaded offers to delete the
+  picture file ion downloaded there too, with its size. It stays unless you tick
+  it, and the question names the presets that use it. See
+  [Deleting the picture file](docs/configuration.md#deleting-the-picture-file).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
