@@ -176,7 +176,8 @@ whose server, not its page, calls the engine there. These need to be allowed:
   Debian and Ubuntu resolve to `127.0.1.1`, the name of a reverse proxy that
   passes it on, or the name a container has for this computer. In Settings, name
   the address the client opens: `http://<that name>:8080`, for example, or
-  `https://<that name>`, with no port, for a proxy with HTTPS on port 443.
+  `https://<that name>`, with no port, for a proxy with HTTPS on port 443. A
+  proxy on another port must pass that port on in the `Host` header too.
 
 To allow an address, name it in **Settings → Server defaults → Allowed web
 pages**, for example `http://localhost:3000`, and start the server again. It
@@ -251,8 +252,9 @@ You need:
   variable that lasts until you close the terminal. Do not type or paste the key
   itself into a command: PowerShell and Linux shells keep most of what you enter
   in a history file, and the key stays the same from one start to the next. If
-  your Extra arguments give the server another key, ion's does not work: read
-  yours from its file in the same way.
+  your Extra arguments give the server another key, ion's does not work. Read
+  the file you name with `--api-key-file` in the same way; put a key that you
+  give with `--api-key` in such a file first.
 
 **Copy API key** in Home's server panel, while a server runs, puts the same key
 on the clipboard, for a client that asks for it in a window of its own. A

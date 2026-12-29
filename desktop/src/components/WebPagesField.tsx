@@ -8,10 +8,11 @@ export const WEB_PAGES_HINT = "No other page can read the answers unless named h
 
 /** The web pages that may read the engine's answers, as one line of addresses.
  *  The backend says why a value cannot be saved; when it fails to answer, the
- *  note says so and the save still checks. The explanation shares the label's line, so the field is
- *  as high as the ones beside it; a note about addresses that can be saved takes
- *  its place, as the page may show a save's conflicts meanwhile. Only a problem
- *  takes a line under it (up to two in a taller window), the whole text on focus. */
+ *  note says so and the save still checks. The explanation shares the label's
+ *  line, so the field is as high as the ones beside it; a note about addresses
+ *  that can be saved takes its place, as the page may show a save's conflicts
+ *  meanwhile. Only a problem takes a line under it (up to two in a taller
+ *  window), the whole text on focus. */
 export function WebPagesField({ id, value, onChange, onValidity }: {
   id: string;
   value: string | null;
