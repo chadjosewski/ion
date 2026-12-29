@@ -44,6 +44,8 @@ mod context_pool_tests;
 #[cfg(test)]
 mod model_name_tests;
 #[cfg(test)]
+mod picture_file_tests;
+#[cfg(test)]
 mod thinking_tests;
 
 /// The most proposals one advisor's answer, and all the advisors' answers
@@ -873,6 +875,10 @@ async fn proposed_launch(
     // A save is for any computer; the engine's files are this one's.
     if request.purpose != Purpose::Save {
         crate::engine::model_name::validate(resolved, &request.config, deadline).await?;
+    }
+    if request.purpose != Purpose::Save {
+        crate::engine::picture_file::validate(resolved, &prepared, &request.config, deadline)
+            .await?;
     }
     crate::engine::advanced::validate_placement_command(resolved, &prepared).map_err(|error| {
         let text = error.to_string();

@@ -837,10 +837,11 @@ pub(crate) async fn check_config(
 /// list: its devices, its environment or the engine's own files.
 fn requires_launch_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
     purpose != Purpose::Save
-        && config
-            .advanced
-            .as_deref()
-            .is_some_and(|options| options.needs_placement_check() || options.model_alias.is_some())
+        && config.advanced.as_deref().is_some_and(|options| {
+            options.needs_placement_check()
+                || options.model_alias.is_some()
+                || options.mmproj.is_some()
+        })
 }
 
 /// `check_config`, also returning what the desktop shows beside the
@@ -3035,6 +3036,7 @@ mod tests {
             serde_json::json!({"cache_type_v":"q8_0"}),
             serde_json::json!({"flash_attention":"off"}),
             serde_json::json!({"model_alias":"x"}),
+            serde_json::json!({"mmproj":"x"}),
         ] {
             config.advanced = Some(Box::new(serde_json::from_value(field).unwrap()));
             assert!(requires_launch_resolution(&config, Purpose::Check));

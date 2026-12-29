@@ -74,6 +74,14 @@ pub struct AdvancedOptions {
     /// The most tokens it may think for; -1 is no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_budget: Option<i32>,
+    /// The full path of the picture file (multimodal projector) that belongs
+    /// to the model, which lets clients send it pictures. Blank is none.
+    #[serde(
+        default,
+        deserialize_with = "super::model_name::given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mmproj: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -220,6 +228,7 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("model_alias", "--alias"),
     ("reasoning", "--reasoning"),
     ("reasoning_budget", "--reasoning-budget"),
+    ("mmproj", "--mmproj"),
 ];
 
 fn invalid(field: &str, message: &str) -> IonError {
@@ -763,6 +772,7 @@ impl AdvancedOptions {
                     if param.aliases.contains(flag)
                         || (key == "load_mode" && load_option(flag))
                         || (key == "cpu_moe" && tensor_override_option(catalog, flag))
+                        || (key == "mmproj" && super::picture_file::source_option(flag))
                     {
                         return Err(invalid(
                             key,
@@ -925,6 +935,10 @@ impl AdvancedOptions {
         }
         if let Some(limit) = self.reasoning_budget {
             add("reasoning_budget", limit.to_string(), limit >= -1)?;
+        }
+        if let Some(file) = &self.mmproj {
+            super::picture_file::check(file).map_err(|why| invalid("mmproj", why))?;
+            add("mmproj", file.clone(), true)?;
         }
         if let Some(grammar) = &catalog.llama_grammar {
             let ordered = words
@@ -1776,7 +1790,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 26);
+        assert_eq!(catalog.fields.len(), 27);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
@@ -2111,6 +2125,78 @@ mod tests {
         ] {
             assert!(options.words(&catalog, [&extra, &[]]).is_ok(), "{extra:?}");
         }
+    }
+
+    #[test]
+    fn a_picture_file_is_passed_as_it_is_and_refused_beside_another_source_of_one() {
+        let catalog = llama_catalog(HELP);
+        let file = std::env::temp_dir()
+            .join("a folder")
+            .join("mmproj, x=1.gguf")
+            .to_string_lossy()
+            .into_owned();
+        let options: AdvancedOptions =
+            serde_json::from_value(serde_json::json!({ "mmproj": file })).unwrap();
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            ["--mmproj", file.as_str()]
+        );
+        assert_eq!(
+            AdvancedOptions::default()
+                .words(&catalog, [&[], &[]])
+                .unwrap(),
+            [""; 0]
+        );
+        let lists = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for extra in [
+            &["--mmproj", "/m/p.gguf"][..],
+            &["-mm", "/m/p.gguf"],
+            &["--mmproj=/m/p.gguf"],
+            &["--mmproj-url", "https://h.invalid/x"],
+            &["--mmproj_url", "https://h.invalid/x"],
+            &["-mmu", "https://h.invalid/x"],
+            &["--mmproj-auto"],
+            &["--no-mmproj"],
+            &["--no-mmproj-auto"],
+        ] {
+            let extra = lists(extra);
+            for (lists, source) in [
+                ([extra.as_slice(), &[][..]], "Settings"),
+                ([&[][..], extra.as_slice()], "this launch"),
+            ] {
+                let error = options.words(&catalog, lists).unwrap_err().to_string();
+                assert!(
+                    error.contains("Advanced option mmproj also appears in Extra arguments in ")
+                        && error.contains(source),
+                    "{extra:?}: {error}"
+                );
+                // Without the field the same arguments work as before.
+                let others = AdvancedOptions::default();
+                assert_eq!(others.words(&catalog, lists).unwrap(), [""; 0]);
+            }
+        }
+        for extra in [
+            &["--no-mmproj-offload"][..],
+            &["--mmproj-offload"],
+            &["--image-min-tokens", "64"],
+            &["--alias", "--mmproj"],
+        ] {
+            assert!(
+                options.words(&catalog, [&lists(extra), &[]]).is_ok(),
+                "{extra:?}"
+            );
+        }
+        let relative: AdvancedOptions =
+            serde_json::from_value(serde_json::json!({ "mmproj": "mmproj.gguf" })).unwrap();
+        let error = relative
+            .words(&catalog, [&[], &[]])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("full path"), "{error}");
+        // An engine without the option refuses the field and says so.
+        let old = llama_catalog("--port PORT  port\n");
+        let error = options.words(&old, [&[], &[]]).unwrap_err().to_string();
+        assert!(error.contains("mmproj is unavailable"), "{error}");
     }
 
     #[test]

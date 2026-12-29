@@ -38,6 +38,16 @@ pub(super) fn alternate_model_source(flag: &str) -> bool {
     )
 }
 
+/// The variables of the options in `alternate_model_source` that have one.
+pub(super) const ALTERNATE_MODEL_VARIABLES: [&str; 6] = [
+    "LLAMA_ARG_MODEL_URL",
+    "LLAMA_ARG_DOCKER_REPO",
+    "LLAMA_ARG_HF_REPO",
+    "LLAMA_ARG_HF_FILE",
+    "LLAMA_ARG_MODELS_DIR",
+    "LLAMA_ARG_MODELS_PRESET",
+];
+
 fn inherited<'a>(resolved: &'a Resolved, expected: &str) -> Option<&'a str> {
     let matches = |name: &str| {
         if cfg!(windows) {
@@ -80,14 +90,7 @@ fn inputs(
             "overlaps inherited expert or tensor mappings. Leave N CPU MoE unset or remove those mappings.",
         ));
     }
-    for name in [
-        "LLAMA_ARG_MODEL_URL",
-        "LLAMA_ARG_DOCKER_REPO",
-        "LLAMA_ARG_HF_REPO",
-        "LLAMA_ARG_HF_FILE",
-        "LLAMA_ARG_MODELS_DIR",
-        "LLAMA_ARG_MODELS_PRESET",
-    ] {
+    for name in ALTERNATE_MODEL_VARIABLES {
         if inherited(resolved, name).is_some_and(|value| !value.is_empty()) {
             return Err(invalid("cannot verify the selected local model while alternate model sources or router presets are inherited. Remove those overrides or leave N CPU MoE unset."));
         }
