@@ -176,6 +176,15 @@ describe("a switch", () => {
     expect(did).toEqual(["check", "start", "check", "clear log", "stop", "start confirmed"]);
   });
 
+  it("asks before it stops anything also when the same question was cancelled before", async () => {
+    await show();
+    await press("Switch to this");
+    await press("Cancel");
+    await press("Switch to this");
+    expect(did).toEqual(["check", "start", "check", "start"]);
+    expect(notice("bind")).toBe(ASKED);
+  });
+
   it("asks again before it stops anything when the options are not the confirmed ones", async () => {
     await show();
     await press("Switch to this");
@@ -210,9 +219,8 @@ describe("a switch", () => {
     });
     vi.spyOn(api, "checkLaunch").mockImplementation(async () => {
       did.push("check");
-      return { ...admit, question: all.length > 0 ? about(all) : undefined, question_answered: all.length > 0 && all.every((option) => last.includes(option)) };
+      return { ...admit, question: about(all), question_answered: all.every((option) => last.includes(option)) };
     });
-    question = all.length > 0 ? about(all) : null;
     return { ...FIRST, config: { ...cfg, host: network ? "0.0.0.0" : "127.0.0.1" } } as TopCard;
   }
 
