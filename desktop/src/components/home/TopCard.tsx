@@ -37,29 +37,30 @@ import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
 import { actLabel, questionText } from "../../lib/autostartQuestion";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
+import { cardCheck, giveUpOf } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { conflictKey, conflictLabel, conflictValue, patchConflictKey, settingsConflict, type FieldConflict } from "../../lib/settingsEdits";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
-import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
+import { blankFieldsNote, proposalText } from "../../lib/fieldStates";
 import { filesSize, knownSize } from "../../lib/format";
 import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
-import { checkKey } from "../../lib/launchCheck";
-import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
+import { applyAction, applyPatches, isRefused, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
-import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
+import { launchContext, type RowView } from "../../lib/rowState";
 import { CONTROLS_LABEL, fieldPlace } from "../../lib/unsaved";
 import { useQueueTick } from "../../lib/useQueueTick";
-import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, useAppStore, type StartRefusal } from "../../store/appStore";
+import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, useAppStore } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
 import { useAskingReport, useBindConfirmation, type SaveTarget } from "./useBindConfirmation";
+import { useCardCheck } from "./useCardCheck";
 import { useCardOutcome } from "./useCardOutcome";
 import { useConfigDraft, useUnsavedReport } from "./useConfigDraft";
 import { useCopyKey } from "./useCopyKey";
@@ -69,6 +70,7 @@ import { useRunningChat } from "./useRunningChat";
 // The model path helpers live with Home's model; their callers import them from here too.
 export { autoStartName, fileName };
 export { chatClicked } from "./useRunningChat";
+export { cardGate, giveUpApplies, giveUpOf, refusalApplies, withGiveUp, withStartRefusal } from "../../lib/cardCheck";
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
 export interface RunningServer {
@@ -251,63 +253,6 @@ function clockTime(ts: number): string {
 /** The saved setup a row stands for, or null for a model row. */
 function setupId(rowId: string): string | null {
   return rowId.startsWith("setup:") ? rowId.slice("setup:".length) : null;
-}
-
-/** While an Options edit has not yet reached the queue (`editPending`), the card is Checking and
- *  Start is disabled, so the answer for the previous configuration never enables Start. */
-export function cardGate(view: RowView, canStart: boolean, editPending: boolean): { view: RowView; canStart: boolean } {
-  if (!editPending) return { view, canStart };
-  return { view: { ...view, kind: "checking", text: "", context: null, rechecking: false, checkedAt: null }, canStart: false };
-}
-
-/** A transient refusal of a Start, a switch or a save for the configuration `key`, shown as the
- *  card's own check state until an answer for "top" checked after it (whose `checkedAt` differs
- *  from `after`) arrives. `expired`: it ends a switch whose retries used up their 30 s window;
- *  any other transient refusal is younger than 30 s, so it reads Checking. */
-export interface GiveUp {
-  key: string;
-  headline: string;
-  checkingFiles: boolean;
-  after: number | null;
-  expired: boolean;
-}
-
-export function giveUpOf(decision: Decision, after: number | null, key = "", expired = false): GiveUp {
-  return { key, headline: decision.headline, checkingFiles: decision.findings.some((f) => f.limit === "checking_files"), after, expired };
-}
-
-/** Whether a give-up still shows: for the configuration it was made on, until a newer answer
- *  arrives. An answer that has gone (a switch target appeared or went, so the queue's answers were
- *  dropped) is no newer answer. */
-export function giveUpApplies(giveUp: GiveUp | null, key: string, answer: CheckAnswer | null): boolean {
-  return giveUp !== null && giveUp.key === key && (answer === null || answer.checkedAt === giveUp.after);
-}
-
-/** While a give-up shows: Can't check with its headline when it ends a switch's window and carries
- *  no `checking_files`, else Checking with it; Start waits for the next answer. */
-export function withGiveUp(view: RowView, canStart: boolean, giveUp: GiveUp | null): { view: RowView; canStart: boolean } {
-  if (giveUp === null) return { view, canStart };
-  const kind = giveUp.expired && !giveUp.checkingFiles ? "cant_check" : "checking";
-  return { view: { ...view, kind, text: giveUp.headline, rechecking: false, checkedAt: null }, canStart: false };
-}
-
-/** Whether a Start's refusal is still the newest answer for the card's configuration `key`: no
- *  answer for "top" checked after it has arrived. A save's refusal is never the card's state. */
-export function refusalApplies(refusal: StartRefusal | null, key: string, answer: CheckAnswer | null): boolean {
-  return refusal !== null && refusal.fromStart && refusal.key === key && (answer === null || answer.checkedAt === refusal.after);
-}
-
-/** While a Start's refusal is the newest answer, the card shows that refusal's state, not the kept
- *  answer that enabled the click, and Start is disabled. */
-export function withStartRefusal(
-  view: RowView,
-  canStart: boolean,
-  refusal: StartRefusal | null,
-  opts: { checksLaunches: boolean; revision: string; now: number },
-): { view: RowView; canStart: boolean } {
-  if (refusal === null) return { view, canStart };
-  const answer: CheckAnswer = { check: { ...refusal.decision, applied: [] }, error: null, revision: opts.revision, transientSince: null, checkedAt: refusal.at };
-  return { view: rowState(answer, { ...opts, pending: view.pending }), canStart: false };
 }
 
 /** What a decision is about when it is the last try to start the previous configuration again. */
@@ -1104,8 +1049,6 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   );
 }
 
-const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
-
 async function clearLogBeforeLaunch(): Promise<void> {
   try {
     await api.clearServerLog();
@@ -1251,9 +1194,6 @@ export function TopCardContainer(props: {
   }, [savedEdits, leaving, rowId, currentKey]);
   const presetsRead = useAppStore((s) => s.presets);
   useEffect(() => { setSavedEdits(null); }, [presetsRead]);
-  // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
-  // next answer for "top" arrives.
-  const [giveUp, setGiveUp] = useState<GiveUp | null>(null);
   // The row the card's errors belong to.
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
   const { kept, patchOutcome, error, setError, setStopError } = useCardOutcome(cardRow);
@@ -1265,20 +1205,9 @@ export function TopCardContainer(props: {
   const answer = cardConfig !== null ? queue.answer("top") : null;
   const pending = queue.pending("top");
   const now = Date.now();
-  // A Start's or a save's refusal shows while the configuration, paths and Settings are those it
-  // answered; a server stopping (a switch's stop) does not hide it. A Start's refusal is the
-  // card's state until a newer answer for "top" arrives, and stays shown under its own heading
-  // until the user acts (selects another row, edits Options or starts); a save's only fills the
-  // refusal panel.
-  const decisionKey = checkKey(current ?? { model_path: "", host: "", port: 0 }, `${pathsRevision}:${settingsRevision}`);
   const refusal = kept.refusal;
-  const startRefused = !editPending && refusalApplies(refusal, decisionKey, answer);
-  const saveRefused = refusal !== null && !refusal.fromStart && refusal.key === decisionKey;
-  const startDecision = startRefused || saveRefused ? refusal!.decision : null;
-  const lastStartRefusal = !editPending && refusal !== null && refusal.fromStart && refusal.key === decisionKey ? refusal.decision : null;
 
-  const giveUpShown = card.kind === "config" && !editPending && giveUpApplies(giveUp, currentKey, answer);
-  useEffect(() => { if (giveUp !== null && !giveUpShown) setGiveUp(null); }, [giveUp, giveUpShown]);
+  const { giveUp, showGiveUp, clearGiveUp } = useCardCheck({ card, editPending, currentKey, answer });
   useEffect(() => { setMeasureOpen(false); }, [currentKey]);
   const previous = kept.previous;
   const bind = useBindConfirmation({ currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
@@ -1319,27 +1248,13 @@ export function TopCardContainer(props: {
     };
   }, []);
 
-  const checkOpts = { checksLaunches, revision, now };
-  const base = card.kind === "config" ? rowState(answer, { ...checkOpts, pending }) : NO_VIEW;
-  const enabled = card.kind === "config" && startEnabled(answer, checkOpts);
-  // Only an answer enables Start, in free ion too, where the top card is still checked: with none
-  // yet (as right after an edit reaches the queue) the card shows Checking.
-  const unanswered = card.kind === "config" && answer === null;
-  const gated = cardGate(base, enabled && !unanswered, editPending || unanswered);
-  const afterStart = withStartRefusal(gated.view, gated.canStart, startRefused ? refusal : null, checkOpts);
-  const { view, canStart } = withGiveUp(afterStart.view, afterStart.canStart, giveUpShown ? giveUp : null);
-  // While a server Home can switch from runs, the card's check is a replacing one: a preview of
-  // the switch, which marks no Options field as an error and blocks no save.
-  const target = switchTarget(server, signIn);
-  const preview = card.kind !== "empty" && target !== null;
-  // While an edit waits for its check, the answer for the previous configuration shows nothing.
-  const check = answer?.error === null && !editPending ? answer.check : null;
-  // A Start's refusal shows under its own heading (`lastStartRefusal`), never as the card's check.
-  const decision: LaunchCheck | null = saveRefused ? refusal!.decision : startRefused ? null : check;
-  const marks = fieldMarks(startDecision ?? check);
-  const gate = optionsGate(startDecision, check, preview);
-  const tone = gate.tone;
-  const hints = proposalHints(check?.applied);
+  const {
+    decisionKey, saveRefused, startDecision, lastStartRefusal, view, target, preview, check, decision, marks, tone, hints,
+    startable, canSave, sourcePending, restartShown,
+  } = cardCheck({
+    card, cardConfig, current, editPending, hasInvalid, answer, pending, revision, now, checksLaunches, refusal,
+    giveUp, server, signIn, pathsBusy, pathsRevision, settingsRevision, currentConfirmation,
+  });
 
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   const display = serverDisplay(server, status);
@@ -1378,8 +1293,6 @@ export function TopCardContainer(props: {
     onServersChanged();
   };
 
-  const startable = canStart && !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path;
-  const canSave = !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave;
   const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
 
   // What the panel's edits change from what the card showed, told to Home so a click elsewhere can ask first.
@@ -1408,7 +1321,7 @@ export function TopCardContainer(props: {
     let started = false;
     let recheckTop = false;
     patchOutcome(NO_START_OUTCOME);
-    setGiveUp(null);
+    clearGiveUp();
     setExit(null);
     setServerBusy(true);
     setRequest(switching ? "checking" : "starting");
@@ -1458,7 +1371,7 @@ export function TopCardContainer(props: {
           if (outcome.decision.transient) {
             // A plain Start's transient refusal is younger than 30 s, so the card is Checking; a
             // switch that used up its window shows Can't check, until the recheck answers.
-            setGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
+            showGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
           } else {
             patchOutcome({ rowId: row, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: true } });
           }
@@ -1506,7 +1419,7 @@ export function TopCardContainer(props: {
     let started = false;
     // The previous configuration's own decision shows beside the offer, never as the card's check.
     patchOutcome({ error: null, refusal: null, previous: { ...prev, decision: null } });
-    setGiveUp(null);
+    clearGiveUp();
     setExit(null);
     setServerBusy(true);
     setRequest("starting");
@@ -1667,7 +1580,7 @@ export function TopCardContainer(props: {
       if (isRefused(outcome)) {
         const after = queue.answer("top")?.checkedAt ?? null;
         if (outcome.decision.transient) {
-          setGiveUp(giveUpOf(outcome.decision, after, configKey));
+          showGiveUp(giveUpOf(outcome.decision, after, configKey));
           queue.recheck("top");
         } else {
           patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
@@ -1752,7 +1665,6 @@ export function TopCardContainer(props: {
   const isLlama = platform?.engine === "llamacpp";
   const hostMarked = !!marks.host && tone === "error";
   const checkedPreset = check?.launch?.preset;
-  const sourcePending = editPending || unanswered || hasInvalid || pending || answer?.revision !== revision;
   const presetSelected = current?.preset_id != null;
 
   // The open tab: Home's, else the card's own; one the card lacks shows its first tab.
@@ -1913,7 +1825,6 @@ export function TopCardContainer(props: {
     });
   }
 
-  const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff(server.launch, check.launch) !== null;
   const modelContext = view.kind === "no_info" && card.kind === "config" && model?.context_length != null ? `Model context: ${tokens(model.context_length)} tokens` : null;
   // Below Fit check's panels, on one line whatever it holds: the model's context, then the note, cut short.
   const fit = current !== null && (

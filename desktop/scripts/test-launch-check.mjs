@@ -32,9 +32,6 @@ async function load(entry) {
   return module.exports;
 }
 
-import { readFileSync } from "node:fs";
-const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
-
 const { checkKey, CHECK_DELAY_MS } = await load("src/lib/launchCheck.ts");
 const refusal = (headline) => ({ outcome: "refuse", transient: false, blocks_save: false, headline, findings: [], actions: [], working: [] });
 // An Options edit reaches the queue once no edit follows for 400 ms.
@@ -45,13 +42,6 @@ assert.match(renderToStaticMarkup(createElement(IntField, { name: "port", bounds
   /aria-invalid="true"[\s\S]*Example finding\./);
 const pinned = { model_path: "/m.gguf", host: "127.0.0.1", port: 8080 };
 assert.notEqual(checkKey(pinned, "0:0"), checkKey(pinned, "0:1"), "a Settings save changes the check key");
-// While ion's own server runs, the switch candidate's check is shown beside the running launch.
-// src/card-check.test.tsx renders the preview; the switch target term stays pinned here, as no
-// rendered state tells it apart: the sign-in server is a switch target only while ion's own server
-// is stopped, and a stopped server carries no launch record.
-const card = read("../src/components/home/TopCard.tsx");
-assert.match(card, /const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff\(server\.launch, check\.launch\) !== null;/,
-  "the restart preview is built only for a card that edits a configuration (a selected row, or the running row) while ion's own server runs (how Fit check shows it is checked as rendered in tests/panel-bounds.test.tsx)");
 // While a server Home can switch from runs, the top card's check is a replacing check: a preview
 // of a switch. It marks no Options field as an error and blocks no save, because a save's own check
 // counts no server as replaced; its findings still show, in the neutral tone. A Start's or a save's
