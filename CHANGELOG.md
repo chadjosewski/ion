@@ -25,7 +25,9 @@ All notable changes to ion are recorded here. The format follows
     addresses, so give the engine's option in Extra arguments.
   - With llama-server b12311 and later, any client that reaches the server on
     this computer under another name, such as the computer's own name or that
-    of a reverse proxy. Name `http://<that name>:<port>` in Settings.
+    of a reverse proxy. Name the address the client opens in Settings, for
+    example `http://<that name>:8080`, or `https://<that name>` for a proxy with
+    HTTPS on its usual port.
 
   A llama-server before b12963, so also the recommended b12110, takes only one
   address: with more, none of the pages can read the answers. While

@@ -173,8 +173,9 @@ whose server, not its page, calls the engine there. These need to be allowed:
   another loopback address under a name other than `localhost` or such an address,
   also one without an `Origin`. That can be the computer's own name, which
   Debian and Ubuntu resolve to `127.0.1.1`, the name of a reverse proxy that
-  passes it on, or the name a container has for this computer. Name
-  `http://<that name>:<port>` in Settings, with the port the client uses.
+  passes it on, or the name a container has for this computer. Name the address
+  the client opens in Settings: `http://<that name>:8080`, for example, or
+  `https://<that name>`, with no port, for a proxy with HTTPS on port 443.
 
 To allow an address, name it in **Settings → Server defaults → Allowed web
 pages**, for example `http://localhost:3000`, and start the server again. It
