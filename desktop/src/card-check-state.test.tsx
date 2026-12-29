@@ -126,6 +126,19 @@ describe("a refusal for now", () => {
     expect(text()).not.toContain("Still reading the model.");
   });
 
+  it("of the running card's save is not kept for the row's own card once the server ends", async () => {
+    vi.spyOn(api, "updatePreset").mockResolvedValue({ status: "refused", decision: forNow } as never);
+    useAppStore.setState({ server: ready });
+    const card: TopCard = { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" };
+    await renderCard({ card, saved: { ...cfg, ctx_size: 4096 } });
+    await press('Save to "Long context"');
+    expect(api.updatePreset).toHaveBeenCalledTimes(1);
+    await act(async () => useAppStore.setState({ server: useAppStore.getInitialState().server }));
+    await renderCard();
+    expect(text()).not.toContain("Still reading the model.");
+    expect(buttonNamed("Start server")!.disabled).toBe(false);
+  });
+
   it("is not shown for an edit still waiting for its check", async () => {
     vi.spyOn(api, "updatePreset").mockResolvedValue({ status: "refused", decision: forNow } as never);
     await renderCard({ saved: cfg });
