@@ -46,7 +46,8 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   limit (see [Web pages that may read the
   answers](docs/configuration.md#web-pages-that-may-read-the-answers)). An
   engine without the option, llama-server before b10010 or mlx-lm before
-  0.31.2, still starts, and ion's log says that nothing is limited.
+  0.31.2, still starts, and ion's log says that nothing is limited. ion v0.3.0
+  and earlier set no such limit.
 - To reach an engine from another machine, prefer an SSH forward to the
   loopback port over binding to `0.0.0.0`.
 
