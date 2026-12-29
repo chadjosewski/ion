@@ -1129,7 +1129,7 @@ export function TopCardContainer(props: {
   const modelPath = cardConfig?.model_path ?? null;
   const canSetDefault = useAppStore((s) => presetId !== null ? s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId)
     : rowId !== null && !(modelPath !== null && s.defaultPresetId !== null && ownAutoStartPreset(s.presets, modelPath)?.id === s.defaultPresetId));
-  const { current, currentKey, editPending, currentRef, rowRef, editConfig, discardDraft } = useConfigDraft({
+  const { current, currentKey, editPending, currentRef, editConfig, discardDraft } = useConfigDraft({
     cardConfig, cardKey, rowId, onConfigChange,
     // An edit is the user acting on the card: a kept refusal no longer shows.
     onEdit: () => { if (useAppStore.getState().startOutcome.refusal !== null) patchOutcome({ refusal: null }); },
@@ -1139,7 +1139,10 @@ export function TopCardContainer(props: {
   const [measureOpen, setMeasureOpen] = useState(false);
   // The row the card's errors belong to.
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
-  const { kept, patchOutcome, error, setError, setStopError } = useCardOutcome(cardRow);
+  // What the user knows the row by, where another row's card speaks of it.
+  const rowName = setupName ?? (cardConfig ? fileName(cardConfig.model_path) : "The running server");
+  const outcome = useCardOutcome({ card, cardRow, rowId, currentKey, name: rowName });
+  const { kept, patchOutcome, error, refusal, setError, lateWord } = outcome;
   const chat = useRunningChat(server.id);
   const copyKey = useCopyKey(setError);
   const readinessRetry = useReadinessRetry(setError);
@@ -1148,15 +1151,14 @@ export function TopCardContainer(props: {
   const answer = cardConfig !== null ? queue.answer("top") : null;
   const pending = queue.pending("top");
   const now = Date.now();
-  const refusal = kept.refusal;
 
   const { giveUp, showGiveUp, clearGiveUp } = useCardCheck({ card, editPending, currentKey, answer });
   useEffect(() => { setMeasureOpen(false); }, [currentKey]);
   const previous = kept.previous;
-  const bind = useBindConfirmation({ currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
+  const bind = useBindConfirmation({ rowId, startable: card.kind === "config", currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
   const currentConfirmation = bind.current;
   const { settingsConflictState, handleAction, chooseSettingsConflict } = useDecisionAction({
-    current, currentKey, currentRef, rowId, editConfig, setError, patchOutcome,
+    current, currentKey, currentRef, rowId, editConfig, outcome,
   });
   const {
     decisionKey, saveRefused, startDecision, lastStartRefusal, view, target, preview, check, decision, marks, tone, hints,
@@ -1193,8 +1195,8 @@ export function TopCardContainer(props: {
   })();
 
   const { switchCheck, stopping, stopNote, exit, exitError, stage, handleStart, startPrevious, handleStop } = useServerControl({
-    card, current, currentKey, cardRow, decisionKey, startable, running, signIn, signInConfig, queue, bind,
-    setError, setStopError, patchOutcome, showGiveUp, clearGiveUp, onSaved, onClearSelection, onServersChanged,
+    card, current, currentKey, name: rowName, decisionKey, startable, running, signIn, signInConfig, queue, bind,
+    outcome, showGiveUp, clearGiveUp, onSaved, onClearSelection, onServersChanged,
   });
 
   const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
@@ -1203,9 +1205,9 @@ export function TopCardContainer(props: {
   const unsaved = useUnsavedReport(rowId, props.saved ?? cardConfig, current, onUnsaved);
   // A question of the card's own waits on a click, told to Home so the download form never hides it.
   useAskingReport(currentConfirmation !== null, props.onAsking);
-  const { saving, defaultNote, notSaved, writePreset, handleUpdate, handleCreate, handleSetDefault } = usePresetSave({
-    current, currentKey, currentRef, rowId, rowRef, presetId, setupName, cardRow, decisionKey, queue, bind,
-    setError, patchOutcome, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
+  const { saving, defaultNote, writePreset, handleUpdate, handleCreate, handleSetDefault } = usePresetSave({
+    current, currentKey, currentRef, rowId, presetId, setupName, name: rowName, decisionKey, queue, bind,
+    outcome, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
   });
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
@@ -1346,7 +1348,8 @@ export function TopCardContainer(props: {
   if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
   // A save a launch policy refused: its panel is in Fit check, which the notice line opens.
   if (saveRefused) notices.push({ id: "save-refused", rank: NOTICE_RANK.error, label: "Not saved", text: refusal!.decision.headline ? `Not saved: ${refusal!.decision.headline}` : "Not saved: a launch policy refused it.", tone: "text-rose-400", role: "alert" });
-  if (notSaved) notices.push({ id: "not-saved", rank: NOTICE_RANK.error, label: "Not saved", text: notSaved.text, tone: "text-rose-400", role: "alert" });
+  // What did not happen on a row that was left before its answer came.
+  if (lateWord) notices.push({ id: lateWord.id, rank: NOTICE_RANK.error, label: lateWord.label, text: lateWord.text, tone: "text-rose-400", role: "alert" });
   if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
   if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });
   if (card.kind === "running" && owner === "managed" && unknownGap !== null) {

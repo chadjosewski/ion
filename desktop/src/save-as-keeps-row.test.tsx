@@ -714,14 +714,15 @@ it("goes on to the clicked row when the unsaved changes' own Save makes the pres
   expect(listed(MADE)).toBe(true);
 });
 
-it("changes neither the row nor the list when the save fails or is refused after another row was chosen", async () => {
+it("changes neither the row nor the list, and says why, when the save fails or is refused after another row was chosen", async () => {
   await renderHome(A);
   const failing = heldCreate();
   await saveAs("Save as preset…");
   await choose(B);
   await failing.failed(new Error("disk full"));
   expect(selectedId()).toBe(B);
-  expect(container.textContent).not.toContain("disk full");
+  expect(notice("error")).toBeNull();
+  expect(notice("late")?.textContent).toBe("a.gguf: disk full");
 
   await choose(A);
   const refused = heldCreate();
@@ -729,7 +730,8 @@ it("changes neither the row nor the list when the save fails or is refused after
   await choose(B);
   await refused.answered({ status: "refused", decision: { ...admit, outcome: "refuse", headline: "Context too large." } } as Created);
   expect(selectedId()).toBe(B);
-  expect(container.textContent).not.toContain("Context too large.");
+  expect(notice("save-refused")).toBeNull();
+  expect(notice("late")?.textContent).toBe('a.gguf: "a new one" was not saved: Context too large.');
   expect(listed(MADE)).toBe(false);
 });
 
