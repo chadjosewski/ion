@@ -18,7 +18,7 @@ import {
   type SignInServer,
   type StopReason,
 } from "../../api/tauri";
-import { BindActions, bindNotSavedText, bindText, NonLoopbackWarning } from "../BindConfirmation";
+import { BindActions, bindText, NonLoopbackWarning } from "../BindConfirmation";
 import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel, stopSource } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
@@ -36,7 +36,7 @@ import { FullText } from "../ui/FullText";
 import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
 import { actLabel, questionText } from "../../lib/autostartQuestion";
-import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
+import { isLoopbackHost } from "../../lib/bindGuard";
 import { cardCheck, giveUpOf } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
@@ -44,8 +44,8 @@ import { conflictKey, conflictLabel, conflictValue } from "../../lib/settingsEdi
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalText } from "../../lib/fieldStates";
 import { filesSize, knownSize } from "../../lib/format";
-import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
-import { isRefused, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
+import { autoStartName, fileName, ownAutoStartPreset, setupId, switchTarget, type TopCard } from "../../lib/homeModel";
+import { showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
@@ -58,12 +58,13 @@ import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
-import { useAskingReport, useBindConfirmation, type SaveTarget } from "./useBindConfirmation";
+import { useAskingReport, useBindConfirmation } from "./useBindConfirmation";
 import { useCardCheck } from "./useCardCheck";
 import { useCardOutcome } from "./useCardOutcome";
 import { useConfigDraft, useUnsavedReport } from "./useConfigDraft";
 import { useCopyKey } from "./useCopyKey";
 import { useDecisionAction } from "./useDecisionAction";
+import { usePresetSave } from "./usePresetSave";
 import { useReadinessRetry } from "./useReadinessRetry";
 import { useRunningChat } from "./useRunningChat";
 
@@ -248,11 +249,6 @@ function tokens(n: number): string {
 function clockTime(ts: number): string {
   const d = new Date(ts);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
-}
-
-/** The saved setup a row stands for, or null for a model row. */
-function setupId(rowId: string): string | null {
-  return rowId.startsWith("setup:") ? rowId.slice("setup:".length) : null;
 }
 
 /** What a decision is about when it is the last try to start the previous configuration again. */
@@ -1154,8 +1150,6 @@ export function TopCardContainer(props: {
   });
 
   const [hasInvalid, reportValidity, invalidNames] = useInvalidFields();
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
   const inFlight = useRef(false);
   const [switchCheck, setSwitchCheck] = useState<{ headline: string } | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
@@ -1164,30 +1158,6 @@ export function TopCardContainer(props: {
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   const [stopNote, setStopNote] = useState<string | null>(null);
-  // `follows`: it was set for a click that waited, and goes on with it to the clicked row.
-  const [defaultNote, setDefaultNote] = useState<{ note: string | null; follows?: boolean } | null>(null);
-  // The note of a new default belongs to the row it was set on.
-  useEffect(() => { setDefaultNote((n) => (n?.follows ? { note: n.note } : null)); }, [rowId]);
-  // A save made on the row `from` whose bind confirmation came when it could no longer be asked there:
-  // said on whichever row shows, until the user has been back on that row (`back`) and left it, or
-  // saves, starts or stops anything.
-  const [notSaved, setNotSaved] = useState<{ text: string; from: string; back: boolean } | null>(null);
-  useEffect(() => {
-    setNotSaved((n) => (n === null ? null : n.from === rowId ? { ...n, back: true } : n.back ? null : n));
-  }, [rowId]);
-  useEffect(() => { if (saving || serverBusy) setNotSaved(null); }, [saving, serverBusy]);
-  // The configuration `key` of the row `rowId`, which a preset just saved holds, until the presets are
-  // read again. A click that waits on those edits, from during the save or since, goes on: nothing is
-  // lost. An edit made since is in no preset, so it is asked about.
-  const [savedEdits, setSavedEdits] = useState<{ rowId: string; key: string; asDefault: boolean } | null>(null);
-  useLayoutEffect(() => {
-    if (savedEdits === null || leaving === null || savedEdits.rowId !== rowId || savedEdits.key !== currentKey) return;
-    setSavedEdits(null);
-    if (savedEdits.asDefault) setDefaultNote((n) => n && { ...n, follows: true });
-    leaving.onEditsSaved();
-  }, [savedEdits, leaving, rowId, currentKey]);
-  const presetsRead = useAppStore((s) => s.presets);
-  useEffect(() => { setSavedEdits(null); }, [presetsRead]);
   // The row the card's errors belong to.
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
   const { kept, patchOutcome, error, setError, setStopError } = useCardOutcome(cardRow);
@@ -1250,7 +1220,6 @@ export function TopCardContainer(props: {
     giveUp, server, signIn, pathsBusy, pathsRevision, settingsRevision, currentConfirmation,
   });
 
-  const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   const display = serverDisplay(server, status);
   const owner: RunningServer["owner"] | null = card.kind === "running" ? card.owner
     : target ?? (display === "autostart" ? "autostart" : display === "external" ? "external" : null);
@@ -1293,6 +1262,11 @@ export function TopCardContainer(props: {
   const unsaved = useUnsavedReport(rowId, props.saved ?? cardConfig, current, onUnsaved);
   // A question of the card's own waits on a click, told to Home so the download form never hides it.
   useAskingReport(currentConfirmation !== null, props.onAsking);
+  const { saving, defaultNote, notSaved, writePreset, handleUpdate, handleCreate, handleSetDefault } = usePresetSave({
+    current, currentKey, currentRef, rowId, rowRef, presetId, setupName, cardRow, decisionKey, queue, bind,
+    setError, patchOutcome, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
+  });
+  const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
   const invalidPlaces = [...invalidNames].map((name) => fieldPlace(name, groups));
 
@@ -1474,125 +1448,6 @@ export function TopCardContainer(props: {
       onServersChanged();
     }
   };
-
-  /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
-   *  default, set); false when it waits on a bind confirmation, was refused or failed. A confirmation
-   *  the panel can no longer ask, as it shows another row or configuration, is not kept for later: the
-   *  panel says that nothing was saved. */
-  const writePreset = async (target: SaveTarget, confirmed = false): Promise<boolean> => {
-    if (current === null || rowId === null) return false;
-    const st = useAppStore.getState();
-    if (st.pathsBusy || savingRef.current) return false;
-    if (confirmed && currentConfirmation?.action !== "save") return false;
-    const name = target.kind === "update" ? target.preset?.name ?? setupName ?? "" : target.name.trim();
-    if (!name) {
-      setError("A preset needs a name.");
-      return false;
-    }
-    const id = target.kind === "update" && target.preset ? target.preset.id : setupId(rowId);
-    if (target.kind === "update" && id === null) return false;
-    const config = current;
-    const key = decisionKey;
-    const configKey = currentKey;
-    savingRef.current = true;
-    setSaving(true);
-    patchOutcome({ refusal: null, error: null });
-    if (target.asDefault) setDefaultNote(null);
-    try {
-      const outcome = target.kind === "update"
-        ? await api.updatePreset(id!, name, config.model_path, config.host, config.port, config, confirmed)
-        : await api.createPreset(name, config.model_path, config.host, config.port, config, confirmed);
-      if (isBindConfirmation(outcome)) {
-        const now = useAppStore.getState();
-        if (rowRef.current === rowId && currentRef.current !== null && stableKey(currentRef.current) === configKey
-          && !now.pathsBusy && now.pathsRevision === st.pathsRevision) {
-          bind.ask({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
-        } else {
-          setNotSaved({ text: bindNotSavedText(name, config.host, config.port, setupName ?? fileName(config.model_path), target.asDefault), from: rowId, back: false });
-        }
-        return false;
-      }
-      if (isRefused(outcome)) {
-        const after = queue.answer("top")?.checkedAt ?? null;
-        if (outcome.decision.transient) {
-          showGiveUp(giveUpOf(outcome.decision, after, configKey));
-          queue.recheck("top");
-        } else {
-          patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
-        }
-        bind.clear();
-        return false;
-      }
-      bind.clear();
-      if (target.asDefault) {
-        try {
-          const saved = await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!);
-          setDefaultNote({ note: saved.note });
-        } catch (e) {
-          setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
-          onSaved();
-          return false;
-        }
-      }
-      // A new preset holds the configuration of the row it was saved from (`rowId`, as at the click):
-      // the panel moves to it while it shows that row, unless a click waits.
-      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id, rowId);
-      else onSaved();
-      if (target.proceed) props.leaving?.onProceed();
-      else setSavedEdits({ rowId, key: configKey, asDefault: target.asDefault === true });
-      return true;
-    } catch (e) {
-      setError(errorText(e, "ion could not save this preset."));
-      return false;
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
-  };
-  /** Save to "name": always the selected preset. */
-  const handleUpdate = (proceed = false) => writePreset({ kind: "update", proceed });
-  /** Save as new… or Save as preset…: always a new preset. */
-  const handleCreate = (name: string, proceed = false) => writePreset({ kind: "create", name, proceed });
-
-  const handleSetDefault = async () => {
-    const st = useAppStore.getState();
-    if (st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current) return;
-    if (presetId === null) {
-      // A model row: its configuration becomes the default as the model's auto-start preset, written
-      // over when the model has one, else made.
-      if (current === null) return;
-      const own = ownAutoStartPreset(st.presets, current.model_path);
-      if (own && st.defaultPresetId === own.id) return;
-      await writePreset(own ? { kind: "update", preset: { id: own.id, name: own.name }, asDefault: true } : { kind: "create", name: autoStartName(current.model_path), asDefault: true });
-      return;
-    }
-    if (st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
-    savingRef.current = true;
-    setSaving(true);
-    setError(null);
-    setDefaultNote(null);
-    try {
-      const saved = await api.setDefaultPreset(presetId);
-      setDefaultNote({ note: saved.note });
-      onSaved();
-    } catch (e) {
-      setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
-  };
-
-  // A row menu's Set as auto-start default runs the panel's own. Home selects the row in the same
-  // update that asks, so the first render with the request shows that row, or the request lapses.
-  // A panel mounted anew takes the request it finds as done.
-  const defaultsDone = useRef(props.setDefault?.n ?? 0);
-  useEffect(() => {
-    const request = props.setDefault;
-    if (!request || request.n === defaultsDone.current) return;
-    defaultsDone.current = request.n;
-    if (request.rowId === rowId) void handleSetDefault();
-  });
 
   const handleRecheck = () => queue.recheck("top");
 

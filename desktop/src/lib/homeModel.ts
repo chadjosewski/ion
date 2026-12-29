@@ -46,6 +46,11 @@ export interface HomeRow {
   isDefault: boolean;
 }
 
+/** The saved setup a row stands for, or null for a model row. */
+export function setupId(rowId: string): string | null {
+  return rowId.startsWith("setup:") ? rowId.slice("setup:".length) : null;
+}
+
 /** What Home's top card shows: a running server, a configuration Start would launch, or nothing. */
 export type TopCard =
   | {
