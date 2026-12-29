@@ -313,6 +313,34 @@ impl InferenceEngine for Mlx {
     }
 }
 
+/// A model and a Python environment that cannot run in `dir`, and the settings
+/// of `root` that name them. Returns the model's folder.
+#[cfg(test)]
+pub(crate) fn test_setup(root: &DataRoot, dir: &Path) -> PathBuf {
+    let model = dir.join("model");
+    let venv = dir.join("venv");
+    let config_dir = root.config_dir().unwrap();
+    for folder in [&model, &venv.join("bin"), &config_dir] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    for file in ["model/config.json", "model/model.safetensors"] {
+        fs::write(dir.join(file), "{}").unwrap();
+    }
+    fs::write(venv.join("bin/python"), "fixture only").unwrap();
+    fs::write(
+        config_dir.join("paths.json"),
+        serde_json::json!({
+            "models_dir": dir, "venv_path": venv, "llama_server_path": null,
+            "presets_path": config_dir.join("presets.json"),
+            "settings_path": config_dir.join("settings.json"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(config_dir.join("settings.json"), "{}").unwrap();
+    model
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,27 +373,7 @@ mod tests {
         use crate::engine::launch::{assemble, ResolveMode};
         let fixture = TempDir::new("mlx-no-downloads");
         let root = crate::paths::root_tests::fixed(fixture.path());
-        let model = fixture.path().join("model");
-        let venv = fixture.path().join("venv");
-        let config_dir = root.config_dir().unwrap();
-        for dir in [&model, &venv.join("bin"), &config_dir] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        for file in ["model/config.json", "model/model.safetensors"] {
-            fs::write(fixture.path().join(file), "{}").unwrap();
-        }
-        fs::write(venv.join("bin/python"), "fixture only").unwrap();
-        fs::write(
-            config_dir.join("paths.json"),
-            serde_json::json!({
-                "models_dir": fixture.path(), "venv_path": venv, "llama_server_path": null,
-                "presets_path": config_dir.join("presets.json"),
-                "settings_path": config_dir.join("settings.json"),
-            })
-            .to_string(),
-        )
-        .unwrap();
-        fs::write(config_dir.join("settings.json"), "{}").unwrap();
+        let model = test_setup(&root, fixture.path());
         // Extra arguments that name the pages spare the fixture an mlx-lm.
         let config: ServerConfig = serde_json::from_value(serde_json::json!({
             "model_path": &model, "host": "127.0.0.1", "port": 9001,
