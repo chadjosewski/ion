@@ -276,6 +276,37 @@ describe("while a start waits for the check in flight", () => {
     expect(stop.mock.calls).toEqual([[3]]);
     expect(start.mock.calls).toEqual([[cfg, false, "p1"]]);
   });
+
+  it("a switch still offers back what ion's own server ran, though that server has ended by itself since", async () => {
+    const idle = deferred<void>();
+    start.mockRejectedValueOnce("the engine did not start");
+    set({ server: own });
+    await show({ queue: queueOf(1, "", () => idle.promise) });
+    await press(SWITCH);
+    await exit(3);
+    expect(store().server.config).not.toEqual(before);
+    await settle(() => idle.resolve());
+    expect(start.mock.calls).toEqual([[cfg, false, "p1"]]);
+    expect(store().startOutcome.previous).toEqual({ config: before, presetId: null, decision: null });
+  });
+
+  const gone: [string, () => Promise<void>][] = [
+    ["another row was chosen", async () => { await settle(() => store().patchStartOutcome(NO_START_OUTCOME)); await show({ card: SECOND }); }],
+    ["a new server appeared", () => settle(() => set({ server: { ...own, id: 5 } }))],
+  ];
+  for (const [why, clearOffer] of gone) {
+    it(`Start the previous configuration still sends the one it was pressed on, though ${why} and the offer has gone since`, async () => {
+      const idle = deferred<void>();
+      await offer();
+      await show({ queue: queueOf(1, "", () => idle.promise) });
+      await press(PREVIOUS);
+      await clearOffer();
+      expect(store().startOutcome.previous).toBeNull();
+      await settle(() => idle.resolve());
+      expect(calls().slice(0, 2)).toEqual(["clear log", "start"]);
+      expect(start.mock.calls).toEqual([[before, false, "p7"]]);
+    });
+  }
 });
 
 describe("what Home sees of the sign-in server while a switch from it waits", () => {
