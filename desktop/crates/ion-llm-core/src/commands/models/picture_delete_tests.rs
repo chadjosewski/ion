@@ -426,6 +426,25 @@ fn a_picture_file_a_server_uses_is_never_deleted() {
     assert_eq!(place.left(), ["README.md", PICTURE]);
 }
 
+/// One tick takes all picture files, so what uses any of them counts.
+#[test]
+fn each_of_several_picture_files_is_looked_at_for_its_uses() {
+    let place = Place::downloaded("picture-each");
+    let second = "mmproj-Owl-f32.gguf";
+    place.put(second, &projector(8));
+    place.record(&[second]);
+    let elsewhere = place.models.join("Else-Q8_0.gguf");
+    fs::write(&elsewhere, model(8)).unwrap();
+    for name in [PICTURE, second] {
+        place.preset("p", &elsewhere, &place.at(name));
+        let ion = serving(&[&elsewhere, &place.at(name)]);
+        let picture = place.review_with(MODEL, &ion).picture.unwrap();
+        assert_eq!(picture.files.len(), 2);
+        assert_eq!(picture.usage.presets.len(), 1, "{name}");
+        assert_eq!(picture.usage.serving, [ServingUse::Ion], "{name}");
+    }
+}
+
 /// A server that runs the model blocks it all, and its review still counts.
 #[test]
 fn a_served_model_with_a_picture_file_is_refused_as_served() {
