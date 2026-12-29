@@ -407,7 +407,7 @@ mod tests {
     use super::super::test_dirs::TempDir;
     use super::super::LocalModel;
     use super::*;
-    use crate::model_context::picture::fixtures::{model, projector};
+    use crate::model_context::picture::fixtures::{gguf, model, projector, Value};
 
     /// A models folder with `files`, each a path and what it is: "m8" is a
     /// model of width 8, "p8" its projector, anything else is written as it
@@ -642,7 +642,15 @@ mod tests {
             ("r/mmproj-text.gguf", "not a model"),
             ("r/mmproj-cut.gguf", "p8"),
             ("r/mmproj-part.gguf.part", "p8"),
+            // What a delete that was cut off left behind.
+            ("r/.ion-llm-delete-1-0/mmproj-a-f16.gguf", "p8"),
         ]);
+        // The engine loads no projector that does not say its kind.
+        let kindless = gguf(
+            &[("clip.has_vision_encoder", Value::On)],
+            &[("mm.input_projection.weight", &[8, 2])],
+        );
+        fs::write(folder.dir.path().join("r/mmproj-kindless.gguf"), kindless).unwrap();
         let cut = folder.dir.path().join("r/mmproj-cut.gguf");
         let bytes = fs::read(&cut).unwrap();
         fs::write(&cut, &bytes[..bytes.len() - 1]).unwrap();

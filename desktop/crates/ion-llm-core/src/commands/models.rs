@@ -3936,6 +3936,32 @@ mod tests {
             assert!(model.exists());
         }
 
+        /// A delete refused because a server runs the model leaves another
+        /// model's interrupted update as it is; one that a server does not
+        /// stop puts it right first.
+        #[test]
+        fn a_delete_refused_for_a_server_does_not_settle_an_interrupted_update() {
+            let (dir, root, model, path) = review_root("review-serving-update");
+            let reviewed = preview(&root, &path);
+            let repo = dir.path().join("models").join("repo");
+            let first = interrupted_update(&repo);
+            let record = repo.join(".ion-llm-update.json");
+            let old = with_suffix(&first, ".ion-old");
+            let serving = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
+            let delete = |ion: &ManagedModels, review: Option<&str>| {
+                let _registry = hold_download_registry();
+                delete_model_sync(&root, &path, ion, &reviewed.id, review, false, later())
+                    .unwrap_err()
+            };
+            for review in [Some(reviewed.review.as_str()), None] {
+                delete(&serving, review);
+                assert!(record.exists() && old.exists() && !first.exists());
+            }
+            delete(&ManagedModels::default(), None);
+            assert!(!record.exists() && !old.exists() && first.exists());
+            assert!(model.exists());
+        }
+
         /// A picture file whose name does not start with "mmproj" is listed, so
         /// it can be deleted. The review says which models may need it, used or
         /// not, and is bound to them; a preset or a server that uses it counts
