@@ -23,7 +23,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 
 const settings: AppSettings = { default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: 16384, n_gpu_layers: 20,
-  threads: null, extra_args: null, recommended_flags: true } as AppSettings;
+  threads: null, extra_args: null, recommended_flags: true, allowed_web_pages: null, metrics: false } as AppSettings;
 // Context size holds ion's shipped value; GPU layers holds the user's own.
 const defaults: IonDefaults = { fields: { ctx_size: 16384 }, shipped: { ctx_size: 16384, n_gpu_layers: 99 }, notice: true };
 const initialStore = useAppStore.getState();

@@ -68,10 +68,9 @@ fn current_autostart_fingerprint(
         return Ok(None);
     };
     let config = preset.server_config();
+    let settings = super::settings::get_settings_sync(root)?;
     let grammar_required = ActiveEngine::KIND == "llamacpp"
-        && (want_grammar
-            || !crate::net::is_loopback(&config.host)
-            || super::settings::get_settings_sync(root)?.recommended_flags);
+        && (want_grammar || settings.launch_reads_help(&config.host));
     // Check neither creates a key nor calls an extension. The key's path is
     // redacted in the record identically to Start, including when it is absent.
     let resolved = ActiveEngine::resolve_launch(
@@ -95,8 +94,8 @@ fn resolved_fingerprint(
     extensions: &crate::launch_policy::ExtensionValues,
     grammar_required: bool,
 ) -> Option<String> {
-    // llama.cpp deliberately continues without Recommended flags after a
-    // failed help probe. That fallback is not evidence that a saved stop no
+    // llama.cpp deliberately continues without Recommended flags or --metrics
+    // after a failed help probe. That fallback is not evidence that a saved stop no
     // longer applies. MLX has no help grammar, and an intentionally unprobed
     // loopback llama.cpp launch remains comparable.
     if resolved.engine == "llamacpp" && grammar_required && resolved.grammar.is_none() {
@@ -595,6 +594,20 @@ mod tests {
             resolved_fingerprint(&resolved, &none, true).is_some(),
             "a completed probe is comparable"
         );
+        // Each switch that adds options from --help needs the probe.
+        for (recommended_flags, metrics, host, needed) in [
+            (false, false, "127.0.0.1", false),
+            (true, false, "127.0.0.1", true),
+            (false, true, "127.0.0.1", true),
+            (false, false, "0.0.0.0", true),
+        ] {
+            let settings = crate::commands::settings::Settings {
+                recommended_flags,
+                metrics,
+                ..Default::default()
+            };
+            assert_eq!(settings.launch_reads_help(host), needed);
+        }
         resolved.engine = "mlx";
         resolved.grammar = None;
         assert!(

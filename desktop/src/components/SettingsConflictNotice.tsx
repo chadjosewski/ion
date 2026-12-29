@@ -1,8 +1,10 @@
 import type { JSX } from "react";
 import { conflictKey, conflictLabel, conflictValue, type FieldConflict } from "../lib/settingsEdits";
+import { FullText } from "./ui/FullText";
 
 /** The fields a Settings save changed that another window or program changed meanwhile: one row
- *  each, with the other value and this page's, and Keep theirs / Use mine. Nothing was written. */
+ *  each, with the other value and this page's, and Keep theirs / Use mine. Nothing was written.
+ *  A row is one line high: a value too long for it shows whole on focus. */
 export function SettingsConflictNotice({ open, baseKnown, disabled, onChoose }: {
   open: FieldConflict[];
   /** False when the copy the page read is unknown: the rows then name no earlier value. */
@@ -20,11 +22,11 @@ export function SettingsConflictNotice({ open, baseKnown, disabled, onChoose }: 
         {" "}Choose a value for each; ion then saves again.
       </p>
       {open.map((field) => (
-        <div key={conflictKey(field)} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-zinc-300">{conflictLabel(field)}</span>
-          <span className="mono text-zinc-400">theirs: <span className="text-zinc-200">{conflictValue(field.theirs)}</span></span>
-          <span className="mono text-zinc-400">yours: <span className="text-sky-300">{conflictValue(field.yours)}</span></span>
-          <span className="ml-auto flex gap-2">
+        <div key={conflictKey(field)} className="flex items-center gap-x-3">
+          <span className={field.field === "extension" ? "min-w-0 truncate text-zinc-300" : "shrink-0 text-zinc-300"}>{conflictLabel(field)}</span>
+          <span className="flex min-w-0 gap-1 mono text-zinc-400">theirs: <FullText stop="cut" className="text-zinc-200" text={conflictValue(field.theirs)} /></span>
+          <span className="flex min-w-0 gap-1 mono text-zinc-400">yours: <FullText stop="cut" className="text-sky-300" text={conflictValue(field.yours)} /></span>
+          <span className="ml-auto flex shrink-0 gap-2">
             <button type="button" className={button} disabled={disabled} onClick={() => onChoose(field, "theirs")}>Keep theirs</button>
             <button type="button" className={button} disabled={disabled} onClick={() => onChoose(field, "mine")}>Use mine</button>
           </span>

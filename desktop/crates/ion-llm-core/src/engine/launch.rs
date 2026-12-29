@@ -127,6 +127,9 @@ pub(crate) struct Resolved {
     pub(crate) config_files: Vec<(PathBuf, bool)>,
     /// Server-log lines on how the launch came about.
     pub(crate) notes: Vec<String>,
+    /// Why ion could not limit which web pages may read the engine's
+    /// answers, for the server log and the sign-in launcher's.
+    pub(crate) pages_warning: Option<&'static str>,
     pub(crate) key: KeyPlan,
     pub(crate) hide_console: bool,
     /// The program's option grammar, when ion read its `--help` and found
@@ -562,6 +565,7 @@ pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Res
             .map(|file| (PathBuf::from(&file.path), file.present))
             .collect(),
         notes: Vec::new(),
+        pages_warning: None,
         key: KeyPlan::None,
         hide_console: false,
         grammar: view.grammar.clone(),
@@ -576,9 +580,12 @@ pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Res
 
 /// Whether ion sets `option` itself: the model, host and port
 /// (`arguments::managed_flag`, which covers MLX's `--model`, `--host` and
-/// `--port`) and the engine key.
+/// `--port`), the engine key and the web pages that may read the answers,
+/// also where the engine lacks that option and the launch leaves it out.
 fn ion_manages(option: &str) -> bool {
-    managed_flag(option).is_some() || matches!(option, "--api-key" | "--api-key-file")
+    managed_flag(option).is_some()
+        || matches!(option, "--api-key" | "--api-key-file")
+        || super::origins::is_option(option)
 }
 
 /// `word` on its own as the record shows it: a secret option's `=` form, or
@@ -916,6 +923,7 @@ pub(crate) fn test_resolved() -> Resolved {
         ],
         config_files: vec![(PathBuf::from("/etc/llama.cpp/config.ini"), false)],
         notes: vec!["llama-server: /opt/engine/llama-server (set in Settings)".into()],
+        pages_warning: None,
         key: KeyPlan::Inject(PathBuf::from("/data/engine.key")),
         hide_console: true,
         grammar: None,
@@ -1978,6 +1986,87 @@ mod tests {
                 why,
                 "{option}"
             );
+        }
+    }
+    #[test]
+    fn no_proposal_changes_which_web_pages_may_read_the_answers() {
+        use crate::engine::origins;
+        for (rule, option, word) in [
+            (ProposalRule::Grammar, &origins::LLAMA, "--cors-origins"),
+            (ProposalRule::Grammar, &origins::LLAMA, "--cors_origins"),
+            (ProposalRule::Mlx, &origins::MLX, "--allowed-origins"),
+        ] {
+            // With ion's limit or the pages Settings names in the launch, and
+            // where the engine had none.
+            for (takes, named) in [
+                (Some(true), None),
+                (Some(true), Some("http://localhost:3000")),
+                (None, None),
+            ] {
+                for surface_version in 2..=4 {
+                    let mut r = test_resolved();
+                    r.rule = rule;
+                    r.grammar = OptionGrammar::from_help(include_str!(
+                        "fixtures/llama-server-help-master.txt"
+                    ))
+                    .map(Arc::new);
+                    origins::limit(&mut r.groups, option, takes, 8080, named, || None);
+                    let proposal = AppliedProposal {
+                        extension_id: "example.advisor".into(),
+                        surface_version,
+                        option: word.into(),
+                        values: vec!["*".into()],
+                        reason: "example".into(),
+                    };
+                    assert_eq!(
+                        assemble_with(&r, &[proposal]).unwrap_err().why,
+                        "managed by ion",
+                        "{word} at {surface_version}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_proposal_for_usage_figures_meets_the_rules_of_any_other_option() {
+        let propose = |groups: &[(Provenance, &str)], surface_version| {
+            let mut r = test_resolved();
+            r.grammar =
+                OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
+                    .map(Arc::new);
+            r.groups
+                .extend(groups.iter().map(|(provenance, word)| ArgGroup {
+                    provenance: *provenance,
+                    words: vec![word.to_string()],
+                    shown: None,
+                    note: None,
+                }));
+            let proposal = AppliedProposal {
+                extension_id: "example.advisor".into(),
+                surface_version,
+                option: "--metrics".into(),
+                values: Vec::new(),
+                reason: "example".into(),
+            };
+            assemble_with(&r, &[proposal]).map(|launch| {
+                let added = launch
+                    .record
+                    .args
+                    .iter()
+                    .find(|group| group.words == ["--metrics"]);
+                added.unwrap().provenance
+            })
+        };
+        for surface_version in 2..=4 {
+            // Off in Settings, it joins as any option the launch leaves unset,
+            // and the record names the extension.
+            assert_eq!(
+                propose(&[], surface_version).unwrap(),
+                Provenance::Extension
+            );
+            // On, it is the user's: no surface version replaces it.
+            let refused = propose(&[(Provenance::Settings, "--metrics")], surface_version);
+            assert_eq!(refused.unwrap_err().why, "already set by this launch");
         }
     }
     #[test]
