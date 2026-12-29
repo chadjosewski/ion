@@ -101,7 +101,8 @@ pub(crate) async fn validate(
         .filter(|(_, present)| *present)
         .map(|(file, _)| file.clone())
         .collect();
-    // The model in the setup, when it is certain that the engine loads it.
+    // The model in the setup, when it is certain that the engine loads it as
+    // its file says.
     let model = (configs.is_empty() && !another_model(resolved, prepared))
         .then(|| PathBuf::from(&config.model_path));
     let path = PathBuf::from(file);
@@ -134,18 +135,18 @@ fn names_an_address(file: &Path) -> bool {
     })
 }
 
-/// Whether the launch may load another model than the one its setup names.
+/// Whether the launch may load another model than the one its setup names, or
+/// that one with other metadata, which can give it another width.
 fn another_model(resolved: &Resolved, prepared: &PreparedLaunch) -> bool {
     let command = prepared.command.as_std();
-    command
-        .get_args()
-        .any(|word| super::moe::alternate_model_source(&word.to_string_lossy()))
-        || resolved.inherited.iter().any(|(name, value)| {
-            !value.is_empty()
-                && super::moe::ALTERNATE_MODEL_VARIABLES
-                    .iter()
-                    .any(|other| same_variable(name, other))
-        })
+    command.get_args().any(|word| {
+        word == "--override-kv" || super::moe::alternate_model_source(&word.to_string_lossy())
+    }) || resolved.inherited.iter().any(|(name, value)| {
+        !value.is_empty()
+            && super::moe::ALTERNATE_MODEL_VARIABLES
+                .iter()
+                .any(|other| same_variable(name, other))
+    })
 }
 
 /// Why the engine could not use the picture file at `path` with `model`.

@@ -210,7 +210,8 @@ llama.cpp b12110.
   refuses one that is missing, cannot be read, is not a GGUF file, is cut off, or
   is a model instead of a projector. It also refuses a projector whose width is
   another than the model's, unless Extra arguments, an environment variable or a
-  llama.cpp `config.ini` could make the engine load another model. The refusal
+  llama.cpp `config.ini` could make the engine load another model, or Extra
+  arguments change the model's metadata (`--override-kv`). The refusal
   names the file; at sign-in, ion's log says only that the picture file was
   refused, because that log holds no paths. The engine itself finds these
   problems only after it has loaded the whole model.

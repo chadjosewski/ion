@@ -66,7 +66,7 @@ async fn an_unusable_picture_file_is_refused_at_check_and_start_but_not_at_a_sav
 }
 
 #[tokio::test]
-async fn a_picture_file_is_not_compared_with_a_model_the_launch_may_replace() {
+async fn a_picture_file_is_not_compared_with_a_model_the_launch_may_replace_or_change() {
     let dir = TempDir::new("picture-other-model");
     let text_model = write(&dir, "model.gguf", &model(8));
     let narrow = write(&dir, "narrow.gguf", &projector(4));
@@ -77,6 +77,11 @@ async fn a_picture_file_is_not_compared_with_a_model_the_launch_may_replace() {
     by_option.groups[2]
         .words
         .extend(["-hf".into(), "a/b".into()]);
+    let mut by_metadata = plain.clone();
+    by_metadata.groups[2].words.extend([
+        "--override-kv".into(),
+        "gemma3.embedding_length=int:4".into(),
+    ]);
     let mut by_variable = plain.clone();
     by_variable
         .inherited
@@ -86,6 +91,7 @@ async fn a_picture_file_is_not_compared_with_a_model_the_launch_may_replace() {
     for (resolved, refused) in [
         (plain, true),
         (by_option, false),
+        (by_metadata, false),
         (by_variable, false),
         (by_file, false),
     ] {
