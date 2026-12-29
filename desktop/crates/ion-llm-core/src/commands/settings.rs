@@ -2677,7 +2677,7 @@ pub async fn install_autostart(
     // Every platform applies the persisted bind confirmation before writing or
     // registering an auto-start job. Every launcher repeats it at sign-in.
     let root = state.data_root.clone();
-    let config = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(move || {
+    let config = tokio::time::timeout(crate::commands::server::PREPARE_TIMEOUT, blocking(move || {
         let store = presets::list_presets_readonly(&root)?;
         let id = store.default_id.ok_or_else(|| IonError::not_found("There is no default preset. Set a default preset before installing auto-start.".into()))?;
         let preset = store.presets.into_iter().find(|preset| preset.id == id)
@@ -2685,7 +2685,7 @@ pub async fn install_autostart(
         let config = preset.server_config();
         crate::net::validate_preset_for_autostart(&root, &preset, &config)?;
         Ok(config)
-    })).await.map_err(|_| IonError::internal("The auto-start bind check timed out. Check that the presets file is accessible and try again.".into()))??;
+    })).await.map_err(|_| IonError::internal("The check of the auto-start preset timed out. Check that the presets file and the engine are accessible and try again.".into()))??;
     // Outside the timeout above: a check may take PREPARE_TIMEOUT plus PROVIDER_TIMEOUT.
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();

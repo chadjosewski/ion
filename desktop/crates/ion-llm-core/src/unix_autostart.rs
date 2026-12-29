@@ -1087,7 +1087,7 @@ mod runtime {
         let _mutation = MUTATION.lock().await;
         let root = state.data_root.clone();
         let preset = tokio::time::timeout(
-            Duration::from_secs(10),
+            crate::commands::server::PREPARE_TIMEOUT,
             blocking(move || {
                 let store = presets::list_presets_readonly(&root)?;
                 let id = store

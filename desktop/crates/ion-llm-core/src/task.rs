@@ -970,7 +970,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         let _mutation = MUTATION.lock().await;
         let root = state.data_root.clone();
         let preset = tokio::time::timeout(
-            Duration::from_secs(10),
+            crate::commands::server::PREPARE_TIMEOUT,
             blocking(move || {
                 let preset = default_preset(&root)?;
                 crate::net::validate_preset_for_autostart(&root, &preset, &preset.server_config())?;
@@ -978,7 +978,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             }),
         )
         .await
-        .map_err(|_| internal_problem("bind check timed out; no task was changed"))??;
+        .map_err(|_| internal_problem("preset check timed out; no task was changed"))??;
         let preset_name = preset.name.clone();
         let preset_id = preset.id.clone();
         let root = state.data_root.clone();
