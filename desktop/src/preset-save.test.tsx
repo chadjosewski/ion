@@ -157,6 +157,25 @@ describe("a save that ends after another row was chosen", () => {
     expect(told).toEqual([]);
   });
 
+  it("shows its refusal for now as the check of the configuration it was made with, not of another row's", async () => {
+    const refusal = { status: "refused", decision: { ...admit, outcome: "refuse", transient: true, headline: "Still reading the model." } } as Written;
+    const answer = deferred<Written>();
+    vi.spyOn(api, "updatePreset").mockResolvedValueOnce(refusal).mockReturnValue(answer.promise);
+    await show();
+    await press(SAVE);
+    expect(container.textContent).toContain("Still reading the model.");
+    expect(disabled("Checking…")).toBe(true);
+    // A newer answer ends it.
+    const newer: CheckQueue = { ...queue, answer: (id) => { const a = queue.answer(id); return a && { ...a, checkedAt: 2 }; } };
+    await show({ queue: newer });
+    expect(disabled("Start server")).toBe(false);
+    await press(SAVE);
+    await show({ card: rowCard("setup:p3", "coding 16k", { ...cfg, ctx_size: 16384 }) });
+    await settle(() => answer.resolve(refusal));
+    expect(container.textContent).not.toContain("Still reading the model.");
+    expect(disabled("Start server")).toBe(false);
+  });
+
   it("keeps its failure for its own row", async () => {
     const answer = deferred<Written>();
     vi.spyOn(api, "updatePreset").mockReturnValue(answer.promise);
@@ -212,6 +231,20 @@ describe("one save at a time", () => {
     await settle(() => { button("Confirm save", "bind").click(); button("Confirm save", "bind").click(); });
     expect(update.mock.calls.map((call) => call[6])).toEqual([false, true]);
     await settle(() => answer.resolve(preset("p1", "coding", open)));
+    expect(told).toEqual(["saved"]);
+  });
+
+  it("keeps the question on the panel, its buttons busy, until the confirmed save has ended", async () => {
+    const answer = deferred<Written>();
+    vi.spyOn(api, "updatePreset").mockResolvedValueOnce(asks).mockReturnValue(answer.promise);
+    await show({ card: rowCard("setup:p1", "coding", open) });
+    await press(SAVE);
+    const asked = () => [notice("bind") !== null, disabled("Confirm save"), disabled("Cancel")];
+    expect(asked()).toEqual([true, false, false]);
+    await press("Confirm save", "bind");
+    expect(asked()).toEqual([true, true, true]);
+    await settle(() => answer.resolve(preset("p1", "coding", open)));
+    expect(asked()).toEqual([false, undefined, undefined]);
     expect(told).toEqual(["saved"]);
   });
 
@@ -321,6 +354,18 @@ describe("what Home is told", () => {
     await press("Save as preset…", "unsaved");
     await settle(() => typeInto('[data-notice-actions="unsaved"] input[aria-label="Preset name"]', "a 8k"));
     await press("Save", "unsaved");
+    expect(told).toEqual(["saved", "went on"]);
+  });
+
+  it("hears that the click goes on when its new preset was saved only after the network access question", async () => {
+    const create = vi.spyOn(api, "createPreset").mockResolvedValueOnce(asks).mockResolvedValue(preset("p9", "a 8k", open));
+    await show({ card: rowCard("model:/m/a.gguf", null, open), leaving: leaving() });
+    await press("Save as preset…", "unsaved");
+    await settle(() => typeInto('[data-notice-actions="unsaved"] input[aria-label="Preset name"]', "a 8k"));
+    await press("Save", "unsaved");
+    expect(told).toEqual([]);
+    await press("Confirm save", "bind");
+    expect(create.mock.calls.map((call) => call[5])).toEqual([false, true]);
     expect(told).toEqual(["saved", "went on"]);
   });
 
@@ -456,6 +501,21 @@ describe("a row menu's Set as auto-start default", () => {
     expect(setDefault).not.toHaveBeenCalled();
     await show({ setDefault: { rowId: "setup:p2", n: 2 } });
     expect(setDefault.mock.calls).toEqual([["p2"]]);
+  });
+
+  it("is over, too, when a preset just made is still being set as the default", async () => {
+    const set = deferred<DefaultSet>();
+    vi.spyOn(api, "createPreset").mockResolvedValue(preset("p9", "a · auto-start"));
+    const setDefault = vi.spyOn(api, "setDefaultPreset").mockReturnValueOnce(set.promise).mockResolvedValue({ rebound: true, note: null });
+    await show({ card: MODEL });
+    await press(DEFAULT);
+    expect(setDefault.mock.calls).toEqual([["p9"]]);
+    await show({ card: SECOND, setDefault: { rowId: "setup:p2", n: 1 } });
+    expect(setDefault.mock.calls).toEqual([["p9"]]);
+    await settle(() => set.resolve({ rebound: true, note: null }));
+    expect(setDefault.mock.calls).toEqual([["p9"]]);
+    await show({ setDefault: { rowId: "setup:p2", n: 2 } });
+    expect(setDefault.mock.calls).toEqual([["p9"], ["p2"]]);
   });
 
   it("writes the model row it names, whose own auto-start preset it reuses", async () => {
