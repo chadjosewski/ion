@@ -45,8 +45,9 @@ All notable changes to ion are recorded here. The format follows
 - Once complete, a picture file (multimodal projector) with `mmproj` further in
   its name, such as `Model.mmproj-f16.gguf`, is no longer listed as a model, as
   `mmproj-….gguf` never was: no engine can start it. ion therefore no longer
-  offers to delete it. A quant that only such files match is refused; a blank
-  quant filter still downloads every file.
+  offers to delete it on its own; it can go with the last model of its folder.
+  A quant that only such files match is refused; a blank quant filter still
+  downloads every file.
 
 ### Fixed
 
