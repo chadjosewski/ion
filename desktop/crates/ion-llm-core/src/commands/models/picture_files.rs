@@ -5,12 +5,12 @@
 
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::is_delete_staging;
-use super::{is_ion_repo_dir, is_projector, split_shard, ModelEntry};
+use super::{is_ion_repo_dir, is_projector, model_file_name, split_shard, LocalModel, ModelEntry};
 use crate::model_context::picture::{self, Facts, Gguf};
 
 /// The picture files that may belong to a model.
@@ -102,6 +102,30 @@ pub(super) fn needed_by(dir: &Path, path: &Path, models: &[ModelEntry]) -> Vec<S
         .filter(|(_, name)| name.is_some_and(|name| !named || name > Name::Other))
         .map(|(model, _)| model.name.clone())
         .collect()
+}
+
+/// The picture files that may belong to one of the listed models at `models`,
+/// an incomplete one too, whichever ion would choose. In `dir`, as discovery
+/// names them.
+pub(super) fn wanted<'a>(dir: &Path, models: impl Iterator<Item = &'a Path>) -> BTreeSet<PathBuf> {
+    // An incomplete model gets a picture file once it is whole.
+    let whole = |path: &Path| {
+        let (name, partial) = model_file_name(path.file_name()?.to_str()?);
+        if partial && is_partial_projector(name) {
+            return None;
+        }
+        Some(ModelEntry::ready(LocalModel {
+            name: String::new(),
+            path: path.with_file_name(name).to_string_lossy().into_owned(),
+            size_bytes: 0,
+        }))
+    };
+    let models: Vec<ModelEntry> = models.filter_map(whole).collect();
+    let found = with_candidates(dir, &models, |candidates| {
+        let paths = candidates.iter().map(|found| found.projector.path.clone());
+        paths.collect::<Vec<_>>()
+    });
+    found.into_iter().flatten().flatten().collect()
 }
 
 fn with_candidates<T>(
@@ -313,7 +337,6 @@ pub(crate) fn is_partial_projector(file_name: &str) -> bool {
 /// Whether the finished file at `path`, called `file_name`, is a projector and
 /// so no model of its own. Where `mmproj` stands further in, a model may be
 /// called so too, and the header decides.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // only llama.cpp's discovery uses it
 pub(crate) fn is_whole_projector(path: &Path, file_name: &str) -> bool {
     is_projector(file_name) || (is_partial_projector(file_name) && projector_facts(path).is_some())
 }
@@ -419,6 +442,21 @@ fn projector_facts(path: &Path) -> Option<Facts> {
     }
 }
 
+/// Whether the header of the file at `path` says that it is a projector.
+pub(super) fn is_projector_file(path: &Path) -> bool {
+    projector_facts(path).is_some()
+}
+
+/// Whether the file at `path` is a picture file the engine could load: the
+/// only ones pairing finds. Without its kind the engine loads none.
+pub(super) fn is_picture_file(path: &Path) -> bool {
+    picture_facts(path).is_some()
+}
+
+fn picture_facts(path: &Path) -> Option<Facts> {
+    projector_facts(path).filter(|facts| facts.pictures && facts.kind.is_some())
+}
+
 fn width(model: &Path) -> Option<u64> {
     match picture::read(model) {
         Ok(Gguf::Read(facts)) => facts.width,
@@ -436,8 +474,7 @@ fn projectors_in(folder: &Path, models: &[Option<&Path>]) -> Vec<Projector> {
             if !is_gguf(&path) || models.contains(&Some(path.as_path())) {
                 return None;
             }
-            // Without its kind the engine loads none.
-            let facts = projector_facts(&path).filter(|f| f.pictures && f.kind.is_some())?;
+            let facts = picture_facts(&path)?;
             let name = path.file_name()?.to_str()?.to_string();
             Some(Projector {
                 name: Named::of(&name),

@@ -969,7 +969,7 @@ fn delete_listed(root: &DataRoot, name: &str) {
         &ion,
         &plan.id,
         Some(&plan.review),
-        false,
+        Default::default(),
         unhurried(),
     )
     .unwrap();

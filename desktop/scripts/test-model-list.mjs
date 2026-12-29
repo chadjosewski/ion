@@ -533,6 +533,9 @@ assert.deepEqual(ipc.splice(0), [
   const { api } = await load("src/api/tauri.ts");
   await api.deleteModel("/m/c.gguf", "plan-1", "r-1", true);
   assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/c.gguf", planId: "plan-1", review: "r-1", includeOptional: true } }]);
+  // The picture file's box adds its own argument.
+  await api.deleteModel("/m/c.gguf", "plan-1", "r-1", false, true);
+  assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/c.gguf", planId: "plan-1", review: "r-1", includeOptional: false, includePicture: true } }]);
 }
 assert.equal(changed, 2);
 // A setup's first click only arms the inline confirmation; the second deletes it.
