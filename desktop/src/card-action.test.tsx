@@ -99,6 +99,12 @@ async function formCtx() {
   await renderCard({ tab: "fit" });
   return value;
 }
+function typeInto(value: string) {
+  const input = container.querySelector<HTMLInputElement>("#ctx_size")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+const typeCtx = (value: string) => act(async () => typeInto(value));
 async function press(label: string) {
   await act(async () => buttonNamed(label)!.click());
   await flush();
@@ -176,6 +182,134 @@ describe("a refusal's action", () => {
     await wait(450);
     expect(configs).toEqual([]);
   });
+
+  it("leaves the form alone when the row's own configuration changed before the write ends", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const write = deferred<Settings>();
+    vi.spyOn(api, "updateSettings").mockReturnValue(write.promise);
+    await renderCard();
+    await press("Use 4,096 tokens");
+    await renderCard({ card: configCard({ ...cfg, port: 9090 }) });
+    await act(async () => write.resolve(stored({ ctx_size: 4096 })));
+    await flush();
+    expect(await formCtx()).toBe("8192");
+    await wait(450);
+    expect(configs).toEqual([]);
+  });
+
+  it("keeps an edit made after the click, before the card is drawn busy", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const write = deferred<Settings>();
+    vi.spyOn(api, "updateSettings").mockReturnValue(write.promise);
+    // Basics was open before Fit check, so its fields are there to type into.
+    await renderCard({ tab: "basics" });
+    await renderCard({ tab: "fit" });
+    await act(async () => {
+      buttonNamed("Use 4,096 tokens")!.click();
+      typeInto("2048");
+    });
+    await flush();
+    await act(async () => write.resolve(stored({ ctx_size: 4096 })));
+    await flush();
+    expect(await formCtx()).toBe("2048");
+    await wait(450);
+    expect(configs.map((c) => c.ctx_size)).toEqual([2048]);
+  });
+
+  const pathChanges: [string, Partial<ReturnType<typeof useAppStore.getState>>][] = [
+    ["are being changed", { pathsBusy: true }], ["were changed", { pathsRevision: 7 }],
+  ];
+  for (const [when, change] of pathChanges) {
+    it(`leaves the form alone when the paths ${when} as the write ends`, async () => {
+      vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+      const write = deferred<Settings>();
+      vi.spyOn(api, "updateSettings").mockReturnValue(write.promise);
+      await renderCard();
+      const revision = useAppStore.getState().settingsRevision;
+      await press("Use 4,096 tokens");
+      await act(async () => useAppStore.setState(change));
+      await act(async () => write.resolve(stored({ ctx_size: 4096 })));
+      await flush();
+      // Settings were written all the same, and the store knows.
+      expect(useAppStore.getState().settingsRevision).toBe(revision + 1);
+      expect(await formCtx()).toBe("8192");
+      await wait(450);
+      expect(configs).toEqual([]);
+    });
+  }
+
+  it("changes only the form when it patches no Settings", async () => {
+    const read = vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const update = vi.spyOn(api, "updateSettings").mockImplementation(async (value) => value);
+    await renderCard({ queue: stubQueue(refusal([{ label: "Here only", patch: [{ field: "ctx_size", value: 4096 }] }])) });
+    const revision = useAppStore.getState().settingsRevision;
+    await press("Here only");
+    expect(read).not.toHaveBeenCalled();
+    expect(await formCtx()).toBe("4096");
+    expect(update).not.toHaveBeenCalled();
+    expect(useAppStore.getState().settingsRevision).toBe(revision);
+  });
+
+  for (const busy of ["serverBusy", "pathsBusy"] as const) {
+    it(`does nothing when clicked as ${busy} is set, and applies once clicked again after it`, async () => {
+      const read = vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+      const update = vi.spyOn(api, "updateSettings").mockImplementation(async (value) => value);
+      await renderCard();
+      // Clicked before the card is drawn again, so the button is not disabled yet.
+      await act(async () => {
+        useAppStore.setState({ [busy]: true });
+        buttonNamed("Use 4,096 tokens")!.click();
+      });
+      await flush();
+      expect(useAppStore.getState()[busy]).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => useAppStore.setState({ [busy]: false }));
+      expect(await formCtx()).toBe("8192");
+      await press("Use 4,096 tokens");
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(await formCtx()).toBe("4096");
+    });
+  }
+
+  it("says that it could not be applied when the failure has no text, and drops that once pressed again", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const again = deferred<Settings>();
+    vi.spyOn(api, "updateSettings").mockRejectedValueOnce({}).mockReturnValue(again.promise);
+    await renderCard();
+    await press("Use 4,096 tokens");
+    expect(errorNotice()).toContain("ion could not apply this change.");
+    await press("Use 4,096 tokens");
+    expect(useAppStore.getState().serverBusy).toBe(true);
+    expect(errorNotice()).toBeNull();
+    await act(async () => again.resolve(stored({ ctx_size: 4096 })));
+    await flush();
+    expect(await formCtx()).toBe("4096");
+  });
+
+  it("writes nothing when Settings cannot be read", async () => {
+    vi.spyOn(api, "getSettings").mockRejectedValue(new Error("read failed"));
+    const update = vi.spyOn(api, "updateSettings").mockImplementation(async (value) => value);
+    await renderCard();
+    await press("Use 4,096 tokens");
+    expect(errorNotice()).toContain("read failed");
+    expect(update).not.toHaveBeenCalled();
+    expect(useAppStore.getState().serverBusy).toBe(false);
+    expect(await formCtx()).toBe("8192");
+  });
+
+  it("shows a late failure on the row it was pressed on, not on the row chosen meanwhile", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const write = deferred<Settings>();
+    vi.spyOn(api, "updateSettings").mockReturnValue(write.promise);
+    await renderCard();
+    await press("Use 4,096 tokens");
+    await renderCard({ card: configCard(cfg, "setup:p2") });
+    await act(async () => write.reject(new Error("write failed")));
+    await flush();
+    expect(errorNotice()).toBeNull();
+    await renderCard({ card: configCard(cfg, "setup:p1") });
+    expect(errorNotice()).toContain("write failed");
+  });
 });
 
 describe("a Settings conflict of an action", () => {
@@ -219,6 +353,127 @@ describe("a Settings conflict of an action", () => {
       expect(useAppStore.getState().serverBusy).toBe(false);
     });
   }
+
+  it("keeps the question when a choice is clicked as the server goes busy", async () => {
+    const update = await conflicted();
+    await act(async () => {
+      useAppStore.setState({ serverBusy: true });
+      buttonNamed("Use mine")!.click();
+    });
+    await flush();
+    await act(async () => useAppStore.setState({ serverBusy: false }));
+    await flush();
+    expect(conflictShown()).toBe(true);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  // Both fields the action sets in Settings were changed elsewhere.
+  const both: DecisionAction = { label: "Apply both", patch: [
+    { field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }, { field: "settings/extensions/edit.b/mode", value: "slow" },
+  ] };
+  const bothConflict = { error: { ...conflictError.error, details: { ...conflictError.error.details, conflicts: [
+    ...conflictError.error.details.conflicts, { field: "extension", extension_id: "edit.b", base: { mode: "fast" }, theirs: { mode: "eco" }, yours: { mode: "slow" } },
+  ] } } };
+  type Choice = "Use mine" | "Keep theirs";
+  /** The choice `label` of the question about `field`: on the notice line, or in the list of notices
+   *  below it, whose picker is moved to it. */
+  async function choiceFor(field: string, label: Choice) {
+    const id = `settings-conflict-${field}`;
+    const shown = () => [...container.querySelectorAll<HTMLButtonElement>(`[data-notice-actions="${id}"] button, [data-notice-detail="${id}"] button`)].find((b) => b.textContent === label);
+    const values = [...container.querySelectorAll<HTMLOptionElement>('select[aria-label="Notice shown"] option')].map((o) => o.value);
+    for (const value of values) {
+      if (shown()) break;
+      await act(async () => {
+        const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Notice shown"]')!;
+        picker.value = value;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+    return shown();
+  }
+  async function choose(field: string, label: Choice) {
+    const button = await choiceFor(field, label);
+    await act(async () => button!.click());
+    await flush();
+    await flush();
+  }
+  const orders: [string, Choice, string, Choice][] = [
+    ["ctx_size", "Keep theirs", "extension:edit.b", "Use mine"], ["extension:edit.b", "Use mine", "ctx_size", "Keep theirs"],
+    ["ctx_size", "Use mine", "extension:edit.b", "Keep theirs"], ["extension:edit.b", "Keep theirs", "ctx_size", "Use mine"],
+    ["ctx_size", "Keep theirs", "extension:edit.b", "Keep theirs"],
+  ];
+  for (const [first, choice, second, other] of orders) {
+    it(`asks for each of two fields, and writes only those to keep as mine: ${choice} for ${first}, then ${other} for ${second}`, async () => {
+      let reads = 0;
+      vi.spyOn(api, "getSettings").mockImplementation(async () => (reads++ === 0 ? stored() : stored({ ctx_size: 9000, revision: "r1", extensions: { "edit.b": { mode: "eco", level: 1 } } })));
+      const update = vi.spyOn(api, "updateSettings").mockRejectedValueOnce(bothConflict).mockImplementation(async (value) => value);
+      await renderCard({ queue: stubQueue(refusal([both])) });
+      await press("Apply both");
+      expect(await choiceFor(second, other)).toBeDefined();
+      await choose(first, choice);
+      // The first field is settled; the other is still asked about, and nothing is applied.
+      expect(await choiceFor(first, choice)).toBeUndefined();
+      expect(await choiceFor(second, other)).toBeDefined();
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(await formCtx()).toBe("8192");
+      await choose(second, other);
+      expect(conflictShown()).toBe(false);
+      const mine = [[first, choice], [second, other]].filter(([, c]) => c === "Use mine").map(([field]) => field);
+      expect(update).toHaveBeenCalledTimes(1 + mine.length);
+      if (mine.length > 0) {
+        const [sent, markers] = update.mock.calls[1];
+        expect(sent.ctx_size).toBe(mine[0] === "ctx_size" ? 4096 : 9000);
+        expect(sent.extensions).toEqual(mine[0] === "ctx_size" ? {} : { "edit.b": { mode: "slow", level: 1 } });
+        expect(markers).toEqual(mine[0] === "ctx_size" ? ["ctx_size"] : ["extensions/edit.b/mode"]);
+      }
+      // The action's own values reach the form whatever was kept in Settings.
+      expect(await formCtx()).toBe("4096");
+    });
+  }
+
+  it("asks again when Settings changed once more before Use mine was written", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const details = conflictError.error.details;
+    const second = { error: { ...conflictError.error, details: { ...details, conflicts: [{ ...details.conflicts[0], theirs: 9500 }] } } };
+    const update = vi.spyOn(api, "updateSettings").mockRejectedValueOnce(conflictError).mockRejectedValueOnce(second);
+    await renderCard();
+    await press("Use 4,096 tokens");
+    expect(container.textContent).toContain("Theirs: 9000; yours: 4096.");
+    await press("Use mine");
+    expect(container.textContent).toContain("Theirs: 9500; yours: 4096.");
+    expect(await formCtx()).toBe("8192");
+    await press("Keep theirs");
+    expect(conflictShown()).toBe(false);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(await formCtx()).toBe("4096");
+  });
+
+  it("drops the question once another action is pressed", async () => {
+    vi.spyOn(api, "getSettings").mockResolvedValue(stored());
+    const write = deferred<Settings>();
+    vi.spyOn(api, "updateSettings").mockRejectedValueOnce(conflictError).mockReturnValue(write.promise);
+    await renderCard({ queue: stubQueue(refusal([apply, { label: "Use 2,048 tokens", patch: [{ field: "settings/ctx_size", value: 2048 }] }])) });
+    await press("Use 4,096 tokens");
+    expect(conflictShown()).toBe(true);
+    await press("Use 2,048 tokens");
+    expect(conflictShown()).toBe(false);
+    await act(async () => write.reject(new Error("write failed")));
+    await flush();
+    expect(conflictShown()).toBe(false);
+    expect(errorNotice()).toContain("write failed");
+  });
+
+  it("drops the question at an edit of the form, and typing the value back does not bring it back", async () => {
+    await conflicted();
+    await renderCard({ tab: "basics" });
+    expect(conflictShown()).toBe(true);
+    await typeCtx("2048");
+    expect(conflictShown()).toBe(false);
+    await typeCtx("8192");
+    expect(conflictShown()).toBe(false);
+    // The question leaves no error behind.
+    expect(errorNotice()).toBeNull();
+  });
 
   it("drops the question on another row, even one with the same configuration", async () => {
     await conflicted();
