@@ -231,17 +231,21 @@ Codex CLI 0.179.0, each with one-off commands (`claude -p`, `codex exec`): a
 plain answer, a streamed answer, and a tool call that wrote a file. Longer
 sessions and the interactive screens were not tried. llama.cpp makes no strong
 claim that these addresses match the originals, so another version of the client
-or the engine may behave differently.
+or the engine may behave differently. Anthropic
+[does not support](https://code.claude.com/docs/en/llm-gateway) using Claude Code
+with models other than Claude.
 
 You need:
 
 - **A model that can use tools.** The clients act only through tool calls. With a
   very small model, plain answers worked, but many tool calls were wrong.
 - **A large context.** Before your first word, Claude Code sends about 13,000
-  tokens of its own instructions and Codex about 8,000. ion's Windows default,
-  16,384, was enough for one small task; for real work set **Context size** much
-  higher if the model and your memory allow it. When it is too small, the client
-  shows `exceeds the available context size`.
+  tokens of its own instructions and Codex about 8,000. The examples below were
+  tried with **Context size** at 40,960; set it there or higher if the model and
+  your memory allow it. At ion's Windows default, 16,384, Claude Code still wrote
+  one small file, without the two limits shown below; Codex was not tried there.
+  When the context is too small, the client shows
+  `exceeds the available context size`.
 - **The engine API key.** Start the server, then choose **Copy API key** in
   Home's server panel. In the examples below, paste it in place of `<key>`. They
   put it in a variable that lasts until you close the terminal.
@@ -277,6 +281,8 @@ In a Linux shell, write each as `export ANTHROPIC_BASE_URL=http://127.0.0.1:8080
 - Claude Code keeps room for an answer of up to 32,000 tokens. With a context of
   40,960 it therefore began to shorten the conversation after two steps;
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS` at 4,096 stopped that.
+- A one-off command may write files only if you allow it. The trial added
+  `--allowedTools Write` at the end.
 - `ANTHROPIC_API_KEY` in place of `ANTHROPIC_AUTH_TOKEN` works too.
 - With a wrong key it tries again for about three minutes, then says
   `API Error: 401 Invalid API Key`.
@@ -308,6 +314,19 @@ codex exec --profile ion "What is the capital of France?"
 - The address ends in `/v1`.
 - Set `model_context_window` to the server's Context size.
 - `env_key` is the name of the variable that holds the key, not the key.
+- As above, `codex exec` may only read files. The trial that wrote a file in the
+  current folder on Windows had these lines too, the first two above
+  `[model_providers.ion]` and the last two at the end:
+
+  ```toml
+  sandbox_mode = "workspace-write"
+  approval_policy = "never"
+
+  [windows]
+  sandbox = "unelevated"
+  ```
+
+  With them Codex runs the model's commands without asking you.
 - Outside a Git repository, `codex exec` also needs `--skip-git-repo-check`.
 - llama-server leaves out Codex's web search and its grouped tools, among them
   the ones for subagents, so the model cannot use them.
