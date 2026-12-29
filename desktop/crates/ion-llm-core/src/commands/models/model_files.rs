@@ -151,6 +151,13 @@ fn named_files(cmd: &[String]) -> Vec<(usize, String)> {
             None => (word.as_str(), None),
         };
         let name = as_read(name);
+        // A model name may look like an option: `--alias -m` names no file.
+        if matches!(name.as_str(), "-a" | "--alias") {
+            if inline.is_none() {
+                words.next();
+            }
+            continue;
+        }
         let Some(option) = FILE_OPTIONS
             .iter()
             .position(|(names, ..)| names.contains(&name.as_str()))
@@ -472,6 +479,37 @@ mod tests {
         std::os::unix::fs::symlink(&outside, folder.join("in.gguf")).unwrap();
         assert!(is_part_of(&folder.join("in.gguf"), &folder));
         assert!(!is_part_of(&outside, &folder));
+    }
+
+    #[test]
+    fn a_model_name_that_looks_like_an_option_hides_no_file_and_adds_none() {
+        for option in ["--alias", "-a"] {
+            for name in [
+                "-m",
+                "--model",
+                "--model=other.gguf",
+                "-md",
+                "--alias",
+                "other.gguf",
+            ] {
+                let cmd = [
+                    "llama-server",
+                    "--model",
+                    "a.gguf",
+                    option,
+                    name,
+                    "--port",
+                    "80",
+                ];
+                assert_eq!(named(&cmd), ["a.gguf"], "{option} {name}");
+                assert_eq!(launched(&[], vec![], &cmd), ["a.gguf"], "{option} {name}");
+            }
+        }
+        assert_eq!(
+            named(&["llama-server", "--alias", "-m", "-md", "d.gguf"]),
+            ["d.gguf"]
+        );
+        assert_eq!(named(&["llama-server", "--alias"]), [""; 0]);
     }
 
     #[test]

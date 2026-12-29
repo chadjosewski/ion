@@ -61,6 +61,13 @@ pub struct AdvancedOptions {
     pub tensor_split: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_gpu: Option<i32>,
+    /// The model name clients see. Blank is no name.
+    #[serde(
+        default,
+        deserialize_with = "super::model_name::given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model_alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -200,6 +207,7 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("kv_unified_per_slot", "--kv-unified-per-slot"),
     ("split_mode", "--split-mode"),
     ("cpu_moe", "--cpu-moe"),
+    ("model_alias", "--alias"),
 ];
 
 fn invalid(field: &str, message: &str) -> IonError {
@@ -869,6 +877,10 @@ impl AdvancedOptions {
         }
         if let Some(value) = self.kv_unified_per_slot {
             add("kv_unified_per_slot", value.to_string(), true)?;
+        }
+        if let Some(name) = &self.model_alias {
+            super::model_name::check(name).map_err(|why| invalid("model_alias", why))?;
+            add("model_alias", name.clone(), true)?;
         }
         if let Some(grammar) = &catalog.llama_grammar {
             let ordered = words
@@ -1712,7 +1724,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 23);
+        assert_eq!(catalog.fields.len(), 24);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
@@ -1824,6 +1836,46 @@ mod tests {
         }
         let alias = vec!["--alias".into(), "--temp".into()];
         assert!(opts.words(&catalog, [&alias, &[]]).is_ok());
+    }
+
+    #[test]
+    fn a_model_name_reaches_the_engine_as_one_word_and_is_refused_twice_or_as_a_list() {
+        let catalog = llama_catalog(HELP);
+        let named = |name: &str| AdvancedOptions {
+            model_alias: Some(name.into()),
+            ..Default::default()
+        };
+        for name in [r#"Llama "3.3" 70B"#, "org/model", "-m", "--temp"] {
+            assert_eq!(
+                named(name).words(&catalog, [&[], &[]]).unwrap(),
+                ["--alias", name]
+            );
+        }
+        let refusal = |name: &str| {
+            let error = named(name).words(&catalog, [&[], &[]]).unwrap_err();
+            error.to_string()
+        };
+        assert!(refusal("a,b").contains("model_alias holds a comma"));
+        assert!(refusal("a\nb").contains("model_alias holds a tab, a line break"));
+        for flag in ["--alias", "-a", "--alias=x", "-a=x"] {
+            let extra = vec![flag.to_string(), "x".into()];
+            for (lists, source) in [
+                ([extra.as_slice(), &[][..]], "Settings"),
+                ([&[][..], extra.as_slice()], "this launch"),
+            ] {
+                let error = named("x").words(&catalog, lists).unwrap_err().to_string();
+                assert!(
+                    error.contains("model_alias") && error.contains(source),
+                    "{flag}: {error}"
+                );
+            }
+        }
+        // The value of another option is not the option.
+        let value = vec!["--reverse-prompt".to_string(), "--alias".into()];
+        assert!(named("x").words(&catalog, [&value, &[]]).is_ok());
+        let without = llama_catalog("--temp N  Temperature\n");
+        assert!(!without.fields.contains_key("model_alias"));
+        assert!(named("x").words(&without, [&[], &[]]).is_err());
     }
 
     #[test]
