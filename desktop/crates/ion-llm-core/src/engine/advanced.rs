@@ -944,6 +944,10 @@ impl AdvancedOptions {
                 {
                     return Err(invalid("spec_type", &format!("is also set by --spec-default in Extra arguments in {source}. Remove one of the settings.")));
                 }
+                let names = super::repeated_text::DRAFT_MODEL.names;
+                if let Some(flag) = flags.iter().find(|flag| names.contains(&flag.as_str())) {
+                    return Err(invalid("spec_type", &format!("(Repeated text) does not go with {flag} in Extra arguments in {source}: the engine does not use a draft model with it. Remove one of the settings.")));
+                }
             }
         }
         if let Some(grammar) = &catalog.llama_grammar {
@@ -2189,6 +2193,16 @@ mod tests {
             &["--spec-type=ngram-simple"],
             &["--spec-default"],
             &["--spec_default"],
+            // llama-server guesses with these by itself only while no kind is
+            // asked for.
+            &["--spec-draft-model", "x.gguf"],
+            &["--spec_draft_model", "x.gguf"],
+            &["-md", "x.gguf"],
+            &["--model-draft", "x.gguf"],
+            &["--spec-draft-hf", "org/repo"],
+            &["-hfd", "org/repo"],
+            &["-hfrd", "org/repo"],
+            &["--hf-repo-draft", "org/repo"],
         ] {
             let extra = lists(extra);
             for (given, source) in [
@@ -2207,8 +2221,9 @@ mod tests {
         }
         for extra in [
             &["--spec-ngram-mod-n-max", "32"][..],
-            &["--spec-draft-model", "x.gguf"],
+            &["--spec-draft-n-max", "8"],
             &["--alias", "--spec-default"],
+            &["--alias", "-md"],
         ] {
             assert!(
                 on.words(&catalog, [&lists(extra), &[]]).is_ok(),

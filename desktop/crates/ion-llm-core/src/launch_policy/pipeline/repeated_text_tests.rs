@@ -114,6 +114,47 @@ async fn repeated_text_is_refused_beside_a_variable_or_a_config_ini_that_sets_on
     assert!(!check(&ext, &other, Purpose::Check, true).await.is_refusal());
 }
 
+/// Without a kind asked for, llama-server picks the one the draft model is
+/// for; with this one it would only load the model.
+#[tokio::test]
+async fn repeated_text_is_refused_beside_a_draft_model_from_a_variable_or_a_config_ini() {
+    let dir = TempDir::new("repeated-text-draft");
+    let file = dir.path().join("config.ini");
+    let ext = Extensions::none().without_machine_policy();
+    for (place, value) in [
+        ("LLAMA_ARG_SPEC_DRAFT_MODEL", "x.gguf"),
+        ("LLAMA_ARG_SPEC_DRAFT_HF_REPO", "org/repo"),
+        ("config.ini", "spec-draft-model = x.gguf\n"),
+        ("config.ini", "md = x.gguf\n"),
+        ("config.ini", "hf-repo-draft = org/repo\n"),
+        ("config.ini", "LLAMA_ARG_SPEC_DRAFT_HF_REPO = org/repo\n"),
+    ] {
+        let mut setup = resolved();
+        if place == "config.ini" {
+            std::fs::write(&file, value).unwrap();
+            setup.config_files = vec![(file.clone(), true)];
+        } else {
+            setup.inherited.push((place.into(), value.into()));
+        }
+        let refused = check(&ext, &setup, Purpose::Check, true).await;
+        assert!(refused.is_refusal(), "{place} {value}");
+        let text = &refused.headline;
+        assert!(
+            [place, "names a draft model", "Repeated text"]
+                .iter()
+                .all(|part| text.contains(part)),
+            "{text}"
+        );
+        assert!(!starts(&ext, &setup, true).await, "{place} {value}");
+        assert!(starts(&ext, &setup, false).await, "{place} {value}");
+        assert!(!check(&ext, &setup, Purpose::Save, true).await.is_refusal());
+    }
+    let mut empty = resolved();
+    let unnamed = ("LLAMA_ARG_SPEC_DRAFT_MODEL".into(), String::new());
+    empty.inherited.push(unnamed);
+    assert!(!check(&ext, &empty, Purpose::Check, true).await.is_refusal());
+}
+
 #[tokio::test]
 async fn an_inherited_batch_or_slot_count_counts_and_the_launch_comes_before_it() {
     let ext = Extensions::none().without_machine_policy();
@@ -160,6 +201,8 @@ async fn an_extension_cannot_add_a_second_choice_or_a_batch_that_stops_the_engin
     let resolved = resolved();
     for (option, values, refused) in [
         ("--spec-default", &[][..], true),
+        ("--spec-draft-model", &["x.gguf"], true),
+        ("--spec-draft-hf", &["org/repo"], true),
         ("--batch-size", &["259"], true),
         ("--batch-size", &["260"], false),
         ("--parallel", &["32"], true),

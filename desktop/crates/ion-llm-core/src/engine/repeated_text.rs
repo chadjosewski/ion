@@ -2,7 +2,9 @@
 //! ngram-mod`): llama-server guesses the next tokens from text it has already
 //! seen, and the model checks them together. The option's values add up over
 //! the command line, a variable and `config.ini`; none replaces another. So a
-//! launch with this choice may not get a second one from elsewhere.
+//! launch with this choice may not get a second one from elsewhere. Nor may it
+//! name a draft model: llama-server picks the way to guess with such a model
+//! itself only while no kind is asked for, and would load it for nothing.
 use super::context_pool::environment;
 use super::launch::{PreparedLaunch, Resolved};
 use super::option_grammar::{definition, OptionGrammar};
@@ -18,6 +20,19 @@ const VARIABLE: &str = "LLAMA_ARG_SPEC_TYPE";
 const CHOICES: LlamaOptions = LlamaOptions {
     names: &["--spec-type", DEFAULTS],
     variables: &[VARIABLE],
+};
+/// A second model that guesses, as a file or a Hugging Face repository.
+pub(super) const DRAFT_MODEL: LlamaOptions = LlamaOptions {
+    names: &[
+        "--spec-draft-model",
+        "-md",
+        "--model-draft",
+        "--spec-draft-hf",
+        "-hfd",
+        "-hfrd",
+        "--hf-repo-draft",
+    ],
+    variables: &["LLAMA_ARG_SPEC_DRAFT_MODEL", "LLAMA_ARG_SPEC_DRAFT_HF_REPO"],
 };
 
 /// The kind ion offers, when the lines of `--help` on `--spec-type` list it.
@@ -92,7 +107,8 @@ pub(super) fn check_batch<'a>(
 }
 
 /// Refuses a launch with this choice that a variable, a `config.ini` or a
-/// launch policy extension would add another to, or whose batch is too small.
+/// launch policy extension would add another or a draft model to, or whose
+/// batch is too small.
 /// `here` is whether it starts on this computer; a save is for any. A file
 /// not read by `deadline` is left to the engine.
 pub(crate) async fn validate(
@@ -114,10 +130,19 @@ pub(crate) async fn validate(
         if environment(resolved, VARIABLE).is_some() {
             return refuse(format!("The environment variable {VARIABLE} is set too, and the engine would use both. Remove the variable, or clear Repeated text."));
         }
+        // An empty one names no model.
+        let named = |name: &&&str| environment(resolved, name).is_some_and(|v| !v.is_empty());
+        if let Some(name) = DRAFT_MODEL.variables.iter().find(named) {
+            return refuse(format!("The environment variable {name} names a draft model, which the engine does not use with Repeated text. Remove the variable, or clear Repeated text."));
+        }
         let files: Vec<(PathBuf, bool)> = resolved.config_files.clone();
-        let search = tokio::task::spawn_blocking(move || CHOICES.in_config(&files));
-        if let Ok(Ok(true)) = tokio::time::timeout_at(deadline, search).await {
-            return refuse("A llama.cpp config.ini sets spec-type or spec-default too, and the engine would use both. Remove that line, or clear Repeated text.".into());
+        let search = tokio::task::spawn_blocking(move || {
+            [CHOICES, DRAFT_MODEL].map(|options| options.in_config(&files))
+        });
+        match tokio::time::timeout_at(deadline, search).await {
+            Ok(Ok([true, _])) => return refuse("A llama.cpp config.ini sets spec-type or spec-default too, and the engine would use both. Remove that line, or clear Repeated text.".into()),
+            Ok(Ok([_, true])) => return refuse("A llama.cpp config.ini names a draft model, which the engine does not use with Repeated text. Remove that line, or clear Repeated text.".into()),
+            _ => {}
         }
     }
     let words: Vec<String> = prepared
@@ -129,6 +154,9 @@ pub(crate) async fn validate(
     // Extra arguments with it are refused with the choice itself.
     if super::origins::llama_sets(&words, &[DEFAULTS], Some(grammar)) {
         return refuse("A launch policy extension sets --spec-default, which is the same choice as Repeated text. Clear Repeated text, or change the extension.".into());
+    }
+    if super::origins::llama_sets(&words, DRAFT_MODEL.names, Some(grammar)) {
+        return refuse("A launch policy extension names a draft model, which the engine does not use with Repeated text. Clear Repeated text, or change the extension.".into());
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     check_batch(grammar, &words, |name| {
