@@ -11,7 +11,7 @@ import { cardGate, giveUpOf, LAST_START_REFUSED, PORT_FIELD_ID, TopCardContainer
 import type { CheckQueue } from "./lib/checkQueue";
 import { checkKey } from "./lib/launchCheck";
 import type { TopCard } from "./lib/homeModel";
-import type { CheckAnswer, RowView } from "./lib/rowState";
+import { TRANSIENT_GIVE_UP_MS, type CheckAnswer, type RowView } from "./lib/rowState";
 import { useAppStore } from "./store/appStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
@@ -58,6 +58,7 @@ afterEach(async () => {
   container.remove();
   useAppStore.setState(useAppStore.getInitialState(), true);
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -146,6 +147,35 @@ describe("a refusal for now", () => {
     await press('Save to "Long context"');
     expect(api.updatePreset).toHaveBeenCalledTimes(1);
     expect(text()).toContain("checking fit…");
+    expect(text()).not.toContain("Still reading the model.");
+  });
+
+  it("of a Start reads Checking with its headline", async () => {
+    vi.spyOn(api, "startServer").mockResolvedValue({ status: "refused", decision: forNow } as never);
+    await renderCard();
+    await press("Start server");
+    expect(text()).toContain("Still reading the model.");
+    expect(text()).not.toContain("Couldn't check");
+    expect(buttonNamed("Checking…")!.disabled).toBe(true);
+  });
+
+  it("that ends a switch reads Can't check, and goes once the previous configuration is started", async () => {
+    vi.useFakeTimers();
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const click = async (label: string) => { await act(async () => buttonNamed(label)!.click()); await pass(0); };
+    vi.spyOn(api, "checkLaunch").mockResolvedValue(admit);
+    vi.spyOn(api, "stopServer").mockImplementation(async () => { useAppStore.setState({ server: { ...ready, phase: "stopped" } }); });
+    const start = vi.spyOn(api, "startServer").mockResolvedValue({ status: "refused", decision: forNow } as never);
+    useAppStore.setState({ server: { ...ready, config: { ...cfg, model_path: "/m/b.gguf" } } });
+    await act(async () => root.render(<TopCardContainer card={configCard()} queue={queueOf(answer(admit))} signIn={null} signInConfig={null} tab="basics"
+      onConfigChange={() => {}} onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />));
+    await click("Switch to this");
+    await pass(TRANSIENT_GIVE_UP_MS + 5000);
+    expect(text()).toContain("Couldn't check: Still reading the model.");
+    // The Start of the previous configuration does not answer.
+    start.mockImplementation(() => new Promise(() => {}));
+    await click("Start the previous configuration");
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ model_path: "/m/b.gguf" }), false, null);
     expect(text()).not.toContain("Still reading the model.");
   });
 });
