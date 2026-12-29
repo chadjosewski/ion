@@ -77,22 +77,8 @@ pub(crate) const PAGES: LlamaOptions = LlamaOptions {
 /// The options with which llama-server allows only pages of this computer
 /// unless `PAGES` are given (b13111; b12110 not yet for the MCP proxy).
 pub(crate) const TOOLS: LlamaOptions = LlamaOptions {
-    names: &[
-        "--tools",
-        "-ag",
-        "--agent",
-        "--mcp-servers-config",
-        "--mcp-servers-json",
-        "--ui-mcp-proxy",
-        "--webui-mcp-proxy",
-    ],
-    variables: &[
-        "LLAMA_ARG_TOOLS",
-        "LLAMA_ARG_AGENT",
-        "LLAMA_ARG_MCP_SERVERS_CONFIG",
-        "LLAMA_ARG_MCP_SERVERS_JSON",
-        "LLAMA_ARG_UI_MCP_PROXY",
-    ],
+    names: &super::risky_options::LOCAL_NAMES,
+    variables: &super::risky_options::LOCAL_VARIABLES,
 };
 
 /// What the launch record says about ion's own value.
