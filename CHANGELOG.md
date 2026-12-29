@@ -14,14 +14,14 @@ All notable changes to ion are recorded here. The format follows
   one (`--allowed-origins` for MLX, `--cors-origins` for llama-server) whenever
   it starts a server, at sign-in too. **Open chat**, chat apps and command-line
   clients work as before. A chat client that runs in the browser from another
-  address, also from another port on this computer, must be allowed once: give
-  the engine's option with its address in Extra arguments, for example
-  `--allowed-origins http://localhost:3000` (MLX) or
-  `--cors-origins http://localhost:3000` (llama-server). With llama-server
+  address, also from another port on this computer, must be allowed once: name its
+  address, for example `http://localhost:3000`, in the new **Settings → Server
+  defaults → Allowed web pages**, and start the server again. With llama-server
   b12311 and later, the same goes for a reverse proxy that passes its own name
-  on. If you already give that option, nothing changes. An mlx-lm before 0.31.2
-  or a llama-server before b10010 does not have it; it starts as before, and
-  the log says that web pages are not limited. See
+  on. If you already give the engine's option in Extra arguments, nothing
+  changes. An mlx-lm before 0.31.2 or a llama-server before b10010 does not
+  have the option; it starts as before, and the log says that web pages are not
+  limited. See
   [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
 
 ## [0.3.0] - 2026-12-28

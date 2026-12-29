@@ -1996,8 +1996,13 @@ mod tests {
             (ProposalRule::Grammar, &origins::LLAMA, "--cors_origins"),
             (ProposalRule::Mlx, &origins::MLX, "--allowed-origins"),
         ] {
-            // With ion's limit in the launch, and where the engine had none.
-            for takes in [Some(true), None] {
+            // With ion's limit or the pages Settings names in the launch, and
+            // where the engine had none.
+            for (takes, named) in [
+                (Some(true), None),
+                (Some(true), Some("http://localhost:3000")),
+                (None, None),
+            ] {
                 for surface_version in 2..=4 {
                     let mut r = test_resolved();
                     r.rule = rule;
@@ -2005,7 +2010,7 @@ mod tests {
                         "fixtures/llama-server-help-master.txt"
                     ))
                     .map(Arc::new);
-                    origins::limit(&mut r.groups, option, takes, 8080);
+                    origins::limit(&mut r.groups, option, takes, 8080, named);
                     let proposal = AppliedProposal {
                         extension_id: "example.advisor".into(),
                         surface_version,

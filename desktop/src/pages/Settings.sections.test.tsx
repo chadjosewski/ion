@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, type EnvironmentInfo } from "../api/tauri";
 import { QUOTING_HINT } from "../components/ExtraArgsField";
+import { WEB_PAGES_HINT } from "../components/WebPagesField";
 import { useAppStore } from "../store/appStore";
 import { Settings } from "./Settings";
 
@@ -33,7 +34,7 @@ beforeEach(() => {
   vi.spyOn(api, "getPaths").mockResolvedValue(paths);
   vi.spyOn(api, "getSettings").mockResolvedValue({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false, allowed_web_pages: null,
   });
   vi.spyOn(api, "getAutostartStatus").mockResolvedValue({
     kind: "scheduledtask", installed: false, path: "ion Server (fixture)", label: "ion Server (fixture)", loaded: false,
@@ -119,7 +120,7 @@ it("holds a long extra-arguments problem and a resplit to their lines in Server 
   const problem = "have an unclosed quote after --chat-template-kwargs; close it. ".repeat(6).trim();
   vi.spyOn(api, "getSettings").mockResolvedValue({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false, allowed_web_pages: null,
   });
   const check = vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem, resplit: null });
   await act(async () => { root.render(<Settings />); });
@@ -144,11 +145,51 @@ it("holds a long extra-arguments problem and a resplit to their lines in Server 
   expect(Array.from(container.querySelectorAll<HTMLElement>('[data-settings-section="defaults"] [data-full-text]')).some((text) => text.title === QUOTING_HINT)).toBe(false);
 });
 
+it.each(["llamacpp", "mlx"] as const)("saves the allowed web pages, and says why it cannot (%s)", async (engine) => {
+  useAppStore.setState({ platform: { os: engine === "mlx" ? "macos" : "windows", engine } });
+  const settings = {
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: null, n_gpu_layers: null, threads: null,
+    extra_args: null, recommended_flags: false, allowed_web_pages: "http://a.example", revision: "r0",
+  };
+  vi.spyOn(api, "getSettings").mockResolvedValue(settings);
+  const problem = "Address 1 does not start with http:// or https://.";
+  vi.spyOn(api, "checkWebPages").mockImplementation(async (value) => (value.startsWith("http") ? null : problem));
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async (sent) => sent);
+  await act(async () => { root.render(<Settings />); });
+
+  const input = container.querySelector<HTMLInputElement>("#allowed-web-pages")!;
+  expect(container.querySelector("label[for='allowed-web-pages']")?.textContent).toBe("Allowed web pages");
+  expect(input.value).toBe("http://a.example");
+  const saveButton = () => Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Save defaults")!;
+  const type = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const said = () => document.getElementById(input.getAttribute("aria-describedby")!)?.textContent;
+  expect(said()).toBe(WEB_PAGES_HINT);
+
+  await type("localhost:3000");
+  expect(said()).toBe(problem);
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(saveButton().disabled).toBe(true);
+
+  await type("http://localhost:3000");
+  expect(said()).toBe(WEB_PAGES_HINT);
+  expect(saveButton().disabled).toBe(false);
+  await act(async () => { saveButton().click(); });
+  expect(save.mock.calls[0][0].allowed_web_pages).toBe("http://localhost:3000");
+
+  // Emptied, no other page is allowed.
+  await type("");
+  await act(async () => { saveButton().click(); });
+  expect(save.mock.calls[1][0].allowed_web_pages).toBeNull();
+});
+
 it("holds an MLX saved value's resplit warning to its lines in Server defaults", async () => {
   useAppStore.setState({ platform: { os: "macos", engine: "mlx" } });
   vi.spyOn(api, "getSettings").mockResolvedValue({
     default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
-    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false, allowed_web_pages: null,
   });
   vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: { now: ["--alias", "a b"], before: ["--alias", "'a", "b"] } });
   await act(async () => { root.render(<Settings />); });

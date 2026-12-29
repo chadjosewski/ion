@@ -31,6 +31,11 @@ pub struct Settings {
     /// it accepts. Off adds none of them; --help still runs when ion needs the
     /// binary's option list, as for a server bound beyond loopback. Ignored by MLX.
     pub recommended_flags: bool,
+    /// The web pages that may read the engine's answers, as addresses such as
+    /// `http://localhost:3000` separated by spaces or commas
+    /// (`engine::origins::addresses`); None or blank allows no other page.
+    /// Extra arguments that set the engine's own option win.
+    pub allowed_web_pages: Option<String>,
     /// Whether the auto-start launcher restarts a crashed server. None means
     /// never set (a v0.1.0 install, or a machine without auto-start) and
     /// counts as on. Written only by the auto-start commands; a Save keeps
@@ -62,6 +67,7 @@ impl Default for Settings {
             threads: None,
             extra_args: None,
             recommended_flags: true,
+            allowed_web_pages: None,
             autostart_recovery: None,
             extensions: Default::default(),
             held_defaults: Default::default(),
@@ -879,7 +885,7 @@ fn served(
 
 /// The fields a Save writes, as `settings.json` keys. The engine path and the
 /// recovery choice have their own commands, and extensions go by id.
-const SAVED_FIELDS: [&str; 7] = [
+const SAVED_FIELDS: [&str; 8] = [
     "default_host",
     "default_port",
     "ctx_size",
@@ -887,6 +893,7 @@ const SAVED_FIELDS: [&str; 7] = [
     "threads",
     "extra_args",
     "recommended_flags",
+    "allowed_web_pages",
 ];
 
 /// One field a save changed that also changed on disk since its copy was read.
@@ -1126,7 +1133,9 @@ fn save_settings_at(
     write_saved(path, configured, previous.as_deref(), s, drop_markers)
 }
 
-/// Writes `s` over `previous`, the file as it stands.
+/// Writes `s` over `previous`, the file as it stands. Allowed web pages ion
+/// cannot use are refused, unless the file already holds them, so a file edited
+/// by hand does not block a save of something else.
 fn write_saved(
     path: &Path,
     configured: Option<&PathSettings>,
@@ -1134,10 +1143,15 @@ fn write_saved(
     s: &Settings,
     drop_markers: &[String],
 ) -> IonResult<()> {
-    if s.llama_server_path != settings_from_text(previous, configured)?.llama_server_path {
+    let stored = settings_from_text(previous, configured)?;
+    if s.llama_server_path != stored.llama_server_path {
         return Err(IonError::conflict(
             "The engine path changed. Reload Settings and use Save paths to change it.".into(),
         ));
+    }
+    if s.allowed_web_pages != stored.allowed_web_pages {
+        crate::engine::origins::addresses(s.allowed_web_pages.as_deref().unwrap_or_default())
+            .map_err(|why| IonError::validation(format!("Allowed web pages: {why}")))?;
     }
     paths::atomic_write_store(path, &saved_document(previous, s, drop_markers)?)
 }
@@ -1360,6 +1374,41 @@ mod data_root_tests {
             files(dir.path()),
             ["config/settings.json", "config/settings.lock"]
         );
+    }
+
+    #[test]
+    fn a_save_refuses_web_pages_ion_cannot_use_but_not_over_a_file_that_holds_them() {
+        let (_dir, root) = temp_root("root-settings-web-pages");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let save = |pages: Option<&str>, port: u16| {
+            let settings = super::Settings {
+                allowed_web_pages: pages.map(String::from),
+                default_port: port,
+                ..super::served_settings(&state).unwrap()
+            };
+            super::save_served(&state, &settings, &[])
+        };
+        let stored = || {
+            let settings = super::get_settings_sync(&state.data_root).unwrap();
+            (settings.allowed_web_pages, settings.default_port)
+        };
+        save(Some("http://localhost:3000"), 8101).unwrap();
+        let kept = (Some("http://localhost:3000".to_string()), 8101);
+        assert_eq!(stored(), kept);
+        let refused = save(Some("http://localhost:3000 *"), 8102).unwrap_err();
+        assert_eq!(
+            refused.detail(),
+            "Allowed web pages: Address 2 has a *. Name each page's own address."
+        );
+        assert_eq!(stored(), kept);
+        save(None, 8103).unwrap();
+        assert_eq!(stored(), (None, 8103));
+
+        // Written by hand: another field still saves.
+        let path = crate::paths::settings_path(&state.data_root).unwrap();
+        std::fs::write(&path, r#"{ "allowed_web_pages": "*" }"#).unwrap();
+        save(Some("*"), 8104).unwrap();
+        assert_eq!(stored(), (Some("*".to_string()), 8104));
     }
 
     #[test]
@@ -2374,6 +2423,11 @@ pub struct Resplit {
 /// that splits otherwise now is pointed out.
 pub fn check_extra_args(value: String) -> ExtraArgsCheck {
     extra_args_check(&value)
+}
+
+/// Why ion cannot use these allowed web pages, as a sentence; None when it can.
+pub fn check_web_pages(value: String) -> Option<String> {
+    crate::engine::origins::addresses(&value).err()
 }
 
 #[cfg(not(target_os = "macos"))]

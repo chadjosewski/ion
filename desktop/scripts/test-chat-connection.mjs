@@ -94,7 +94,7 @@ const externalHtml = render(mlxConnectionState(stopped, response), response.mode
 assert.match(externalHtml, /External servers may require their own API key/);
 assert.doesNotMatch(externalHtml, /placeholder such as/);
 // Only a server ion started has ion's limit on web pages.
-const PAGES = /in a web browser cannot read the answers until you allow its address/;
+const PAGES = /in a web browser cannot read the answers until you name its address/;
 assert.doesNotMatch(externalHtml, PAGES);
 assert.match(render(mlxConnectionState(ready, response), response.model_id), PAGES);
 const notice = renderToStaticMarkup(createElement(MlxAccessNotice));

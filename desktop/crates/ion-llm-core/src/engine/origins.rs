@@ -1,7 +1,8 @@
 //! Which other web pages may read an engine's answers. An engine sends no
 //! limit of its own: llama-server's `--cors-origins` and mlx_lm.server's
 //! `--allowed-origins` both default to `*`, any page. ion passes the option
-//! with the server's own address, unless the user set it.
+//! with the addresses Settings names, or with the server's own address when
+//! it names none, unless the user set the option.
 //!
 //! The own address is an exact value both engines and every build read the
 //! same way. llama-server's special value `localhost` is not: b12110 answers
@@ -42,11 +43,73 @@ pub(crate) const MLX: OriginsOption = OriginsOption {
     unknown: "warning: ion could not find out whether this mlx-lm has the --allowed-origins option, so any web page open on this Mac may be able to read the server's answers. Run Doctor to check the Python environment.",
 };
 
+/// The warning for a settings file whose addresses ion cannot use, as after
+/// an edit by hand. The server still starts, with no other page allowed.
+const UNREADABLE: &str = "warning: ion cannot use the allowed web pages in the settings file, so no other web page may read the server's answers. Correct them in Settings.";
+
+/// The warning for several addresses, from the llama-server build, None when
+/// unknown. b12110 sends the whole list as the one origin it allows, which
+/// browsers refuse; b12963 is the first to pick the page's own.
+pub(crate) fn several_warning(build: Option<u32>) -> Option<&'static str> {
+    build.is_none_or(|build| build < 12963).then_some("warning: Settings allows several web pages, and a llama-server before b12963 then lets none of them read its answers. Allow one there, or use a newer llama-server.")
+}
+
 /// The variable llama-server also reads its option from.
 const LLAMA_VARIABLE: &str = "LLAMA_ARG_CORS_ORIGINS";
 
 /// What the launch record says about ion's own value.
 const OWN_NOTE: &str = "other web pages cannot read the answers";
+/// What it says about the addresses in Settings.
+const NAMED_NOTE: &str = "only these web pages can read the answers";
+
+/// The most addresses Settings takes, and the most characters in one.
+const MAX_PAGES: usize = 16;
+const MAX_ADDRESS: usize = 300;
+
+/// The addresses in Settings' `allowed_web_pages`, separated by spaces or
+/// commas, each as a browser names it in `Origin`: lower case, and without
+/// the scheme's own port. Or why one cannot be used, as a sentence for the
+/// field, which names the address by its place and not by its text.
+pub(crate) fn addresses(text: &str) -> Result<Vec<String>, String> {
+    let mut pages = Vec::new();
+    let words = text.split(|c: char| c.is_whitespace() || c == ',');
+    for (index, word) in words.filter(|word| !word.is_empty()).enumerate() {
+        if index == MAX_PAGES {
+            return Err(format!("There are more than {MAX_PAGES} addresses."));
+        }
+        let page = address(word).map_err(|why| format!("Address {} {why}", index + 1))?;
+        if !pages.contains(&page) {
+            pages.push(page);
+        }
+    }
+    Ok(pages)
+}
+
+fn address(word: &str) -> Result<String, String> {
+    if word.len() > MAX_ADDRESS {
+        return Err(format!("is longer than {MAX_ADDRESS} characters."));
+    }
+    if word.contains('*') {
+        return Err("has a *. Name each page's own address.".into());
+    }
+    let scheme = word.split_once("://").map(|(scheme, _)| scheme);
+    let Some(scheme) =
+        scheme.filter(|s| ["http", "https"].iter().any(|k| s.eq_ignore_ascii_case(k)))
+    else {
+        return Err("does not start with http:// or https://.".into());
+    };
+    if word[scheme.len() + 3..].contains(['/', '\\', '?', '#', '@']) {
+        return Err(
+            "has more than a scheme, a host and a port. Leave out the rest, also a / at the end."
+                .into(),
+        );
+    }
+    reqwest::Url::parse(word)
+        .ok()
+        .filter(|url| url.port() != Some(0))
+        .map(|url| url.origin().ascii_serialization())
+        .ok_or_else(|| "has no valid host or port.".into())
+}
 
 /// Whether `option` is either engine's option for the pages it answers.
 pub(crate) fn is_option(option: &str) -> bool {
@@ -54,14 +117,16 @@ pub(crate) fn is_option(option: &str) -> bool {
     [LLAMA.name, MLX.name].contains(&option.as_str())
 }
 
-/// Whether ion added `group` to limit the pages, not the user or an
-/// extension.
-pub(crate) fn is_ions<W: AsRef<str>>(provenance: Provenance, words: &[W]) -> bool {
-    provenance == Provenance::Ion && words.first().is_some_and(|word| is_option(word.as_ref()))
+/// Whether `limit` added the group of `words`, not the user's Extra arguments.
+pub(crate) fn is_limit<W: AsRef<str>>(provenance: Provenance, words: &[W]) -> bool {
+    matches!(provenance, Provenance::Ion | Provenance::Settings)
+        && words.first().is_some_and(|word| is_option(word.as_ref()))
 }
 
-/// Limits the launch in `groups`, which leaves the pages unset, to the
-/// server's own page on `port`: a group before the Extra arguments. `takes` is
+/// Limits the launch in `groups`, which leaves the pages unset, to those
+/// Settings names (`named`), else to the server's own page on `port`: a group
+/// before the Extra arguments. The own page needs no naming beside others,
+/// and a llama-server before b12963 takes one address only. `takes` is
 /// whether the engine has `option`, None when ion could not find out. Without
 /// it nothing is added, since an engine refuses to start with an option it
 /// does not know, and the warning for the log is returned.
@@ -70,6 +135,7 @@ pub(crate) fn limit(
     option: &OriginsOption,
     takes: Option<bool>,
     port: u16,
+    named: Option<&str>,
 ) -> Option<&'static str> {
     match takes {
         Some(true) => {}
@@ -85,16 +151,26 @@ pub(crate) fn limit(
             )
         })
         .unwrap_or(groups.len());
+    let named = addresses(named.unwrap_or_default());
+    let warning = named.is_err().then_some(UNREADABLE);
+    let (provenance, pages, note) = match named {
+        Ok(pages) if !pages.is_empty() => (Provenance::Settings, pages.join(","), NAMED_NOTE),
+        _ => (
+            Provenance::Ion,
+            format!("http://127.0.0.1:{port}"),
+            OWN_NOTE,
+        ),
+    };
     groups.insert(
         at,
         ArgGroup {
-            provenance: Provenance::Ion,
-            words: vec![option.name.into(), format!("http://127.0.0.1:{port}")],
+            provenance,
+            words: vec![option.name.into(), pages],
             shown: None,
-            note: Some(OWN_NOTE.into()),
+            note: Some(note.into()),
         },
     );
-    None
+    warning
 }
 
 /// Whether `words` set `option`, also as `option=value`. `arity` gives how
@@ -247,7 +323,7 @@ mod tests {
                 group(Provenance::ExtraArgsSettings, &["--temp", "1"]),
                 group(Provenance::ExtraArgsLaunch, &["--top-k", "1"]),
             ];
-            assert_eq!(limit(&mut groups, option, Some(true), 9001), None);
+            assert_eq!(limit(&mut groups, option, Some(true), 9001, None), None);
             assert_eq!(groups.len(), 4);
             assert_eq!(groups[1].provenance, Provenance::Ion);
             assert_eq!(groups[1].words, [name, "http://127.0.0.1:9001"]);
@@ -255,12 +331,126 @@ mod tests {
                 groups[1].note.as_deref(),
                 Some("other web pages cannot read the answers")
             );
-            assert!(is_ions(groups[1].provenance, &groups[1].words));
+            assert!(is_limit(groups[1].provenance, &groups[1].words));
             // Without Extra arguments it goes last.
             let mut groups = vec![group(Provenance::Ion, &["--port", "9001"])];
-            limit(&mut groups, option, Some(true), 9001);
+            limit(&mut groups, option, Some(true), 9001, None);
             assert_eq!(groups[1].words[0], name);
         }
+    }
+
+    #[test]
+    fn named_pages_take_the_place_of_the_servers_own_and_the_record_names_settings() {
+        let limited = |option: &OriginsOption, named: &str| {
+            let mut groups = vec![group(Provenance::Ion, &["--port", "9001"])];
+            let warning = limit(&mut groups, option, Some(true), 9001, Some(named));
+            let added = groups.pop().unwrap();
+            assert!(is_limit(added.provenance, &added.words));
+            (added.provenance, added.words[1].clone(), warning)
+        };
+        let own = "http://127.0.0.1:9001".to_string();
+        for option in [&LLAMA, &MLX] {
+            assert_eq!(
+                limited(option, "http://localhost:3000"),
+                (Provenance::Settings, "http://localhost:3000".into(), None)
+            );
+            assert_eq!(
+                limited(option, "http://localhost:3000, https://chat.example"),
+                (
+                    Provenance::Settings,
+                    "http://localhost:3000,https://chat.example".into(),
+                    None
+                )
+            );
+            assert_eq!(limited(option, " "), (Provenance::Ion, own.clone(), None));
+            // Not usable: the server starts, and no other page is allowed.
+            for bad in ["*", "http://localhost:3000 nonsense"] {
+                assert_eq!(
+                    limited(option, bad),
+                    (Provenance::Ion, own.clone(), Some(UNREADABLE))
+                );
+            }
+        }
+        for (build, warns) in [
+            (None, true),
+            (Some(12110), true),
+            (Some(12962), true),
+            (Some(12963), false),
+        ] {
+            assert_eq!(several_warning(build).is_some(), warns, "{build:?}");
+        }
+    }
+
+    #[test]
+    fn addresses_are_read_as_a_browser_names_them() {
+        for (text, pages) in [
+            ("", &[][..]),
+            (" ,\n", &[]),
+            ("http://localhost:3000", &["http://localhost:3000"]),
+            (
+                "HTTP://LocalHost:3000,https://chat.example\thttp://[::1]:8000",
+                &[
+                    "http://localhost:3000",
+                    "https://chat.example",
+                    "http://[::1]:8000",
+                ],
+            ),
+            // A browser leaves out the scheme's own port.
+            (
+                "http://a.example:80 https://a.example:443 https://a.example:80",
+                &[
+                    "http://a.example",
+                    "https://a.example",
+                    "https://a.example:80",
+                ],
+            ),
+            (
+                "http://a.example http://A.example:80",
+                &["http://a.example"],
+            ),
+            (
+                "https://b\u{fc}cher.example",
+                &["https://xn--bcher-kva.example"],
+            ),
+        ] {
+            assert_eq!(addresses(text).unwrap(), pages, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_not_a_plain_origin_is_refused_without_repeating_it() {
+        for (text, why) in [
+            ("*", "Address 1 has a *."),
+            ("http://a.example https://*.example", "Address 2 has a *."),
+            ("localhost:3000", "Address 1 does not start with"),
+            ("localhost", "Address 1 does not start with"),
+            ("null", "Address 1 does not start with"),
+            ("file://x", "Address 1 does not start with"),
+            ("http://localhost:3000/", "Address 1 has more than"),
+            ("http://localhost:3000/chat", "Address 1 has more than"),
+            ("http://localhost\\chat", "Address 1 has more than"),
+            ("http://a.example?q=1", "Address 1 has more than"),
+            ("http://a.example#top", "Address 1 has more than"),
+            ("http://user:secret@a.example", "Address 1 has more than"),
+            ("http://", "Address 1 has no valid host"),
+            ("http://a.example:0", "Address 1 has no valid host"),
+            ("http://a.example:65536", "Address 1 has no valid host"),
+            ("http://a.example:port", "Address 1 has no valid host"),
+        ] {
+            let error = addresses(text).unwrap_err();
+            assert!(error.starts_with(why), "{text}: {error}");
+            assert!(!error.contains("secret"));
+        }
+        let many = |count: usize| {
+            let pages: Vec<String> = (0..count).map(|n| format!("http://h{n}")).collect();
+            addresses(&pages.join(" "))
+        };
+        assert_eq!(many(MAX_PAGES).unwrap().len(), MAX_PAGES);
+        assert!(many(MAX_PAGES + 1).is_err());
+        let long = |length: usize| format!("http://{}", "a.".repeat(length / 2));
+        assert!(addresses(&long(MAX_ADDRESS))
+            .unwrap_err()
+            .contains("longer"));
     }
 
     #[test]
@@ -269,7 +459,7 @@ mod tests {
             for takes in [Some(false), None] {
                 let before = vec![group(Provenance::Ion, &["--port", "9001"])];
                 let mut groups = before.clone();
-                let warning = limit(&mut groups, option, takes, 9001);
+                let warning = limit(&mut groups, option, takes, 9001, Some("http://a"));
                 assert_eq!(groups, before);
                 let expected = match takes {
                     Some(_) => option.lacking,

@@ -574,10 +574,11 @@ fn server_groups(
     Ok((groups, probe.grammar))
 }
 
-/// Keeps other web pages from reading the answers of the launch in `groups`,
-/// unless its arguments, a variable or a config.ini of llama.cpp already set
-/// the pages (`origins::limit`). Returns the warning for the log when ion
-/// cannot. It reads `bin`'s `--help` (`probed`) also when the launch
+/// Keeps web pages other than those Settings names (`named`) from reading the
+/// answers of the launch in `groups`, unless its arguments, a variable or a
+/// config.ini of llama.cpp already set the pages (`origins::limit`). Returns
+/// the warning for the log when ion cannot, or when this llama-server cannot
+/// take the pages named. It reads `bin`'s `--help` (`probed`) also when the launch
 /// itself reads none, so the limit does not depend on Recommended flags.
 fn limit_pages(
     groups: &mut Vec<ArgGroup>,
@@ -585,6 +586,7 @@ fn limit_pages(
     bin: &Path,
     inherited: &[(String, String)],
     config_files: &[(PathBuf, bool)],
+    named: Option<&str>,
 ) -> Option<&'static str> {
     if config_files
         .iter()
@@ -597,7 +599,14 @@ fn limit_pages(
         return None;
     }
     let takes = grammar.map(|grammar| grammar.lookup(origins::LLAMA.name).is_some());
-    origins::limit(groups, &origins::LLAMA, takes, port)
+    let warning = origins::limit(groups, &origins::LLAMA, takes, port, named);
+    let several = takes == Some(true)
+        && origins::addresses(named.unwrap_or_default()).is_ok_and(|pages| pages.len() > 1);
+    if several {
+        // Only here does the build matter, so only here is it read.
+        return origins::several_warning(blocking(|| super::devices::engine_build(bin)).ok());
+    }
+    warning
 }
 
 /// The words of `server_groups`.
@@ -1251,6 +1260,7 @@ impl InferenceEngine for LlamaCpp {
             &binary.path,
             &inherited,
             &config_files,
+            settings.allowed_web_pages.as_deref(),
         );
         let extra_at = groups
             .iter()
@@ -2153,12 +2163,15 @@ mod tests {
         let config_dir = root.config_dir().unwrap();
         fs::create_dir_all(&config_dir).unwrap();
         // The command's words for the option, and the server-log notes on it.
-        let resolve = |recommended: bool, settings_extra: Option<&str>, extra: Option<&str>| {
+        let resolve_with = |named: Option<&str>,
+                            recommended: bool,
+                            settings_extra: Option<&str>,
+                            extra: Option<&str>| {
             fs::write(
                 config_dir.join("settings.json"),
                 serde_json::json!({
                     "llama_server_path": bin, "recommended_flags": recommended,
-                    "extra_args": settings_extra,
+                    "extra_args": settings_extra, "allowed_web_pages": named,
                 })
                 .to_string(),
             )
@@ -2198,6 +2211,9 @@ mod tests {
                 .collect();
             (set, resolved.pages_warning)
         };
+        let resolve = |recommended, settings_extra, extra| {
+            resolve_with(None, recommended, settings_extra, extra)
+        };
         let own = vec!["http://127.0.0.1:9001".to_string()];
         plant_probe(
             &bin,
@@ -2214,6 +2230,17 @@ mod tests {
         let option = "--cors-origins http://localhost:3000";
         assert_eq!(resolve(true, Some(option), None), theirs);
         assert_eq!(resolve(true, None, Some(option)), theirs);
+        // A page Settings names is allowed, unless Extra arguments say otherwise.
+        let page = Some("https://Chat.example");
+        assert_eq!(
+            resolve_with(page, true, None, None),
+            (vec!["https://chat.example".to_string()], None)
+        );
+        assert_eq!(resolve_with(page, true, None, Some(option)), theirs);
+        // The fixture tells no build, so several pages come with a warning.
+        let (pages, warning) = resolve_with(Some("http://a http://b"), true, None, None);
+        assert_eq!(pages, ["http://a,http://b"]);
+        assert!(warning.is_some_and(|text| text.contains("b12963")));
         // An engine without the option, or whose --help fails, still starts.
         let old = "-m,    --model FNAME                    model path\n--host HOST                             ip\n--port PORT                             port\n";
         plant_probe(&bin, Some(old));
@@ -2239,7 +2266,7 @@ mod tests {
             let before = groups.len();
             let files = [(ini.clone(), present)];
             assert_eq!(
-                limit_pages(&mut groups, 8080, &bin, inherited, &files),
+                limit_pages(&mut groups, 8080, &bin, inherited, &files, None),
                 None
             );
             groups.len() - before

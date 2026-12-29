@@ -8,6 +8,7 @@ import { IonDefaultControl, IonDefaultsNotice } from "../../components/IonDefaul
 import { MlxAccessNotice } from "../../components/MlxChatConnection";
 import { MlxOptionsFields } from "../../components/MlxOptionsFields";
 import { SettingsConflictNotice } from "../../components/SettingsConflictNotice";
+import { WebPagesField } from "../../components/WebPagesField";
 import { HelpTip } from "../../components/ui/HelpTip";
 import type { FieldConflict } from "../../lib/settingsEdits";
 import { SectionCard } from "./SectionCard";
@@ -48,7 +49,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
         <div className="space-y-3 short:space-y-1.5">
           {conflict && <SettingsConflictNotice open={conflict.open} baseKnown={conflict.baseKnown}
             disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy} onChoose={onChooseConflict} />}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-[2fr_1fr_4fr] gap-3">
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>
               <input
@@ -69,6 +70,15 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                 onChange={(port) => {
                   if (port !== null) setSettings({ ...settings, default_port: port });
                 }}
+                onValidity={reportValidity}
+              />
+            </div>
+            <div className="min-w-0">
+              <label htmlFor="allowed-web-pages" className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Allowed web pages</label>
+              <WebPagesField
+                id="allowed-web-pages"
+                value={settings.allowed_web_pages}
+                onChange={(allowed_web_pages) => setSettings({ ...settings, allowed_web_pages })}
                 onValidity={reportValidity}
               />
             </div>

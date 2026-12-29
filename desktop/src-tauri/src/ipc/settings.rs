@@ -86,6 +86,11 @@ pub fn check_extra_args(value: String) -> ExtraArgsCheck {
 }
 
 #[tauri::command]
+pub fn check_web_pages(value: String) -> Option<String> {
+    settings::check_web_pages(value)
+}
+
+#[tauri::command]
 pub async fn get_hf_auth_status() -> IonResult<AuthStatus> {
     settings::get_hf_auth_status().await
 }

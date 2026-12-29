@@ -67,6 +67,7 @@ ion's `Settings` type:
 | `n_gpu_layers` | number or null | null on Windows (the engine fits layers; `999` if it cannot), `999` elsewhere | GPU layers (`--n-gpu-layers`) when a setup sets none. llama.cpp only. |
 | `threads` | number or null | null | CPU threads (`--threads`) when a setup sets none; null leaves the engine's default. llama.cpp only. |
 | `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
+| `allowed_web_pages` | string or null | null | The web pages that may read a server's answers, as addresses separated by spaces or commas (see [Web pages that may read the answers](#web-pages-that-may-read-the-answers)). |
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
 | `autostart_recovery` | boolean or null | null | Whether the auto-start launcher restarts a crashed server. Null (never set) counts as on; a first install sets `false`. Written only by **Settings → Auto-start**; Save defaults keeps it. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
@@ -153,7 +154,7 @@ computer. The engine tells the browser which pages may read its answers, and
 both engines name any page by default. ion names only the server's own
 address, `http://127.0.0.1:<port>`, however the server starts: from Home, at
 sign-in, or when ion brings the previous server back. The launch arguments
-show it as ion's.
+show it as ion's, or as Settings' once you name pages there.
 
 A chat client that runs in the browser from another address, also from another
 port on this computer, therefore needs its address allowed. These do not:
@@ -162,24 +163,34 @@ such as a chat app, an editor extension, `curl` or a web interface whose
 server, not its page, calls the engine. If such a program does send a web
 page's `Origin`, it needs its address allowed too.
 
-To allow an address, give the engine's own option in Extra arguments, in
-Settings or for one setup, and start the server again:
+To allow an address, name it in **Settings → Server defaults → Allowed web
+pages**, for example `http://localhost:3000`, and start the server again. It
+applies to every server ion starts, on both engines. The address is the page's
+scheme (`http` or `https`), host and port, with no path and no `/` at the end,
+as the browser sends it: `http://localhost:3000` and `http://127.0.0.1:3000`
+are two addresses. Spaces or commas separate up to 16 of them; `*` is not
+taken. Addresses that an edit of `settings.json` left unusable are not passed
+on: the server starts with no other page allowed, and the log says so.
 
-- llama-server: `--cors-origins http://localhost:3000`
-- MLX: `--allowed-origins http://localhost:3000`
+A llama-server before b12963 cannot take several addresses: with more than one,
+no page can read the answers, and the log warns of it. Name one there, or use a
+newer llama-server.
 
-The address is the page's scheme, host and port, with no path and no `/` at
-the end, as the browser sends it: `http://localhost:3000` and
-`http://127.0.0.1:3000` are two addresses. When you give the option, ion adds
-nothing. Commas separate several addresses, but llama-server before b12963 then
-answers none of them; name one there. `*` allows any page. ion also adds
-nothing when `LLAMA_ARG_CORS_ORIGINS` or a llama.cpp `config.ini` sets the
-pages.
+The engine's own option, `--cors-origins` for llama-server or
+`--allowed-origins` for MLX, in Extra arguments, in Settings or for one setup,
+takes the place of the addresses in Settings; `*` there allows any page. So do
+`LLAMA_ARG_CORS_ORIGINS` and a llama.cpp `config.ini` that sets the pages. A
+launch policy extension cannot set the pages, in the launch or in Settings.
+
+llama-server limits itself to pages of this computer when its server tools or
+MCP servers are on (`--tools`, `--mcp-servers-config`) and nothing names the
+pages. ion's limit is the narrower one. An address you name in Settings is
+allowed then too, so name only pages you trust with those tools.
 
 llama-server b12311 and later also refuse, instead of only withholding the
 answer, a request from a page that is not allowed, and a request that reaches
 `127.0.0.1` under another name, as through a reverse proxy that passes the
-name on. Allow the address the proxy is reached by.
+name on. Name the address the proxy is reached by.
 
 llama-server has the option from b10010 and mlx-lm from 0.31.2. ion reads
 llama-server's `--help`, or mlx-lm's own code, to find out. An engine without

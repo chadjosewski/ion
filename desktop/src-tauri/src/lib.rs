@@ -163,6 +163,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::settings::save_hf_token,
             ipc::settings::get_environment_info,
             ipc::settings::check_extra_args,
+            ipc::settings::check_web_pages,
             ipc::settings::clear_hf_token,
             ipc::settings::clear_all_presets,
             ipc::settings::get_autostart_status,

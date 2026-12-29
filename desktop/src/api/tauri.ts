@@ -602,6 +602,9 @@ export interface Settings {
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
    *  --help lists; off adds none of them; --help still runs when ion needs the option list. */
   recommended_flags: boolean;
+  /** The web pages that may read the engine's answers: addresses such as http://localhost:3000,
+   *  separated by spaces or commas. Null or blank allows no other page. */
+  allowed_web_pages: string | null;
   /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
   autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;
@@ -928,6 +931,8 @@ export const api = {
   saveHfToken: (token: string) => invoke<HfAuthStatus>("save_hf_token", { token }),
   /** How Start reads these llama-server extra arguments: refused, or split otherwise than before. */
   checkExtraArgs: (value: string) => invoke<ExtraArgsCheck>("check_extra_args", { value }),
+  /** Why these allowed web pages cannot be saved, as a sentence; null when they can. */
+  checkWebPages: (value: string) => invoke<string | null>("check_web_pages", { value }),
   clearHfToken: () => invoke<HfAuthStatus>("clear_hf_token"),
   /** Asks about an auto-start that starts one of them, as deletePreset does. */
   clearAllPresets: (autostart?: AutostartAnswer) =>

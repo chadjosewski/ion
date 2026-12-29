@@ -199,7 +199,8 @@ impl InferenceEngine for Mlx {
                 let catalog = advanced_catalog(&venv_python).ok()?;
                 Some(catalog.lists_allowed_origins)
             });
-            pages_warning = origins::limit(&mut groups, &origins::MLX, takes, config.port);
+            let named = settings.allowed_web_pages.as_deref();
+            pages_warning = origins::limit(&mut groups, &origins::MLX, takes, config.port, named);
         }
         let extra_at = groups.len();
         for (provenance, words) in [
@@ -395,11 +396,15 @@ mod tests {
         )
         .unwrap();
         // The command from the option on, and the warning for the log.
-        let resolve = |source: &str, settings_extra: Option<&str>, extra: Option<&str>| {
+        let resolve_with = |named: Option<&str>,
+                            source: &str,
+                            settings_extra: Option<&str>,
+                            extra: Option<&str>| {
             fs::write(package.join("server.py"), source).unwrap();
             fs::write(
                 config_dir.join("settings.json"),
-                serde_json::json!({ "extra_args": settings_extra }).to_string(),
+                serde_json::json!({ "extra_args": settings_extra, "allowed_web_pages": named })
+                    .to_string(),
             )
             .unwrap();
             let config: ServerConfig = serde_json::from_value(serde_json::json!({
@@ -426,6 +431,8 @@ mod tests {
             assert_eq!(from(launch.record.argv()), set);
             (set, resolved.pages_warning)
         };
+        let resolve =
+            |source, settings_extra, extra| resolve_with(None, source, settings_extra, extra);
         let new = "add_argument(\"--port\") add_argument(\"--allowed-origins\")";
         let own = "--allowed-origins http://127.0.0.1:9001";
         assert_eq!(resolve(new, None, None), (Some(own.into()), None));
@@ -441,6 +448,17 @@ mod tests {
             assert_eq!(resolve(new, Some(theirs), None), set);
             assert_eq!(resolve(new, None, Some(theirs)), set);
         }
+        // A page Settings names is allowed, unless Extra arguments say otherwise.
+        let page = Some("https://chat.example");
+        assert_eq!(
+            resolve_with(page, new, None, None),
+            (Some("--allowed-origins https://chat.example".into()), None)
+        );
+        let theirs = "--allowed-origins=*";
+        assert_eq!(
+            resolve_with(page, new, None, Some(theirs)),
+            (Some(theirs.into()), None)
+        );
         // An mlx-lm without the option gets none, and the log says so.
         let (set, warning) = resolve("add_argument(\"--port\")", None, None);
         assert!(set.is_none() && warning.is_some());
