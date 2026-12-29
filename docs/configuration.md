@@ -166,8 +166,9 @@ llama.cpp b12110.
   when a model thinks anyway, for example because a request asks it to.
 - A client's request can ask otherwise. `chat_template_kwargs` with
   `enable_thinking` turns thinking on or off, and `reasoning_effort: "none"`
-  turns it off. `reasoning_budget_tokens`, or `thinking.budget_tokens` in
-  `/v1/messages`, replaces the limit, also with a higher one.
+  turns it off unless Thinking is On. `reasoning_budget_tokens`, or
+  `thinking.budget_tokens` in `/v1/messages`, replaces the limit, also with a
+  higher one.
 - A field that is set comes before the environment variables
   `LLAMA_ARG_REASONING` and `LLAMA_ARG_THINK_BUDGET` and the same settings in a
   llama.cpp `config.ini`. With a blank field, those still apply.

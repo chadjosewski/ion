@@ -4,8 +4,7 @@
 //! what `--reasoning` said.
 use super::launch::{PreparedLaunch, Resolved};
 use super::option_grammar::OptionGrammar;
-use crate::commands::server::ServerConfig;
-use crate::launch_policy::{Decision, Finding};
+use crate::{commands::server::ServerConfig, IonError, IonResult};
 
 /// Whether `words` name `enable_thinking` in a `--chat-template-kwargs`.
 pub(super) fn switched(grammar: Option<&OptionGrammar>, words: &[String]) -> bool {
@@ -35,7 +34,7 @@ pub(crate) fn validate(
     resolved: &Resolved,
     prepared: &PreparedLaunch,
     config: &ServerConfig,
-) -> Result<(), Decision> {
+) -> IonResult<()> {
     let chosen = config
         .advanced
         .as_deref()
@@ -52,6 +51,5 @@ pub(crate) fn validate(
     if !switched(prepared.grammar.as_deref(), &words) {
         return Ok(());
     }
-    let text = "A launch policy extension sets enable_thinking in --chat-template-kwargs, which the engine would follow instead of Thinking. Clear Thinking, or change the extension.";
-    Err(Decision::refuse(text).with_finding(Finding::new("engine", text)))
+    Err(IonError::validation("A launch policy extension sets enable_thinking in --chat-template-kwargs, which the engine would follow instead of Thinking. Clear Thinking, or change the extension.".into()))
 }
