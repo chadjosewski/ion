@@ -95,13 +95,13 @@ it("takes a whole limit of -1 or more, and keeps the last one it could take", as
 
 it("says beside the limit when it does not do what the two fields seem to say", async () => {
   await render({ reasoning: "off", reasoning_budget: 20 });
-  expect(message()).toEqual(["Thinking is Off: this counts only if a model thinks anyway.", false]);
+  expect(message()).toEqual(["Unused with Off, unless a model thinks anyway.", false]);
   await put(choice()!, "on");
   expect(message()).toBeNull();
   await put(limit()!, "0");
   expect(message()).toEqual(["Contradicts On: 0 asks to end thinking at once.", false]);
   await put(choice()!, "");
-  expect(message()).toEqual(["Some models ignore 0: to avoid thinking, set Thinking to Off.", false]);
+  expect(message()).toEqual(["Use Off instead: some models ignore 0.", false]);
   await put(limit()!, "");
   expect(message()).toBeNull();
   // Without a limit there is nothing to say about one.
@@ -117,6 +117,43 @@ it("shows each row only for an engine that lists its option", async () => {
   capabilities.mockResolvedValue({ seed: [], reasoning: ["on", "off", "auto"] });
   await render();
   expect(shown()).toEqual([true, false]);
+});
+
+it("takes only no limit or 0 on a build that offers only those, and does not send the user to a row that is not there", async () => {
+  capabilities.mockResolvedValue({ seed: [], reasoning_budget: ["-1", "0"] });
+  await render({ reasoning_budget: 20 });
+  expect(shown()).toEqual([false, true]);
+  // A limit saved for another build is refused as it stands, not only once it is edited.
+  expect(message()).toEqual(["At most 0", true]);
+  for (const [text, problem] of [["1", "At most 0"], ["-2", "At least -1"]]) {
+    await put(limit()!, text);
+    expect([text, ...message()!]).toEqual([text, problem, true]);
+  }
+  expect(await handedOn()).toBeUndefined();
+  for (const value of [-1, 0]) {
+    await put(limit()!, String(value));
+    expect(message()).toBeNull();
+    expect(await handedOn()).toEqual({ reasoning_budget: value });
+  }
+  const help = document.getElementById("advanced-reasoning_budget-help")!.textContent!;
+  expect(help).toContain("0 asks the model not to think.");
+  expect(help).toContain("--jinja");
+  expect(help).not.toContain("Thinking to Off");
+});
+
+it("sends the user to Thinking only where it is offered", async () => {
+  const help = () => document.getElementById("advanced-reasoning_budget-help")!.textContent!;
+  await render({ reasoning_budget: 0 });
+  expect(help()).toContain("to avoid thinking, set Thinking to Off");
+  expect(help()).not.toContain("--jinja");
+  await act(async () => root.render(null));
+  capabilities.mockResolvedValue({ seed: [], reasoning_budget: [] });
+  await render({ reasoning_budget: 0 });
+  expect(message()).toBeNull();
+  expect(help()).toContain("some models ignore it");
+  expect(help()).not.toContain("Thinking to Off");
+  await put(limit()!, "20");
+  expect(message()).toBeNull();
 });
 
 it("keeps a value the engine has no option for visible until it is reset", async () => {

@@ -317,6 +317,18 @@ impl Catalog {
                         collecting = text.trim_end().ends_with(',');
                     }
                 }
+                // llama-server builds without --reasoning take only -1 and 0 as the limit,
+                // and say so: "currently only one of: -1 for ..., or 0 to ... (default: -1)".
+                "reasoning_budget" => {
+                    let text = detail(help, flag).description;
+                    if let Some((_, list)) = text.split_once("only one of:") {
+                        values.extend(
+                            list.split_whitespace()
+                                .filter(|word| word.parse::<i32>().is_ok())
+                                .map(String::from),
+                        );
+                    }
+                }
                 "cpu_moe" => values.push("true".into()),
                 "split_mode" => {
                     if let Some(hint) = lines
@@ -1977,6 +1989,50 @@ mod tests {
             .words(&limit_only, [&[], &[]])
             .is_err());
         assert!(!limit_only.fields.contains_key("reasoning"));
+    }
+
+    /// The limit as llama-server b5904 to b8286 list it, wrapped as they wrap it.
+    const EARLY_LIMIT_HELP: &str = r#"----- common params -----
+
+--reasoning-format FORMAT               controls whether thought tags are allowed; one of:
+                                        - none: leaves thoughts unparsed in `message.content`
+--reasoning-budget N                    controls the amount of thinking allowed; currently only one of: -1 for
+                                        unrestricted thinking budget, or 0 to disable thinking (default: -1)
+                                        (env: LLAMA_ARG_THINK_BUDGET)
+--chat-template JINJA_TEMPLATE          set custom jinja chat template (default: template taken from model's
+                                        metadata)
+"#;
+
+    #[test]
+    fn a_build_that_takes_only_two_limits_is_given_no_other() {
+        let early = llama_catalog(EARLY_LIMIT_HELP);
+        assert!(!early.fields.contains_key("reasoning"));
+        assert_eq!(
+            early.clone().public_fields()["reasoning_budget"],
+            ["-1", "0"]
+        );
+        assert_eq!(
+            early.details["reasoning_budget"].server_default.as_deref(),
+            Some("-1")
+        );
+        // A build that takes any limit names no values.
+        let current = llama_catalog(HELP);
+        assert!(current.clone().public_fields()["reasoning_budget"].is_empty());
+        for (limit, early_takes_it) in [(-1, true), (0, true), (1, false), (20, false)] {
+            let options = thinking(serde_json::json!({ "reasoning_budget": limit }));
+            let passed = ["--reasoning-budget".to_string(), limit.to_string()];
+            assert_eq!(options.words(&current, [&[], &[]]).unwrap(), passed);
+            match options.words(&early, [&[], &[]]) {
+                Ok(words) => assert!(early_takes_it && words == passed, "{limit}: {words:?}"),
+                Err(error) => assert!(
+                    !early_takes_it
+                        && error
+                            .to_string()
+                            .contains("reasoning_budget has an unsupported value"),
+                    "{limit}: {error}"
+                ),
+            }
+        }
     }
 
     #[test]

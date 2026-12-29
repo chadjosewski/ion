@@ -25,6 +25,15 @@ const machineDependent = new Set<Key>([
   "batch_size", "ubatch_size", "flash_attention", "cache_type_k", "cache_type_v",
   "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode", "split_mode", "cpu_moe", "n_cpu_moe",
 ]);
+/** The thinking limit's help. An engine build without a Thinking switch (`hasSwitch`) is not sent to
+ *  it, and one that takes only -1 and 0 (`onlyOffOrNone`) uses 0 as that switch. */
+function limitHelp(hasSwitch: boolean, onlyOffOrNone: boolean): string {
+  const zero = `0 should end thinking at once, but some models ignore it or think in their answer instead${hasSwitch ? "; to avoid thinking, set Thinking to Off" : ""}.`;
+  return onlyOffOrNone
+    ? "This engine build takes only 0 or -1 here. 0 asks the model not to think. Some older builds follow 0 only with --jinja in Extra arguments. -1 is no limit. Blank changes nothing: the engine sets no limit. It does nothing for a model that cannot think, and some models think even with 0. Clients can override this per request."
+    : `The most tokens the model may think for before it must answer. It does nothing for a model that does not think. Blank changes nothing: the engine sets no limit. -1 is no limit. ${zero} Thinking also counts towards Max tokens. Clients can override this per request.`;
+}
+
 /** Each Runtime and Generation field's help and bounds; its label and place come from fieldLabels. */
 const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = {
   batch_size: { help: "Tokens processed together during prompt evaluation.", bounds: { min: 1, max: I32_MAX } },
@@ -52,18 +61,19 @@ const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = 
   max_tokens: { help: "Default output token limit. Clients can override it per request.", bounds: { min: -1, max: I32_MAX } },
   stop_strings: { help: "Stop generation when one of these exact strings appears. Spaces and line breaks are preserved. Clients can override these defaults." },
   reasoning: { help: "Some models think before they answer. The answer can be better, but it takes more time and tokens. On or Off asks the model to think or not. It does nothing for a model that cannot think, and some models think even when Off. Blank leaves it to the engine, which lets a model that can think do so. Clients can override this per request." },
-  reasoning_budget: { help: "The most tokens the model may think for before it must answer. It does nothing for a model that does not think. Blank changes nothing: the engine sets no limit. -1 is no limit. 0 should end thinking at once, but some models ignore it or think in their answer instead; to avoid thinking, set Thinking to Off. Thinking also counts towards Max tokens. Clients can override this per request.", bounds: { min: -1, max: I32_MAX } },
+  reasoning_budget: { help: limitHelp(true, false), bounds: { min: -1, max: I32_MAX } },
 };
 /** The fields only llama.cpp has. An engine build without the option has no row for it, unless a value
  *  is set, which can then only be cleared. Their help is ion's own: the engine's assumes its flags. */
 const thinkingKeys: ReadonlySet<Key> = new Set<Key>(["reasoning", "reasoning_budget"]);
 
-/** What a thinking limit does beside the Thinking choice when that is not what the two fields seem to say. */
+/** What a thinking limit does beside the Thinking choice when that is not what the two fields seem to
+ *  say. The words that matter come first: a narrow panel cuts the rest until the note has the focus. */
 function limitNote({ reasoning, reasoning_budget: limit }: AdvancedOptions): string | null {
   if (limit === undefined) return null;
-  if (reasoning === "off") return "Thinking is Off: this counts only if a model thinks anyway.";
+  if (reasoning === "off") return "Unused with Off, unless a model thinks anyway.";
   if (limit !== 0) return null;
-  return reasoning === "on" ? "Contradicts On: 0 asks to end thinking at once." : "Some models ignore 0: to avoid thinking, set Thinking to Off.";
+  return reasoning === "on" ? "Contradicts On: 0 asks to end thinking at once." : "Use Off instead: some models ignore 0.";
 }
 
 const groups: { title: string; fields: Field[] }[] = [
@@ -247,11 +257,16 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
         const known = capabilities !== null;
         const supported = known && Object.hasOwn(capabilities, key);
         const thinking = thinkingKeys.has(key);
-        const note = key === "reasoning_budget" ? limitNote(value ?? {}) : null;
+        const hasSwitch = !known || Object.hasOwn(capabilities, "reasoning");
+        const note = key === "reasoning_budget" && hasSwitch ? limitNote(value ?? {}) : null;
+        // The only limits an older build takes; none are named by one that takes any.
+        const limits = key === "reasoning_budget" ? (capabilities?.[key] ?? []).map(Number) : [];
+        const range = bounds && limits.length > 0 ? { ...bounds, min: Math.min(...limits), max: Math.max(...limits) } : bounds;
+        const own = key === "reasoning_budget" ? limitHelp(hasSwitch, limits.length > 0) : help;
         if (thinking && current == null && !(known ? supported : llama)) return null;
         const descriptionId = `${id}-help`;
-        const helpText: ReactNode = !known ? help
-          : supported ? ((!thinking && details[key]?.description) || help)
+        const helpText: ReactNode = !known ? own
+          : supported ? ((!thinking && details[key]?.description) || own)
           : key === "n_cpu_moe" ? "Unavailable for this engine build; support or build qualification has not been established." : "The selected engine does not advertise support for this setting.";
         const extra = supported ? extraHelp(key) : null;
         const tip = extra ? <>{helpText}<br /><br />{extra}</> : helpText;
@@ -288,8 +303,8 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
             <option value="on">On</option>
             <option value="off">Off</option>
           </select>
-        ) : bounds ? (
-          <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
+        ) : range ? (
+          <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={range} value={typeof current === "number" ? current : null}
             onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
             mark={note} tone="note" clamp={thinking}
             placeholder="No preset override" />

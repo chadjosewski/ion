@@ -164,6 +164,11 @@ llama.cpp b12110.
 - Off works through the model's chat template. A model that always thinks can
   ignore it; the limit may still work there. Beside Off, the limit counts only
   when a model thinks anyway, for example because a request asks it to.
+- Older llama.cpp builds (before b8287) have no `--reasoning`, so Thinking is
+  not shown, and take only −1 or 0 as the limit; ion offers no other value
+  there. 0 is then the switch that asks a model not to think. It works through
+  the chat template, which some of these builds, b6153 for one, use only with
+  `--jinja` in Extra arguments. This comes from their source, not from a test.
 - A client's request can ask otherwise. `chat_template_kwargs` with
   `enable_thinking` turns thinking on or off, and `reasoning_effort: "none"`
   turns it off unless Thinking is On. `reasoning_budget_tokens`, or

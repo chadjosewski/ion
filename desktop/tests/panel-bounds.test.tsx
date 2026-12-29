@@ -550,7 +550,7 @@ describe("Generation in its worst state", () => {
     temperature: 1, top_p: 0.5, top_k: 5, min_p: 0.1, repeat_penalty: 1.1, presence_penalty: 0.1, frequency_penalty: 0.1,
     seed: 1, max_tokens: 100, stop_strings: ["a", "b", "c"], reasoning: "off", reasoning_budget: 20,
   };
-  const NOTE = "Thinking is Off: this counts only if a model thinks anyway.";
+  const NOTE = "Unused with Off, unless a model thinks anyway.";
 
   afterEach(() => { vi.restoreAllMocks(); });
   async function renderGeneration(limit: number, unsupported: string[] = []): Promise<HTMLElement> {
