@@ -1015,8 +1015,9 @@ const PICTURE_FILES_TIMEOUT: Duration = Duration::from_secs(10);
 /// The picture files that `presets` name; None when none does. It says what
 /// the check before a start would refuse; that check runs for one preset at a
 /// time, on Home and at sign-in. `look` judges a file for a model beside Extra
-/// arguments (`refusal_of_setup`), and `options` reads the engine's; each file gets a thread, so that one on a
-/// dead drive holds up neither the others nor, past `limit`, the report.
+/// arguments (`refusal_of_setup`), and `options` reads the engine's. Each file
+/// gets a thread, so that one on a dead drive holds up neither the others nor,
+/// past `limit`, the report.
 #[cfg(not(target_os = "macos"))]
 fn picture_files_check(
     presets: &[presets::Preset],
