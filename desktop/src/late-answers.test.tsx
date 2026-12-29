@@ -10,6 +10,7 @@ import { api, events, type Decision, type LaunchCheck, type Preset, type ServerC
 import { LAST_START_REFUSED, TopCardContainer } from "./components/home/TopCard";
 import type { CheckQueue } from "./lib/checkQueue";
 import type { TopCard } from "./lib/homeModel";
+import { Home } from "./pages/Home";
 import { NO_START_OUTCOME, useAppStore } from "./store/appStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
@@ -475,6 +476,72 @@ describe("Start the previous configuration", () => {
   });
 });
 
+describe("a start that is made", () => {
+  for (const label of [START, PREVIOUS]) {
+    it(`by ${label} leaves a row chosen since, and what that row has said`, async () => {
+      if (label === PREVIOUS) await offer();
+      const at = deferred<Answer>();
+      start.mockReturnValueOnce(at.promise);
+      await show();
+      await press(label);
+      await choose(SECOND);
+      setDefault.mockRejectedValueOnce("the presets file is locked");
+      await press(DEFAULT);
+      told = [];
+      await settle(() => at.resolve(started));
+      await settle(() => set({ server: { ...own, id: 4, phase: "starting" } }));
+      expect(told).toEqual(["saved"]);
+      expect(await notices()).toContain("the presets file is locked");
+    });
+
+    it(`by ${label} clears the selection on its own row and once the running server shows`, async () => {
+      for (const card of [FIRST, running(), OUTSIDE]) {
+        if (label === PREVIOUS) await offer();
+        const at = deferred<Answer>();
+        start.mockReturnValueOnce(at.promise);
+        await show({ card: FIRST });
+        await press(label);
+        await show({ card });
+        told = [];
+        await settle(() => at.resolve(started));
+        expect(told).toEqual(["saved", "cleared"]);
+        expect(store().startOutcome.previous).toBeNull();
+      }
+    });
+  }
+
+  it("ends the offer it was made from when the card shows another row by itself", async () => {
+    await offer();
+    const at = deferred<Answer>();
+    start.mockReturnValueOnce(at.promise);
+    await show();
+    await press(PREVIOUS);
+    await show({ card: SECOND });
+    await settle(() => at.resolve(started));
+    expect(store().startOutcome.previous).toBeNull();
+  });
+
+  it("does not keep what a row says from a server that comes later", async () => {
+    await show();
+    await press(START);
+    await settle(() => set({ server: { ...own, id: 4, phase: "starting" } }));
+    await show({ card: SECOND });
+    await settle(() => store().patchStartOutcome({ ...NO_START_OUTCOME, rowId: "setup:p2", error: "an old error" }));
+    await settle(() => set({ server: { ...own, id: 5, phase: "starting" } }));
+    expect(store().startOutcome.error).toBeNull();
+  });
+
+  it("does not keep the words of a later start's row: a server from elsewhere still ends what the last start left", async () => {
+    start.mockRejectedValueOnce("the engine did not start");
+    await show();
+    await press(START);
+    await show({ card: SECOND });
+    await settle(() => store().patchStartOutcome({ ...NO_START_OUTCOME, rowId: "setup:p2", error: "an old error" }));
+    await settle(() => set({ server: { ...own, id: 4, phase: "starting" } }));
+    expect(notice("error")).toBeNull();
+  });
+});
+
 describe("a new auto-start default", () => {
   const note = "The auto-start task is running.";
 
@@ -496,4 +563,92 @@ describe("a new auto-start default", () => {
     expect(notice("late")).toBe(`a.gguf is the auto-start default. ${note}`);
   });
 
+});
+
+describe("in Home, a row chosen while a start is made", () => {
+  const A = "setup:p1", B = "setup:p2";
+  const rowButton = (id: string) => container.querySelector<HTMLButtonElement>(`[data-row-id="${id}"] button[aria-pressed]`)!;
+  const chosen = () => container.querySelector('button[aria-pressed="true"]')?.closest("[data-row-id]")?.getAttribute("data-row-id") ?? null;
+  const pick = async (id: string) => { await settle(() => rowButton(id).click()); await wait(0); };
+  const appears = () => settle(() => { store().applyServerState({ id: 4, phase: "starting", pid: 1, stop_error: null, config: { ...cfg, preset_id: "p1" } }); });
+
+  /** Home on row A. */
+  async function opened() {
+    vi.spyOn(api, "listAllModels").mockResolvedValue([{ name: "a.gguf", path: cfg.model_path, size_bytes: 1, context_length: null }]);
+    vi.spyOn(api, "listPresets").mockResolvedValue({ presets: [preset("p1", "coding"), preset("p2", "coding copy")], default_id: null, last_used: null });
+    vi.spyOn(api, "listModelCatalog").mockResolvedValue([]);
+    vi.spyOn(api, "checkHfAuth").mockResolvedValue(false);
+    vi.spyOn(api, "signInServer").mockResolvedValue(null);
+    vi.spyOn(api, "readAutostartLog").mockResolvedValue([]);
+    await act(async () => root.render(<Home />));
+    await wait(0);
+    await wait(0);
+    await pick(A);
+    await vi.waitFor(async () => { await wait(0); expect(named(START)?.disabled).toBe(false); }, 5000);
+  }
+  /** The same with A's Start under way. */
+  async function starting() {
+    const at = deferred<Answer>();
+    start.mockReturnValueOnce(at.promise);
+    await opened();
+    await press(START);
+    await vi.waitFor(async () => { await wait(0); expect(start).toHaveBeenCalledTimes(1); }, 5000);
+    return { answered: () => settle(() => at.resolve(started)) };
+  }
+
+  for (const first of ["event", "answer"] as const) {
+    it(`stays when the server's ${first} comes first`, async () => {
+      const { answered } = await starting();
+      await pick(B);
+      if (first === "event") await appears();
+      await answered();
+      if (first === "answer") await appears();
+      expect(chosen()).toBe(B);
+      expect(named("Switch to this")).toBeDefined();
+    });
+
+    it(`gives way to the running server when it is the started one, or none, and the server's ${first} comes first`, async () => {
+      const { answered } = await starting();
+      await pick(B);
+      await pick(A);
+      if (first === "event") await appears();
+      await answered();
+      if (first === "answer") await appears();
+      expect(chosen()).toBeNull();
+      expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+    });
+  }
+
+  it("gives way to a server that no Start here made", async () => {
+    await opened();
+    await pick(B);
+    await appears();
+    expect(chosen()).toBeNull();
+  });
+
+  it("stays during a second start too, whatever row the first one was made from", async () => {
+    const { answered } = await starting();
+    await pick(B);
+    await appears();
+    await answered();
+    await vi.waitFor(async () => { await wait(0); expect(named("Switch to this")?.disabled).toBe(false); }, 5000);
+    start.mockReturnValueOnce(deferred<Answer>().promise);
+    await press("Switch to this");
+    await pick(A);
+    await settle(() => { store().applyServerState({ id: 5, phase: "starting", pid: 2, stop_error: null, config: { ...cfg, preset_id: "p2" } }); });
+    expect(chosen()).toBe(A);
+  });
+
+  it("does not keep the row of the next start", async () => {
+    const { answered } = await starting();
+    await pick(B);
+    await appears();
+    await answered();
+    await vi.waitFor(async () => { await wait(0); expect(named("Switch to this")?.disabled).toBe(false); }, 5000);
+    start.mockReturnValueOnce(deferred<Answer>().promise);
+    await press("Switch to this");
+    await settle(() => { store().applyServerState({ id: 5, phase: "starting", pid: 2, stop_error: null, config: { ...cfg, preset_id: "p2" } }); });
+    expect(chosen()).toBeNull();
+    expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+  });
 });

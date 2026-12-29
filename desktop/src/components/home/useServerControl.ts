@@ -25,7 +25,7 @@ async function clearLogBeforeLaunch(): Promise<void> {
  *  configuration and Stop, one at a time, and what they leave to show: the switch's check and stop
  *  (`switchCheck`, `stopping`), the stop's note, the start's `stage` and the last server's exit. Each
  *  works with the configuration, row and callbacks of its click, and what comes of it belongs to that
- *  row (`useCardOutcome`): on another row chosen since, it asks nothing. */
+ *  row (`useCardOutcome`): on another row chosen since, it asks nothing and clears nothing. */
 export function useServerControl({
   card, current, currentKey, name, decisionKey, startable, running, signIn, signInConfig, queue, bind,
   outcome: cardOutcome, showGiveUp, clearGiveUp, onSaved, onClearSelection, onServersChanged,
@@ -53,7 +53,7 @@ export function useServerControl({
   onClearSelection(): void;
   onServersChanged(): void;
 }) {
-  const { setError, setStopError, patchOutcome, report, tell, startsHere, moved } = cardOutcome;
+  const { setError, setStopError, patchOutcome, report, tell, startsHere, elsewhere, moved, endOutcome } = cardOutcome;
   const server = useAppStore((s) => s.server);
   const setServerBusy = useAppStore((s) => s.setServerBusy);
   const clearServerStatus = useAppStore((s) => s.clearServerStatus);
@@ -67,11 +67,15 @@ export function useServerControl({
   // A new server under way ends what the last Start left: the card shows that server starting.
   // The server a switch replaces stopping is no new server.
   const seenServer = useRef(server.id);
+  // `endOutcome` of the click that is making a server: a row chosen since keeps what it said itself.
+  const endOfStart = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (server.phase === "stopped" || server.id === seenServer.current) return;
     seenServer.current = server.id;
     setRequest(null);
-    patchOutcome(NO_START_OUTCOME);
+    if (endOfStart.current !== null) endOfStart.current();
+    else patchOutcome(NO_START_OUTCOME);
+    endOfStart.current = null;
   }, [server.id, server.phase, patchOutcome]);
 
   // The exit of the server ion last stopped, or started, as the card shows it.
@@ -97,13 +101,13 @@ export function useServerControl({
     };
   }, []);
 
-  /** After a start: the selection clears so the card shows Running, and the preset store, which
-   *  the start wrote the last used into, is read again. */
+  /** After a start: the selection clears so the card shows Running, unless another row was chosen
+   *  since, and the preset store, which the start wrote the last used into, is read again. */
   const onStarted = () => {
-    patchOutcome(NO_START_OUTCOME);
+    endOutcome();
     bind.clearOwn();
     onSaved();
-    onClearSelection();
+    if (!elsewhere()) onClearSelection();
     onServersChanged();
   };
 
@@ -121,6 +125,7 @@ export function useServerControl({
     const runningId = switching === "managed" ? st.server.id : null;
     const idBefore = st.server.id;
     inFlight.current = true;
+    endOfStart.current = endOutcome;
     replacedId.current = runningId;
     let started = false;
     let recheckTop = false;
@@ -212,6 +217,7 @@ export function useServerControl({
       if (!started || useAppStore.getState().server.id !== idBefore) setRequest(null);
       setServerBusy(false);
       inFlight.current = false;
+      if (!started) endOfStart.current = null;
     }
   };
 
@@ -222,6 +228,7 @@ export function useServerControl({
     if (confirmed && bind.current?.action !== "previous") return;
     const idBefore = st.server.id;
     inFlight.current = true;
+    endOfStart.current = endOutcome;
     let started = false;
     // The previous configuration's own decision shows beside the offer, never as the card's check.
     patchOutcome({ error: null, refusal: null, previous: { ...prev, decision: null } });
@@ -254,6 +261,7 @@ export function useServerControl({
       if (!started || useAppStore.getState().server.id !== idBefore) setRequest(null);
       setServerBusy(false);
       inFlight.current = false;
+      if (!started) endOfStart.current = null;
     }
   };
 

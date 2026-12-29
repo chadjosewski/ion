@@ -149,9 +149,10 @@ export function serverKey(server: ServerState, status: ServerStatus | null, sign
 }
 
 /** The selection once ion's server state moves from `prev` to `next`: cleared when a new server
- *  is under way, so the card shows it running; kept otherwise. */
-export function selectionAfter(prev: ServerState, next: ServerState, selected: string | null): string | null {
-  return next.id !== prev.id && next.phase !== "stopped" ? null : selected;
+ *  is under way, so the card shows it running; kept otherwise. A row other than `startedOn`, the one
+ *  the card showed as the last Start began, was chosen since then and stays. */
+export function selectionAfter(prev: ServerState, next: ServerState, selected: string | null, startedOn: string | null = selected): string | null {
+  return next.id !== prev.id && next.phase !== "stopped" && selected === startedOn ? null : selected;
 }
 
 /** The row Home selects when it opens: the row of a Start that left an error, a refusal or the
@@ -398,13 +399,15 @@ export function Home(): JSX.Element {
   const previousServer = useRef(server);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  // The row the card showed as the Start or Stop under way, or the last one, began.
+  const startedOn = useRef<string | null | undefined>(undefined);
   useLayoutEffect(() => {
     const prev = previousServer.current;
     previousServer.current = server;
     if (server.id !== prev.id && server.phase !== "stopped") setUserOpen(null);
     // The panel's edits stay: a start launched what the panel showed, and the running card of the
     // same row keeps them listed until they are saved or discarded. Edits for another row never show.
-    const next = selectionAfter(prev, server, selectedRef.current);
+    const next = selectionAfter(prev, server, selectedRef.current, startedOn.current);
     if (next !== selectedRef.current) setSelected(next);
   }, [server]);
   const selectionPaths = useRef(pathsRevision);
@@ -480,6 +483,9 @@ export function Home(): JSX.Element {
   useLayoutEffect(() => {
     queue?.hold(serverBusy);
   }, [queue, serverBusy]);
+  useLayoutEffect(() => {
+    if (serverBusy) startedOn.current = cardRow(cardRef.current);
+  }, [serverBusy]);
   useLayoutEffect(() => {
     queue?.setRevision(revision, replacing);
   }, [queue, revision, replacing]);

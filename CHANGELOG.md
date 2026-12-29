@@ -23,6 +23,7 @@ All notable changes to ion are recorded here. The format follows
   network access, a refusal or a "Saved" note stays with the row you clicked,
   and the panel names that row when something did not happen. "Not saved" also
   no longer goes missing while a server is being started or stopped.
+- A row you choose while a server starts stays chosen when that start succeeds.
 
 ### Security
 

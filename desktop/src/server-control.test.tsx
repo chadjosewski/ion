@@ -439,7 +439,8 @@ describe("network access", () => {
     await press(START);
     await show({ card: SECOND });
     await settle(() => idle.resolve());
-    expect(calls()).toEqual(["start", "saved", "cleared", "servers"]);
+    // The row chosen since stays: only what Home reads is read again.
+    expect(calls()).toEqual(["start", "saved", "servers"]);
     expect(start.mock.calls).toEqual([[open, undefined, "p1"]]);
   });
 

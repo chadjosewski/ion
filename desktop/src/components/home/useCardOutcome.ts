@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { TopCard } from "../../lib/homeModel";
-import { serverEnded, useAppStore, type StartOutcome } from "../../store/appStore";
+import { NO_START_OUTCOME, serverEnded, useAppStore, type StartOutcome } from "../../store/appStore";
 
 /** What did not happen on a row that the card no longer showed when the answer came, said on whichever
  *  row shows. `from`: the card it was asked on. `kept`: that card shows it itself. `stopOf`: the
@@ -58,6 +58,8 @@ export function useCardOutcome({ card, cardRow, rowId, name }: {
   const startsHere = () => shown.current.startable && sameRow();
   /** Whether it shows another card, the same row's as the running server included. */
   const moved = () => !sameCard(shown.current, here);
+  /** Whether it shows another row's configuration by now: the user chose it, or it became the default. */
+  const elsewhere = () => shown.current.startable && !sameRow();
 
   /** Says on whichever row shows what this row no longer can. */
   const tell = (id: LateWord["id"], label: string, text: string, more: Partial<LateWord> = {}) =>
@@ -81,10 +83,15 @@ export function useCardOutcome({ card, cardRow, rowId, name }: {
   const setStopError = (id: number, text: string) => {
     if (!serverEnded(useAppStore.getState().server, id)) report({ error: text, stopOf: id });
   };
+  /** Ends what the last Start left, but not what a row chosen since the click has said itself. */
+  const endOutcome = () => {
+    if (elsewhere() && useAppStore.getState().startOutcome.rowId === shown.current.cardRow) return;
+    patchOutcome(NO_START_OUTCOME);
+  };
 
   const error = kept.error !== null && kept.rowId === cardRow ? kept.error : null;
   const refusal = kept.late === undefined || kept.late === rowId ? kept.refusal : null;
-  return { kept, patchOutcome, error, refusal, setError, setStopError, report, tell, sameRow, startsHere, moved, lateWord, clearLateWord: () => setWord(null) };
+  return { kept, patchOutcome, error, refusal, setError, setStopError, report, tell, sameRow, startsHere, elsewhere, moved, endOutcome, lateWord, clearLateWord: () => setWord(null) };
 }
 
 /** What a late answer is reported through: `useCardOutcome`'s, of the render of the click. */
