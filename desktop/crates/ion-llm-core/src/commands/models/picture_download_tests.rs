@@ -96,14 +96,28 @@ fn states(offer: &PictureOffer) -> Vec<(&str, PictureState)> {
 }
 
 /// The path of the picture file the model list would choose for the model of
-/// that file name.
+/// that file name. macOS lists no GGUF models, so there only the choice is
+/// looked at.
 fn paired(home: &Home, model: &str) -> Option<PathBuf> {
-    let models = list_models_sync(&home.state.data_root).unwrap();
-    let entry = models.iter().find(|entry| entry.path.ends_with(model));
-    let entry = entry.unwrap_or_else(|| panic!("{model} is not listed"));
-    assert_eq!(entry.incomplete, None);
-    let files = entry.picture_files.as_ref().unwrap();
-    files.guess.as_ref().map(PathBuf::from)
+    let files = if cfg!(target_os = "macos") {
+        let names = tree(home).into_iter().map(|(name, _)| name);
+        let mut paths = names.filter(|name| name.ends_with(model));
+        let path = at(home, &paths.next().expect("the model is there"));
+        let entry = ModelEntry::ready(LocalModel {
+            name: model.into(),
+            path: path.to_string_lossy().into_owned(),
+            size_bytes: 1,
+        });
+        let dir = models_dir(&home.state.data_root).unwrap();
+        picture_files::find(&dir, &[entry]).remove(0)
+    } else {
+        let models = list_models_sync(&home.state.data_root).unwrap();
+        let entry = models.into_iter().find(|entry| entry.path.ends_with(model));
+        let entry = entry.unwrap_or_else(|| panic!("{model} is not listed"));
+        assert_eq!(entry.incomplete, None);
+        entry.picture_files
+    };
+    files.unwrap().guess.map(PathBuf::from)
 }
 
 fn at(home: &Home, path: &str) -> PathBuf {
@@ -645,6 +659,7 @@ async fn a_picture_file_with_the_quants_tag_is_offered_and_not_taken_for_a_weigh
 }
 
 /// The name and state of each row of the model list.
+#[cfg(not(target_os = "macos"))]
 fn rows(home: &Home) -> Vec<(String, Option<String>)> {
     let models = list_models_sync(&home.state.data_root).unwrap();
     let mut rows: Vec<_> = models
@@ -657,6 +672,7 @@ fn rows(home: &Home) -> Vec<(String, Option<String>)> {
 
 /// Half of the names have the model's first. The file is no model there
 /// either: nothing to start, and called what it is while it is not whole.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn a_picture_file_named_after_its_model_is_not_listed_as_a_model() {
     for name in ["Model.mmproj-f16.gguf", "Model-mmproj-F16.gguf"] {
