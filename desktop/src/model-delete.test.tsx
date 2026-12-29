@@ -140,7 +140,7 @@ it("sends a partial download's reviewed plan id and review with its delete", asy
   expect(planned.mock.calls).toEqual([["/m/c.gguf"]]);
   expect(notice()?.textContent).toMatch(/^Delete the partial download c\.gguf \(1\.0 GB\) from \/m\?/);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false, false]]);
 });
 
 it("shows a structured failure's message, for the review and for the delete", async () => {
@@ -267,7 +267,7 @@ it.each<[string, (answer: ReturnType<typeof deferred<DeletePlan>>) => void]>([
   expect(notice()?.textContent).toBe(asked);
   expect(alerts()).toEqual([]);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false, false]]);
 });
 
 it("drops a review still being read when another row is chosen", async () => {
@@ -418,11 +418,17 @@ it("does nothing to the delete waiting now on the buttons of an earlier one", as
   expect(last()).toMatchObject({ key: "model:/m/c.gguf", step: "armed", includeOptional: false });
   await act(async () => {
     earlier.onIncludeOptional!(true);
+    earlier.onIncludePicture!(true);
     earlier.onAcknowledge();
     earlier.onConfirmDelete();
   });
   await flush();
   expect(last()).toMatchObject({ key: "model:/m/c.gguf", step: "armed", includeOptional: false });
+  // A picture file ticked by a stale click asks again for what uses it.
+  await act(async () => { last()!.onAcknowledge(); });
+  await act(async () => { last()!.onIncludePicture!(true); });
+  expect(last()).toMatchObject({ key: "model:/m/c.gguf", step: "armed" });
+  await act(async () => { last()!.onIncludePicture!(false); });
   // The one waiting now takes its own.
   await act(async () => { last()!.onIncludeOptional!(true); });
   await act(async () => { last()!.onAcknowledge(); });
@@ -430,7 +436,7 @@ it("does nothing to the delete waiting now on the buttons of an earlier one", as
   expect(remove).not.toHaveBeenCalled();
   await act(async () => { last()!.onConfirmDelete(); });
   await flush();
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", true]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", true, false]]);
   stop();
 });
 
