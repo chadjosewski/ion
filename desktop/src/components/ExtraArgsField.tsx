@@ -52,6 +52,11 @@ interface Props {
   /** Hold each message to two lines (one in a short window), with the whole text on focus: for a
    *  field on a page that does not scroll, outside a FieldRow, which cuts its messages short itself. */
   clamp?: boolean;
+  /** The field in Settings, whose arguments count for every setup: say so when they turn on options
+   *  ion asks about, on the label's line, or beside the control in a FieldRow, which has the label. */
+  everySetup?: boolean;
+  /** The label over the field; none in a FieldRow. */
+  label?: string;
 }
 
 /** What the options ion asks about mean when Settings turn them on. */
@@ -66,7 +71,7 @@ function allowsNote(options: string[]): string {
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false, everySetup = false, label }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
@@ -83,8 +88,8 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
     return () => onValidity("extra_args", true);
   }, [problem, onValidity]);
 
-  // Settings' own text turns these on for every setup, so the hint line, which only Settings shows, says so.
-  const allows = !problem && check?.allows?.length ? allowsNote(check.allows) : null;
+  // Settings' own text turns these on for every setup, so its field says what that means.
+  const allows = everySetup && !problem && check?.allows?.length ? allowsNote(check.allows) : null;
   const resplit = !problem && text === saved ? check?.resplit : null;
   // Held to its lines, the resplit warning also holds the quoting hint, which then takes no line of its own.
   const joined = clamp && !!resplit;
@@ -94,6 +99,12 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
 
   return (
     <>
+      {label !== undefined && (
+        <div className="mb-1.5 flex items-baseline gap-2 text-[11px] short:mb-0.5">
+          <label className="shrink-0 text-zinc-400">{label}</label>
+          {allows && <span role="status" className="min-w-0 text-[10px] text-orange-400"><FullText text={allows} /></span>}
+        </div>
+      )}
       <input
         type="text"
         value={text}
@@ -106,14 +117,15 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
         }`}
       />
       {(problem || (!hideHint && !joined)) && (
-        <div data-field-alert={problem ? true : undefined} className={`text-[10px] mt-1 short:mt-0.5 ${problem ? "text-rose-400" : allows ? "text-orange-400" : "text-zinc-600"}`}>
-          {held(problem ? `These arguments ${problem}` : allows ? `${allows} ${QUOTING_HINT}` : QUOTING_HINT)}
+        <div data-field-alert={problem ? true : undefined} className={`text-[10px] mt-1 short:mt-0.5 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
+          {held(problem ? `These arguments ${problem}` : QUOTING_HINT)}
         </div>
       )}
+      {label === undefined && allows && <div role="status" data-field-alert className="text-[10px] text-orange-400"><FullText text={allows} /></div>}
       {validationError && <div data-field-alert className="mt-1 short:mt-0.5 text-[10px] text-orange-400" role="status">{held(`Argument validation unavailable. ${validationError}`)}</div>}
       {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 short:mt-0.5 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{held(mark)}</div>}
       {resplit && (
-        <ResplitWarning subject="this saved value" resplit={resplit} hint={joined && !hideHint ? (allows ? `${allows} ${QUOTING_HINT}` : QUOTING_HINT) : null} />
+        <ResplitWarning subject="this saved value" resplit={resplit} hint={joined && !hideHint ? QUOTING_HINT : null} />
       )}
     </>
   );
