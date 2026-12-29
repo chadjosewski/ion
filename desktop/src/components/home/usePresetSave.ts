@@ -41,7 +41,7 @@ export function usePresetSave({
   onSaved(): void;
   onCreated?(id: string, from: string): void;
 }) {
-  const { setError, patchOutcome, report, tell, sameRow, clearLateWord } = cardOutcome;
+  const { setError, patchOutcome, report, tell, sameRow, sameConfig, clearLateWord } = cardOutcome;
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -111,7 +111,7 @@ export function usePresetSave({
         const after = queue.answer("top")?.checkedAt ?? null;
         const says = refusedText(`"${name}" was not saved`, outcome.decision);
         if (outcome.decision.transient) {
-          if (sameRow()) showGiveUp(giveUpOf(outcome.decision, after, configKey));
+          if (sameConfig()) showGiveUp(giveUpOf(outcome.decision, after, configKey));
           else setError(says);
           queue.recheck("top");
         } else {

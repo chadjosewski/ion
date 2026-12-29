@@ -9,8 +9,9 @@ import type { CardOutcome } from "./useCardOutcome";
 
 /** A decision's action on the panel's configuration, and the question it asks when another window or
  *  program changed a Settings field it sets (`settingsConflictState`, whose `open` fields each wait on
- *  `chooseSettingsConflict`). Once the card shows another row, the action changes nothing there and asks
- *  nothing: what it did not do is said as an error of its own row. */
+ *  `chooseSettingsConflict`). Once the card shows another row, or the action's row without the
+ *  configuration it was worked out for, the action changes nothing there and asks nothing: what it did
+ *  not do is said as an error of its own row. */
 export function useDecisionAction({ current, currentKey, currentRef, rowId, editConfig, outcome }: {
   /** The panel's configuration, its `stableKey`, and the ref that holds the newest one, all of `useConfigDraft`. */
   current: ServerConfig | null;
@@ -21,7 +22,7 @@ export function useDecisionAction({ current, currentKey, currentRef, rowId, edit
   editConfig(patch: Partial<ServerConfig>): void;
   outcome: CardOutcome;
 }) {
-  const { setError, patchOutcome, sameRow } = outcome;
+  const { setError, patchOutcome, sameRow, sameConfig } = outcome;
   const setServerBusy = useAppStore((s) => s.setServerBusy);
   const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
   // A decision action whose Settings write met another writer's change to a field it sets: the
@@ -56,8 +57,10 @@ export function useDecisionAction({ current, currentKey, currentRef, rowId, edit
       // A failed Settings write must not partially apply the local patches;
       // a newer edit made while saving must not be overwritten either.
       const latest = useAppStore.getState();
-      if (!sameRow()) {
-        if (stableKey(applied.config) !== stableKey(from)) {
+      if (!sameConfig()) {
+        // The row, back without the edit the action was made from, can hold the change by itself.
+        const holds = (sameRow() ? currentRef.current : null) ?? from;
+        if (stableKey(applyAction(holds, action).config) !== stableKey(holds)) {
           setError(`Settings hold the change, but this configuration does not: another row was chosen first. Choose "${action.label}" again.`);
         }
       } else if (!latest.pathsBusy && latest.pathsRevision === revisionAtStart && currentRef.current !== null
@@ -69,7 +72,7 @@ export function useDecisionAction({ current, currentKey, currentRef, rowId, edit
       // Another window or program changed a field this action sets: nothing was written, and
       // each such field asks which value to keep.
       const conflict = settingsConflict(e);
-      if (conflict && sameRow()) setSettingsConflict({ action, open: conflict.conflicts, theirs: [] });
+      if (conflict && sameConfig()) setSettingsConflict({ action, open: conflict.conflicts, theirs: [] });
       else if (conflict) {
         setError(`Nothing was changed: another window or program changed ${conflict.conflicts.map(conflictLabel).join(", ")} in Settings. Choose "${action.label}" again.`);
       }

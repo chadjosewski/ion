@@ -37,8 +37,10 @@ export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
   const patchOutcome = useAppStore((s) => s.patchStartOutcome);
   const server = useAppStore((s) => s.server);
   const serverBusy = useAppStore((s) => s.serverBusy);
-  const here = { cardRow, rowId, key: currentKey, startable: card.kind === "config" };
-  const shown = useRef(here);
+  const now = { cardRow, rowId, key: currentKey, startable: card.kind === "config" };
+  const shown = useRef({ ...now, visit: 0 });
+  // `visit` counts the rows shown: a row that was left and chosen again is on another one.
+  const here = { ...now, visit: shown.current.visit + (shown.current.rowId === rowId ? 0 : 1) };
   shown.current = here;
 
   const [word, setWord] = useState<LateWord | null>(null);
@@ -59,8 +61,11 @@ export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
 
   /** Whether the card still shows the row of this render, as a configuration or as the running server. */
   const sameRow = () => shown.current.rowId === rowId;
-  /** Whether it still shows that row's configuration, which can be started. */
-  const startsHere = () => shown.current.startable && sameRow();
+  /** Whether it does, and has not lost the configuration of this render on the way: choosing another
+   *  row drops an edit, so the row chosen again can show nothing that is of that edit only. */
+  const sameConfig = () => sameRow() && (shown.current.visit === here.visit || shown.current.key === currentKey);
+  /** Whether it still shows that configuration, which can be started. */
+  const startsHere = () => shown.current.startable && sameConfig();
   /** Whether it shows another card, the same row's as the running server included. */
   const moved = () => !sameCard(shown.current, here);
   /** Whether it shows another row's configuration by now: the user chose it, or it became the default. */
@@ -70,8 +75,10 @@ export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
   const tell = (id: LateWord["id"], label: string, text: string, more: Partial<LateWord> = {}) =>
     setWord({ id, label, text, from: here, kept: false, back: false, stopOf: null, ...more });
 
-  /** Keeps what an answer left for this row. When the card shows another one, `says` is said there. */
+  /** Keeps what an answer left for this row. When the card shows another one, `says` is said there. A
+   *  refusal of a configuration the row has no more is its error. */
   const report = (patch: Partial<StartOutcome>, says: string | null = patch.error ?? null) => {
+    if (patch.refusal && sameRow() && !sameConfig()) { report({ error: says }); return; }
     const now = shown.current;
     const held = useAppStore.getState().startOutcome;
     const told = patch.refusal ? !sameRow() : moved();
@@ -80,7 +87,7 @@ export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
     const other = told ? held.rowId !== null && held.rowId !== cardRow : held.late !== undefined && held.late !== rowId;
     if (taken) { if (patch.previous) patchOutcome({ previous: patch.previous }); }
     else patchOutcome({ ...(other ? { error: null, refusal: null } : {}), rowId: cardRow, ...(told && rowId !== null ? { late: rowId } : {}), ...patch });
-    if (told && says !== null) tell("late", "Earlier action", `${name}: ${says}`, { kept: !taken, stopOf: patch.stopOf ?? null });
+    if (told && says !== null) tell("late", "Earlier action", `${name}: ${says}`, { kept: true, stopOf: patch.stopOf ?? null });
   };
   const setError = (text: string | null) => { if (text === null) patchOutcome({ error: null }); else report({ error: text }); };
 
@@ -96,7 +103,7 @@ export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
 
   const error = kept.error !== null && kept.rowId === cardRow ? kept.error : null;
   const refusal = kept.late === undefined || kept.late === rowId ? kept.refusal : null;
-  return { kept, patchOutcome, error, refusal, setError, setStopError, report, tell, sameRow, startsHere, elsewhere, moved, endOutcome, lateWord, clearLateWord: () => setWord(null) };
+  return { kept, patchOutcome, error, refusal, setError, setStopError, report, tell, sameRow, sameConfig, startsHere, elsewhere, moved, endOutcome, lateWord, clearLateWord: () => setWord(null) };
 }
 
 /** What a late answer is reported through: `useCardOutcome`'s, of the render of the click. */

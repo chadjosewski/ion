@@ -160,9 +160,9 @@ async function late<T>(mock: MockInstance, label: string, other: TopCard, answer
 }
 const offer = (config = before) => settle(() => store().patchStartOutcome({ ...NO_START_OUTCOME, rowId: "setup:p1", previous: { config, presetId: "p7", decision: null } }));
 
-describe("the network access question", () => {
-  const NOT_STARTED = "Not started: starting coding with network access (0.0.0.0:8080) needs your confirmation. Select coding and start it again.";
+const NOT_STARTED = "Not started: starting coding with network access (0.0.0.0:8080) needs your confirmation. Select coding and start it again.";
 
+describe("the network access question", () => {
   it("of a Start is not asked on another row with the same configuration, which says that nothing was started", async () => {
     await late<Answer>(start, START, OPEN_TWIN, (at) => at.resolve(asks), OPEN);
     expect(notice("bind")).toBeNull();
@@ -391,8 +391,11 @@ describe("a failure", () => {
     await settle(() => at.reject("the engine did not start"));
     expect(await notices()).toContain("the presets file is locked");
     expect(await notices()).toContain("coding: the engine did not start");
-    await choose(FIRST);
-    expect(notice("late")).toBe("coding: the engine did not start");
+    // Also when the card comes back to it by itself, which ends no other row's error.
+    for (const back of [() => show({ card: FIRST }), () => choose(FIRST)]) {
+      await back();
+      expect(notice("late")).toBe("coding: the engine did not start");
+    }
   });
 
   it("takes the place of an error of a row that is no longer shown", async () => {
@@ -468,6 +471,40 @@ it("says on another row that a preset was not saved, though its own row became t
   await show({ card: running(open) });
   await show({ card: SECOND });
   expect(notice("not-saved")).toContain('saving "coding" with network access');
+});
+
+describe("an answer on its own row, chosen again after another one had dropped the edit it is of,", () => {
+  const edited = (config: ServerConfig) => rowCard("setup:p1", "coding", { ...config, ctx_size: 2048 });
+  async function dropped<T>(mock: MockInstance, label: string, config: ServerConfig, value: T) {
+    const at = deferred<T>();
+    mock.mockReturnValueOnce(at.promise);
+    await show({ card: edited(config) });
+    await press(label);
+    await choose(SECOND);
+    await choose(config === open ? OPEN : FIRST);
+    await settle(() => at.resolve(value));
+  }
+
+  it("says that a Start was not made when it needs a confirmation", async () => {
+    await dropped<Answer>(start, START, open, asks);
+    expect(notice("bind")).toBeNull();
+    expect(notice("not-started")).toBe(NOT_STARTED);
+  });
+
+  for (const decision of [tooLarge, reading]) {
+    const kind = decision.transient ? "for now" : "for good";
+    it(`says a Start's refusal ${kind}, which the row can no longer show`, async () => {
+      await dropped<Answer>(start, START, cfg, refused(decision));
+      expect(await notices()).toBe(`The server was not started: ${decision.headline}`);
+      expect(named(START)?.disabled).toBe(false);
+    });
+
+    it(`says a save's refusal ${kind}, which the row can no longer show`, async () => {
+      await dropped<Written>(update, SAVE, cfg, refused(decision));
+      expect(await notices()).toBe(`"coding" was not saved: ${decision.headline}`);
+      expect(named(START)?.disabled).toBe(false);
+    });
+  }
 });
 
 it("says that a preset was not saved though the server is being stopped as its network access question comes", async () => {
@@ -626,6 +663,11 @@ describe("a change of an action", () => {
     expect(await context()).toBe("8192");
   });
 
+  it("that ends on another row which holds it by itself is still missing on its own", async () => {
+    await late<Settings>(updateSettings, ACTION, rowCard("setup:p2", "coding copy", { ...cfg, ctx_size: 4096 }), (at) => at.resolve(settings));
+    expect(notice("late")).toContain("coding: Settings hold the change, but this configuration does not");
+  });
+
   it("that only sets Settings leaves nothing to say", async () => {
     await late<Settings>(updateSettings, "Only in Settings", SECOND, (at) => at.resolve(settings));
     expect([notice("late"), notice("error")]).toEqual([null, null]);
@@ -643,6 +685,50 @@ describe("a change of an action", () => {
       expect(told).toEqual([]);
     });
   }
+
+  describe("of an edit that was dropped by choosing another row before its own row was chosen again", () => {
+    const edited = rowCard("setup:p1", "coding", { ...cfg, ctx_size: 2048 });
+    async function dropped(answer: (at: ReturnType<typeof deferred<Settings>>) => void, back: TopCard = FIRST, label = ACTION) {
+      const at = deferred<Settings>();
+      updateSettings.mockReturnValueOnce(at.promise);
+      await show({ card: edited });
+      await press(label);
+      await choose(SECOND);
+      await choose(back);
+      await settle(() => answer(at));
+    }
+
+    it("says that only Settings hold it", async () => {
+      await dropped((at) => at.resolve(settings));
+      expect(notice("error")).toBe('Settings hold the change, but this configuration does not: another row was chosen first. Choose "Use 4,096 tokens" again.');
+      expect(await context()).toBe("8192");
+    });
+
+    it("says nothing when it only sets Settings, or the row holds the change by itself", async () => {
+      await dropped((at) => at.resolve(settings), FIRST, "Only in Settings");
+      expect(await notices()).toBe("");
+      await dropped((at) => at.resolve(settings), rowCard("setup:p1", "coding", { ...cfg, ctx_size: 4096 }));
+      expect(await notices()).toBe("");
+    });
+
+    it("asks nothing when it met another change in Settings, and says that nothing was changed", async () => {
+      await dropped((at) => at.reject(settingsConflict));
+      expect(named("Use mine")).toBeUndefined();
+      expect(notice("error")).toBe('Nothing was changed: another window or program changed Context size in Settings. Choose "Use 4,096 tokens" again.');
+    });
+  });
+
+  it("applies on its own row, chosen again before the answer with the same configuration", async () => {
+    const at = deferred<Settings>();
+    updateSettings.mockReturnValueOnce(at.promise);
+    await show();
+    await press(ACTION);
+    await choose(SECOND);
+    await choose(FIRST);
+    await settle(() => at.resolve(settings));
+    expect(await context()).toBe("4096");
+    expect(await notices()).toBe("");
+  });
 
   it("tells Home of no edit once the panel is gone", async () => {
     const at = deferred<Settings>();
