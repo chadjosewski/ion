@@ -697,7 +697,7 @@ mod tests {
                 let spec = grammar.lookup(name).unwrap();
                 spec.env.as_deref() == Some(*variable)
             };
-            assert!(TOOLS.names.iter().any(|name| read_by(&name)), "{variable}");
+            assert!(TOOLS.names.iter().any(read_by), "{variable}");
         }
         for text in ["tools = all", "ag = 1", "[*]\nmcp-servers-json = {}"] {
             assert!(TOOLS.in_ini(text) && !PAGES.in_ini(text), "{text}");
