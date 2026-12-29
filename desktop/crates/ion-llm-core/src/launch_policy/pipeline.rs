@@ -43,6 +43,8 @@ use std::time::Duration;
 mod context_pool_tests;
 #[cfg(test)]
 mod model_name_tests;
+#[cfg(test)]
+mod thinking_tests;
 
 /// The most proposals one advisor's answer, and all the advisors' answers
 /// once equal proposals count once, may hold.
@@ -876,6 +878,7 @@ async fn proposed_launch(
         let text = error.to_string();
         Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
     })?;
+    crate::engine::thinking::validate(resolved, &prepared, &request.config)?;
     crate::engine::devices::validate(resolved, &prepared, &request.config, deadline.into_std())
         .await
         .map_err(|error| {

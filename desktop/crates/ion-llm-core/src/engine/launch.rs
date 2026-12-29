@@ -1245,6 +1245,40 @@ mod tests {
         }
     }
     #[test]
+    fn no_extension_sets_a_thinking_option_that_this_launch_sets() {
+        let mut open = test_resolved();
+        open.grammar =
+            OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
+                .map(Arc::new);
+        for (set, value, proposed) in [
+            ("--reasoning", "off", &["--reasoning", "-rea"][..]),
+            ("--reasoning-budget", "20", &["--reasoning-budget"]),
+        ] {
+            let mut taken = open.clone();
+            taken.groups.push(ArgGroup {
+                provenance: Provenance::Launch,
+                words: vec![set.into(), value.into()],
+                shown: None,
+                note: None,
+            });
+            for option in proposed {
+                let proposal = AppliedProposal {
+                    extension_id: "example.test".into(),
+                    surface_version: 2,
+                    option: option.to_string(),
+                    values: vec!["0".into()],
+                    reason: "test".into(),
+                };
+                assert!(check_proposal(&open, &proposal).is_ok(), "{option}");
+                assert_eq!(
+                    check_proposal(&taken, &proposal),
+                    Err("already set by this launch"),
+                    "{option}"
+                );
+            }
+        }
+    }
+    #[test]
     fn log_lines_keep_one_entry_per_line_and_redaction_crosses_groups() {
         let mut r = test_resolved();
         r.groups[1].words.push("--api-key".into()); // its value starts the next group
