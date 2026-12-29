@@ -350,7 +350,7 @@ step.
   the model as it is.
 - Downloading changes no setup. Pictures stay off until a setup names the file.
 - While the picture file is only partly downloaded, **Your models** lists it as an
-  incomplete vision projector, which can be deleted there. A whole one is not
+  incomplete picture file, which can be deleted there. A whole one is not
   listed. It stays, with its folder, when the models there are deleted; remove it
   by hand when you no longer need it.
 

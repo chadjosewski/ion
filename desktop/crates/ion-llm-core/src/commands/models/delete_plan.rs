@@ -2651,13 +2651,13 @@ pub(super) mod tests {
                     (
                         "mmproj-M-f16".into(),
                         2,
-                        Some("vision projector, download cut off".into()),
+                        Some("picture file, download cut off".into()),
                         false
                     ),
                     (
                         "mmproj-M-f32".into(),
                         3,
-                        Some("vision projector, still downloading".into()),
+                        Some("picture file, still downloading".into()),
                         true
                     ),
                 ]

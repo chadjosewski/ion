@@ -682,7 +682,7 @@ async fn a_picture_file_named_after_its_model_is_not_listed_as_a_model() {
         hub.fault(name, Fault::Cut(3000));
         accept(&hub, &home, "Q4_K_M").await.unwrap_err();
         let stem = name.strip_suffix(".gguf").unwrap().to_string();
-        let cut = Some("vision projector, download cut off".to_string());
+        let cut = Some("picture file, download cut off".to_string());
         assert_eq!(rows(&home), [model.clone(), (stem, cut)]);
         hub.fault(name, None);
         accept(&hub, &home, "Q4_K_M").await.unwrap();
