@@ -512,6 +512,7 @@ describe("a row menu's Set as auto-start default", () => {
     expect(setDefault.mock.calls).toEqual([["p9"]]);
     await show({ card: SECOND, setDefault: { rowId: "setup:p2", n: 1 } });
     expect(setDefault.mock.calls).toEqual([["p9"]]);
+    expect(notice("error")).toBe("coding copy was not set as the auto-start default: ion was still saving. Choose it again.");
     await settle(() => set.resolve({ rebound: true, note: null }));
     expect(setDefault.mock.calls).toEqual([["p9"]]);
     await show({ setDefault: { rowId: "setup:p2", n: 2 } });

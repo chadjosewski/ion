@@ -658,7 +658,7 @@ describe("in Home, a row chosen while a start is made", () => {
   const rowButton = (id: string) => container.querySelector<HTMLButtonElement>(`[data-row-id="${id}"] button[aria-pressed]`)!;
   const chosen = () => container.querySelector('button[aria-pressed="true"]')?.closest("[data-row-id]")?.getAttribute("data-row-id") ?? null;
   const pick = async (id: string) => { await settle(() => rowButton(id).click()); await wait(0); };
-  const appears = () => settle(() => { store().applyServerState({ id: 4, phase: "starting", pid: 1, stop_error: null, config: { ...cfg, preset_id: "p1" } }); });
+  const appears = (config: ServerState["config"] = { ...cfg, preset_id: "p1" }) => settle(() => { store().applyServerState({ id: 4, phase: "starting", pid: 1, stop_error: null, config }); });
 
   /** Home on row A. */
   async function opened() {
@@ -699,10 +699,13 @@ describe("in Home, a row chosen while a start is made", () => {
       const { answered } = await starting();
       await pick(B);
       await pick(A);
-      if (first === "event") await appears();
+      // Started with an edit, so no row is the running server's: A, had it stayed, would show itself.
+      const edited = { ...cfg, ctx_size: 4096, preset_id: null };
+      if (first === "event") await appears(edited);
       await answered();
-      if (first === "answer") await appears();
+      if (first === "answer") await appears(edited);
       expect(chosen()).toBeNull();
+      expect(named("Switch to this")).toBeUndefined();
       expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
     });
   }
