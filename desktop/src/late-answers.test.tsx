@@ -3,7 +3,7 @@
 // on: on another row, also one with the very same configuration, it asks nothing, changes nothing and
 // takes nothing away, and what did not happen is said there under the name of its own row, which shows
 // it as it would have once it is chosen again.
-import { act, useLayoutEffect } from "react";
+import { act, StrictMode, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { api, events, type Decision, type DecisionAction, type LaunchCheck, type Preset, type ServerConfig, type ServerState, type Settings } from "./api/tauri";
@@ -586,6 +586,25 @@ describe("a change of an action", () => {
     });
   }
 
+  it("tells Home of no edit once the panel is gone", async () => {
+    const at = deferred<Settings>();
+    updateSettings.mockReturnValueOnce(at.promise);
+    await show();
+    await press(ACTION);
+    await act(async () => root.render(null));
+    await settle(() => at.resolve(settings));
+    await wait(CHECK_DELAY_MS + 50);
+    expect(told).toEqual([]);
+    expect(store().serverBusy).toBe(false);
+  });
+
+  it("still reaches Home when React has run the panel's effects twice", async () => {
+    await act(async () => root.render(<StrictMode><TopCardContainer {...shown} /></StrictMode>));
+    await wait(0);
+    await press(ACTION);
+    await wait(CHECK_DELAY_MS + 50);
+    expect(told).toEqual(["context 4096"]);
+  });
 });
 
 describe("a new auto-start default", () => {

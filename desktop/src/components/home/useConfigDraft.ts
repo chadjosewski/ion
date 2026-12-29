@@ -30,7 +30,15 @@ export function useConfigDraft({ cardConfig, cardKey, rowId, onConfigChange, onE
   rowRef.current = rowId;
   const editTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => { if (edit !== null && !editApplies) setEdit(null); }, [edit, editApplies]);
-  useEffect(() => () => { if (editTimer.current !== null) clearTimeout(editTimer.current); }, []);
+  // An answer can come once the panel is gone: Home is told of no edit by then.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      if (editTimer.current !== null) clearTimeout(editTimer.current);
+    };
+  }, []);
   useEffect(() => {
     if (editTimer.current !== null) clearTimeout(editTimer.current);
     editTimer.current = null;
@@ -39,7 +47,7 @@ export function useConfigDraft({ cardConfig, cardKey, rowId, onConfigChange, onE
   const editConfig = (patch: Partial<ServerConfig>) => {
     const base = currentRef.current;
     const at = rowRef.current;
-    if (base === null || at === null) return;
+    if (base === null || at === null || gone.current) return;
     const next = { ...base, ...patch };
     onEdit();
     setEdit({ rowId: at, from: cardKey, config: next });
