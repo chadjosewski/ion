@@ -116,18 +116,27 @@ fn with_candidates<T>(
         })
         .collect();
     let mut folders: BTreeMap<PathBuf, Vec<Projector>> = BTreeMap::new();
-    let mut near: Vec<Vec<PathBuf>> = Vec::new();
-    for path in &ready {
-        let around = path
-            .map(|path| folders_around(dir, path))
-            .unwrap_or_default();
-        for folder in &around {
+    // By the folder a model is in: many models may share a large one.
+    let mut around: BTreeMap<&Path, Vec<PathBuf>> = BTreeMap::new();
+    for own in ready.iter().flatten().filter_map(|path| path.parent()) {
+        if around.contains_key(own) {
+            continue;
+        }
+        let near = folders_around(dir, own);
+        for folder in &near {
             if !folders.contains_key(folder) {
                 folders.insert(folder.clone(), projectors_in(folder, &ready));
             }
         }
-        near.push(around);
+        around.insert(own, near);
     }
+    let near: Vec<&[PathBuf]> = ready
+        .iter()
+        .map(|path| {
+            let own = path.and_then(Path::parent);
+            own.map_or(&[][..], |own| &around[own])
+        })
+        .collect();
     let names: Vec<Option<Named>> = ready
         .iter()
         .map(|path| Some(Named::of(path.as_ref()?.file_name()?.to_str()?)))
@@ -225,12 +234,10 @@ fn with_candidates<T>(
         .collect()
 }
 
-/// The folders a model's picture file may be in, the nearest first: its own,
-/// the one above within the models folder, and those directly below.
-fn folders_around(dir: &Path, model: &Path) -> Vec<PathBuf> {
-    let Some(own) = model.parent() else {
-        return Vec::new();
-    };
+/// The folders the picture file of a model in `own` may be in, the nearest
+/// first: `own`, the one above within the models folder, and those directly
+/// below.
+fn folders_around(dir: &Path, own: &Path) -> Vec<PathBuf> {
     let mut folders = vec![own.to_path_buf()];
     if own != dir {
         folders.extend(
@@ -239,11 +246,18 @@ fn folders_around(dir: &Path, model: &Path) -> Vec<PathBuf> {
                 .map(Path::to_path_buf),
         );
     }
+    // Only a link needs a look at what it leads to. A look at every file
+    // takes long in a large folder.
+    let is_folder = |entry: &fs::DirEntry| {
+        entry
+            .file_type()
+            .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+    };
     let below = fs::read_dir(own).into_iter().flatten().flatten();
     let mut below: Vec<PathBuf> = below
         .filter(|entry| !entry.file_name().to_str().is_some_and(is_delete_staging))
+        .filter(is_folder)
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
         .collect();
     below.sort();
     folders.extend(below);
@@ -496,6 +510,19 @@ mod tests {
             &[("a/x-Q8_0.gguf", "m8")],
         ] {
             assert_eq!(Folder::new(files).first(), (vec![], None));
+        }
+    }
+
+    #[test]
+    fn a_picture_file_is_found_in_a_linked_folder_below() {
+        let folder = Folder::new(&[("r/a-Q4_K_M.gguf", "m8"), ("r/a-Q8_0.gguf", "m8")]);
+        let elsewhere = TempDir::new("picture-files-linked");
+        fs::write(elsewhere.path().join("mmproj-F16.gguf"), projector(8)).unwrap();
+        let link = folder.dir.path().join("r").join("mmproj");
+        super::super::delete_plan::tests::link_folder(elsewhere.path(), &link);
+        for model in [0, 1] {
+            let found = (vec!["=mmproj-F16.gguf".into()], some("mmproj-F16.gguf"));
+            assert_eq!(folder.found(model), found);
         }
     }
 
