@@ -32,6 +32,16 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   key option in Extra arguments replaces ion's key; ion refuses a blank
   `--api-key` value but does not read a key file you name, so that file's
   contents are yours to check.
+- Other web pages cannot read the engine's answers. Both engines answer any
+  page by default; ion names the server's own address as the only one, with
+  `--cors-origins` for llama-server and `--allowed-origins` for MLX, on every
+  path that starts a server. A browser then withholds the answers from every
+  other page, on this computer or elsewhere. A choice of your own, in Extra
+  arguments, a llama.cpp `config.ini` or `LLAMA_ARG_CORS_ORIGINS`, replaces
+  ion's (see [Web pages that may read the
+  answers](docs/configuration.md#web-pages-that-may-read-the-answers)). An
+  engine without the option, llama-server before b10010 or mlx-lm before
+  0.31.2, still starts, and ion's log says that nothing is limited.
 - To reach an engine from another machine, prefer an SSH forward to the
   loopback port over binding to `0.0.0.0`.
 
@@ -72,7 +82,16 @@ components and their licenses.
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send
-  requests to a loopback MLX engine.
+  requests to a loopback MLX engine and read its answers.
+- **Web pages that use a loopback MLX engine without reading its answers.** The
+  limit on web pages is kept by the browser, on the answers: a page you visit
+  can still send a request that makes the engine work, which costs time and
+  power.
+- **Web pages that point their own name at this computer** (DNS rebinding).
+  To the browser such a page and a loopback MLX engine then have one address,
+  so the page can read the answers. MLX does not check the name it is called
+  by. On Windows and Linux the engine key stops such a page, and one of the
+  kind above.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one

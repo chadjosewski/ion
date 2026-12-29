@@ -828,6 +828,22 @@ mod scenario {
                 ))
             }
         }
+        // Only the server's own page may read the answers.
+        let limited = calls.lines().any(|call| {
+            let words: Vec<&str> = call.split(' ').collect();
+            let after = |option: &str| {
+                let at = words.iter().position(|word| *word == option)?;
+                words.get(at + 1).copied()
+            };
+            after("--port").is_some_and(|port| {
+                after("--cors-origins") == Some(format!("http://127.0.0.1:{port}").as_str())
+            })
+        });
+        if !limited {
+            return Err(format!(
+                "the engine was not limited to its own web page; engine calls:\n{calls}"
+            ));
+        }
         println!("lifecycle: engine calls:");
         for call in calls.lines() {
             println!("  {call}");

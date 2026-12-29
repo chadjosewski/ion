@@ -68,6 +68,9 @@ pub(crate) struct Catalog {
     fields: BTreeMap<&'static str, Parameter>,
     llama_grammar: Option<Arc<OptionGrammar>>,
     details: BTreeMap<&'static str, AdvancedDetail>,
+    /// Whether an MLX server's `--help` lists `--allowed-origins`.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(super) lists_allowed_origins: bool,
     #[cfg(any(not(target_os = "macos"), test))]
     pub(super) placement_failure: Option<IonError>,
 }
@@ -408,8 +411,15 @@ impl Catalog {
 
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn mlx(help: &str) -> Self {
-        let mut catalog = Self::default();
         // argparse's usage section also contains flags; only accept option definitions.
+        let defines = |flag: &str| {
+            help.lines()
+                .any(|line| line.split_whitespace().next() == Some(flag))
+        };
+        let mut catalog = Self {
+            lists_allowed_origins: defines(super::origins::MLX.name),
+            ..Self::default()
+        };
         for (key, flag) in [
             ("temperature", "--temp"),
             ("top_p", "--top-p"),
@@ -419,10 +429,7 @@ impl Catalog {
             ("seed", "--seed"),
             ("max_tokens", "--max-tokens"),
         ] {
-            if help
-                .lines()
-                .any(|line| line.split_whitespace().next() == Some(flag))
-            {
+            if defines(flag) {
                 catalog.fields.insert(
                     key,
                     Parameter {

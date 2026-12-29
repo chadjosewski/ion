@@ -6,6 +6,24 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Other web pages can no longer read a server's answers. Both engines let any
+  page open in your browser read them unless told otherwise, and MLX has no API
+  key that would stop one. ion now names the server's own address as the only
+  one (`--allowed-origins` for MLX, `--cors-origins` for llama-server) whenever
+  it starts a server, at sign-in too. **Open chat**, chat apps and command-line
+  clients work as before. A chat client that runs in the browser from another
+  address, also from another port on this computer, must be allowed once: give
+  the engine's option with its address in Extra arguments, for example
+  `--allowed-origins http://localhost:3000` (MLX) or
+  `--cors-origins http://localhost:3000` (llama-server). With llama-server
+  b12311 and later, the same goes for a reverse proxy that passes its own name
+  on. If you already give that option, nothing changes. An mlx-lm before 0.31.2
+  or a llama-server before b10010 does not have it; it starts as before, and
+  the log says that web pages are not limited. See
+  [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
+
 ## [0.3.0] - 2026-12-28
 
 This release makes downloads, deletes, server starts and auto-start more

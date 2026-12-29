@@ -617,7 +617,12 @@ pub async fn start_server(
     // leaves the server state as it was.
     let id = slot.allocate_generation();
 
-    for note in &resolved.notes {
+    for note in resolved
+        .notes
+        .iter()
+        .map(String::as_str)
+        .chain(resolved.pages_warning)
+    {
         server_log::push(
             &state.log,
             &*sink,

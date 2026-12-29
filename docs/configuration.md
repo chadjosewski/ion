@@ -146,6 +146,46 @@ engine; no shell runs and nothing is expanded.
   visible in the process list. ion never writes a key value to its log or to
   `last_used`.
 
+## Web pages that may read the answers
+
+A web page open in your browser can send requests to a server on this
+computer. The engine tells the browser which pages may read its answers, and
+both engines name any page by default. ion names only the server's own
+address, `http://127.0.0.1:<port>`, however the server starts: from Home, at
+sign-in, or when ion brings the previous server back. The launch arguments
+show it as ion's.
+
+A chat client that runs in the browser from another address, also from another
+port on this computer, therefore needs its address allowed. These do not:
+llama-server's own page (**Open chat**), and programs that are not web pages,
+such as a chat app, an editor extension, `curl` or a web interface whose
+server, not its page, calls the engine. If such a program does send a web
+page's `Origin`, it needs its address allowed too.
+
+To allow an address, give the engine's own option in Extra arguments, in
+Settings or for one setup, and start the server again:
+
+- llama-server: `--cors-origins http://localhost:3000`
+- MLX: `--allowed-origins http://localhost:3000`
+
+The address is the page's scheme, host and port, with no path and no `/` at
+the end, as the browser sends it: `http://localhost:3000` and
+`http://127.0.0.1:3000` are two addresses. When you give the option, ion adds
+nothing. Commas separate several addresses, but llama-server before b12963 then
+answers none of them; name one there. `*` allows any page. ion also adds
+nothing when `LLAMA_ARG_CORS_ORIGINS` or a llama.cpp `config.ini` sets the
+pages.
+
+llama-server b12311 and later also refuse, instead of only withholding the
+answer, a request from a page that is not allowed, and a request that reaches
+`127.0.0.1` under another name, as through a reverse proxy that passes the
+name on. Allow the address the proxy is reached by.
+
+llama-server has the option from b10010 and mlx-lm from 0.31.2. ion reads
+llama-server's `--help`, or mlx-lm's own code, to find out. An engine without
+the option, or one ion cannot read, starts without a limit, and ion's log and
+the server log say so.
+
 ## Models folder on another drive
 
 ion reads one models folder (**Settings → Paths → Models folder**). To keep
