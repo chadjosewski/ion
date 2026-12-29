@@ -1,7 +1,5 @@
 import { createRef, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
-  api,
-  events,
   type AdvancedOptions,
   type AutostartChoice,
   type AutostartQuestion,
@@ -37,28 +35,25 @@ import { FullText } from "../ui/FullText";
 import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
 import { actLabel, questionText } from "../../lib/autostartQuestion";
-import { isLoopbackHost } from "../../lib/bindGuard";
-import { cardCheck, giveUpOf } from "../../lib/cardCheck";
+import { cardCheck } from "../../lib/cardCheck";
 import type { CheckQueue } from "../../lib/checkQueue";
-import { errorText } from "../../lib/errorText";
 import { conflictKey, conflictLabel, conflictValue } from "../../lib/settingsEdits";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalText } from "../../lib/fieldStates";
 import { filesSize, knownSize } from "../../lib/format";
-import { autoStartName, fileName, ownAutoStartPreset, setupId, switchTarget, type TopCard } from "../../lib/homeModel";
+import { autoStartName, fileName, ownAutoStartPreset, setupId, type TopCard } from "../../lib/homeModel";
 import { showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
-import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
 import { launchContext, type RowView } from "../../lib/rowState";
 import { CONTROLS_LABEL, fieldPlace } from "../../lib/unsaved";
 import { useQueueTick } from "../../lib/useQueueTick";
-import { formatEndpoint, NO_START_OUTCOME, readinessUnknown, serverDisplay, useAppStore } from "../../store/appStore";
+import { formatEndpoint, readinessUnknown, serverDisplay, useAppStore } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
-import { exitView, READINESS_TEXT, READINESS_UNKNOWN, StartProgress, startStage } from "./StartProgress";
+import { READINESS_TEXT, READINESS_UNKNOWN, StartProgress } from "./StartProgress";
 import { useAskingReport, useBindConfirmation } from "./useBindConfirmation";
 import { useCardCheck } from "./useCardCheck";
 import { useCardOutcome } from "./useCardOutcome";
@@ -68,6 +63,7 @@ import { useDecisionAction } from "./useDecisionAction";
 import { usePresetSave } from "./usePresetSave";
 import { useReadinessRetry } from "./useReadinessRetry";
 import { useRunningChat } from "./useRunningChat";
+import { useServerControl } from "./useServerControl";
 
 // The model path helpers live with Home's model; their callers import them from here too.
 export { autoStartName, fileName };
@@ -1046,15 +1042,6 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   );
 }
 
-async function clearLogBeforeLaunch(): Promise<void> {
-  try {
-    await api.clearServerLog();
-  } catch {
-    // Log lines are scoped by server generation and sequence. A failed clear can leave old
-    // history visible, and the new launch still records its own lines.
-  }
-}
-
 /** The top card with its state: Start (a switch while a server Home
  *  can switch from runs), the bind confirmation, refusals, the restart preview and the save
  *  buttons. The card's check is the queue's `"top"` entry. An Options edit is passed to
@@ -1114,8 +1101,6 @@ export function TopCardContainer(props: {
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const settingsRevision = useAppStore((s) => s.settingsRevision);
   const serverBusy = useAppStore((s) => s.serverBusy);
-  const setServerBusy = useAppStore((s) => s.setServerBusy);
-  const clearServerStatus = useAppStore((s) => s.clearServerStatus);
   const features = useLaunchPolicyFeatures();
   const checksLaunches = features?.checks_launches === true;
   const engine = platform?.engine === "mlx" ? "mlx" : "llamacpp";
@@ -1151,14 +1136,7 @@ export function TopCardContainer(props: {
   });
 
   const [hasInvalid, reportValidity, invalidNames] = useInvalidFields();
-  const inFlight = useRef(false);
-  const [switchCheck, setSwitchCheck] = useState<{ headline: string } | null>(null);
-  const [stopping, setStopping] = useState<string | null>(null);
-  const [request, setRequest] = useState<"checking" | "starting" | null>(null);
-  // ion's own server a switch replaces, while the switch runs: its phase is not the start's.
-  const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
-  const [stopNote, setStopNote] = useState<string | null>(null);
   // The row the card's errors belong to.
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
   const { kept, patchOutcome, error, setError, setStopError } = useCardOutcome(cardRow);
@@ -1180,39 +1158,6 @@ export function TopCardContainer(props: {
   const { settingsConflictState, handleAction, chooseSettingsConflict } = useDecisionAction({
     current, currentKey, currentRef, rowId, editConfig, setError, patchOutcome,
   });
-  // A new server under way ends what the last Start left: the card shows that server starting.
-  // The server a switch replaces stopping is no new server.
-  const seenServer = useRef(server.id);
-  useEffect(() => {
-    if (server.phase === "stopped" || server.id === seenServer.current) return;
-    seenServer.current = server.id;
-    setRequest(null);
-    patchOutcome(NO_START_OUTCOME);
-  }, [server.id, server.phase, patchOutcome]);
-
-  // The exit of the server ion last stopped, or started, as the card shows it.
-  const stopRequested = useRef<number | null>(null);
-  const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
-  const [exitError, setExitError] = useState<string | null>(null);
-  useEffect(() => {
-    let disposed = false;
-    const subscription = events.onExited((evt) => {
-      if (disposed) return;
-      // A switch's own stop ends the server it replaces: the Start's steps go on.
-      if (!inFlight.current) setRequest(null);
-      setExit({ id: evt.id, view: exitView(evt, stopRequested.current === evt.id) });
-    });
-    void subscription.catch((e) => {
-      if (!disposed) setExitError(errorText(e, "Open Home again to reconnect."));
-    });
-    return () => {
-      disposed = true;
-      void subscription.then((unlisten) => unlisten()).catch(() => {
-        // Setup already reports registration failures. Late callbacks are ignored after disposal.
-      });
-    };
-  }, []);
-
   const {
     decisionKey, saveRefused, startDecision, lastStartRefusal, view, target, preview, check, decision, marks, tone, hints,
     startable, canSave, sourcePending, restartShown,
@@ -1247,15 +1192,10 @@ export function TopCardContainer(props: {
     return { owner, model, endpoint, context, engine, keyStatus: copyKey.statusFor(endpoint), phase, readiness };
   })();
 
-  /** After a start: the selection clears so the card shows Running, and the preset store, which
-   *  the start wrote the last used into, is read again. */
-  const onStarted = () => {
-    patchOutcome(NO_START_OUTCOME);
-    bind.clear();
-    onSaved();
-    onClearSelection();
-    onServersChanged();
-  };
+  const { switchCheck, stopping, stopNote, exit, exitError, stage, handleStart, startPrevious, handleStop } = useServerControl({
+    card, current, currentKey, cardRow, decisionKey, startable, running, signIn, signInConfig, queue, bind,
+    setError, setStopError, patchOutcome, showGiveUp, clearGiveUp, onSaved, onClearSelection, onServersChanged,
+  });
 
   const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
 
@@ -1271,185 +1211,6 @@ export function TopCardContainer(props: {
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
   const invalidPlaces = [...invalidNames].map((name) => fieldPlace(name, groups));
 
-  const handleStart = async (confirmed = false) => {
-    if (card.kind !== "config" || current === null) return;
-    const st = useAppStore.getState();
-    // A server that is stopping is no switch target yet, and not stopped either.
-    if (st.serverBusy || st.pathsBusy || inFlight.current || st.server.phase === "stopping") return;
-    if (confirmed ? currentConfirmation?.action !== "start" : !startable) return;
-    const config = current;
-    const key = decisionKey;
-    const configKey = currentKey;
-    const row = cardRow;
-    const presetId = setupId(card.rowId);
-    const switching = switchTarget(st.server, signIn);
-    const runningId = switching === "managed" ? st.server.id : null;
-    const idBefore = st.server.id;
-    inFlight.current = true;
-    replacedId.current = runningId;
-    let started = false;
-    let recheckTop = false;
-    patchOutcome(NO_START_OUTCOME);
-    clearGiveUp();
-    setExit(null);
-    setServerBusy(true);
-    setRequest(switching ? "checking" : "starting");
-    queue.hold(true);
-    try {
-      await queue.idle();
-      const proceeds = confirmed || isLoopbackHost(config.host);
-      if (proceeds && !switching) await clearLogBeforeLaunch();
-      const outcome: PresetLaunchOutcome = await launchPreset(api, config, {
-        confirmed,
-        loopback: isLoopbackHost(config.host),
-        runningId,
-        signIn: switching === "sign_in",
-        previous: switching === "managed" ? st.server.config : switching === "sign_in" ? signInConfig : null,
-        presetId,
-        onChecking: (headline) => {
-          setStopping(null);
-          setSwitchCheck({ headline });
-        },
-        onStopping: () => {
-          setSwitchCheck(null);
-          setStopping(switching === "sign_in" ? "Stopping the sign-in server…" : "Stopping the running server…");
-          if (runningId !== null) stopRequested.current = runningId;
-          void clearLogBeforeLaunch();
-        },
-        onStarting: () => {
-          setStopping(null);
-          setRequest("starting");
-        },
-      });
-      setSwitchCheck(null);
-      setStopping(null);
-      if (switching) onServersChanged();
-      const previousId = switching === "sign_in" && signIn ? signIn.preset_id : null;
-      const offered = (config: ServerConfig | null) => (config ? { config, presetId: previousId, decision: null } : null);
-      switch (outcome.kind) {
-        case "confirm":
-          bind.ask({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
-          break;
-        case "started":
-          started = true;
-          onStarted();
-          break;
-        case "refused": {
-          bind.clear();
-          const after = queue.answer("top")?.checkedAt ?? null;
-          if (outcome.decision.transient) {
-            // A plain Start's transient refusal is younger than 30 s, so the card is Checking; a
-            // switch that used up its window shows Can't check, until the recheck answers.
-            showGiveUp(giveUpOf(outcome.decision, after, configKey, switching !== null));
-          } else {
-            patchOutcome({ rowId: row, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: true } });
-          }
-          // The kept answer that enabled the click is no longer the newest: check "top" again.
-          recheckTop = true;
-          if (outcome.previous) patchOutcome({ rowId: row, previous: offered(outcome.previous) });
-          break;
-        }
-        case "check_failed":
-          patchOutcome({ rowId: row, error: ["ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
-          break;
-        case "stop_failed": {
-          const text = `ion could not stop the running server, so nothing was started: ${outcome.error}`;
-          if (runningId !== null) setStopError(runningId, text);
-          else patchOutcome({ rowId: row, error: text });
-          break;
-        }
-        case "start_failed":
-          patchOutcome({ rowId: row, error: outcome.error, previous: offered(outcome.previous) });
-          break;
-      }
-    } catch (e) {
-      patchOutcome({ rowId: row, error: errorText(e, "The server could not be started.") });
-    } finally {
-      queue.hold(false);
-      if (recheckTop) queue.recheck("top");
-      replacedId.current = null;
-      setSwitchCheck(null);
-      setStopping(null);
-      // A started server shows "Starting engine" until it reports itself.
-      if (!started || useAppStore.getState().server.id !== idBefore) setRequest(null);
-      setServerBusy(false);
-      inFlight.current = false;
-    }
-  };
-
-  const startPrevious = async (confirmed = false) => {
-    const st = useAppStore.getState();
-    const prev = st.startOutcome.previous;
-    if (prev === null || st.serverBusy || st.pathsBusy || inFlight.current) return;
-    if (confirmed && currentConfirmation?.action !== "previous") return;
-    const row = cardRow;
-    const idBefore = st.server.id;
-    inFlight.current = true;
-    let started = false;
-    // The previous configuration's own decision shows beside the offer, never as the card's check.
-    patchOutcome({ error: null, refusal: null, previous: { ...prev, decision: null } });
-    clearGiveUp();
-    setExit(null);
-    setServerBusy(true);
-    setRequest("starting");
-    queue.hold(true);
-    try {
-      await queue.idle();
-      if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
-      const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
-      if (outcome.kind === "confirm") {
-        bind.ask({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
-      } else if (outcome.kind === "refused") {
-        bind.clear();
-        patchOutcome({ previous: { ...prev, decision: outcome.decision } });
-      } else {
-        started = true;
-        onStarted();
-      }
-    } catch (e) {
-      patchOutcome({ rowId: row, error: errorText(e, "The previous configuration could not be started.") });
-    } finally {
-      queue.hold(false);
-      if (!started || useAppStore.getState().server.id !== idBefore) setRequest(null);
-      setServerBusy(false);
-      inFlight.current = false;
-    }
-  };
-
-  // Stop ends the running server: the sign-in task's through Stop task, ion's own through its
-  // Stop, the auto-start job through its service manager. A server ion does not manage has none.
-  const handleStop = async () => {
-    const st = useAppStore.getState();
-    if (st.serverBusy || running === null) return;
-    if (running.owner === "managed") {
-      const canStop = st.server.phase === "starting" || st.server.phase === "ready" || st.server.stop_error !== null;
-      if (!canStop) return;
-    }
-    if (running.owner === "external") return;
-    setError(null);
-    setServerBusy(true);
-    setStopNote(running.owner === "sign_in" ? "Stopping the sign-in server…" : "Stopping the server…");
-    try {
-      if (running.owner === "sign_in") {
-        await api.stopSignInServer();
-      } else if (running.owner === "managed") {
-        stopRequested.current = st.server.id;
-        await api.stopServer(st.server.id);
-      } else {
-        await api.stopAutostartServer();
-        clearServerStatus();
-      }
-    } catch (e) {
-      const text = errorText(e, "ion could not stop the server.");
-      if (running.owner === "managed") setStopError(st.server.id, text);
-      else setError(text);
-    } finally {
-      setStopNote(null);
-      setServerBusy(false);
-      onServersChanged();
-    }
-  };
-
   const handleRecheck = () => queue.recheck("top");
 
   const isMlx = platform?.engine === "mlx";
@@ -1463,7 +1224,6 @@ export function TopCardContainer(props: {
   const onTab = props.onTab ?? setOwnTab;
   const requestsShown = owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready";
   const unknownGap = readinessUnknown(server);
-  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id, unknownGap !== null);
   const progress = stage !== null && stage !== "ready" ? <StartProgress stage={stage} /> : null;
   // Live: on the running card, its start progress, serving diagnostics and request values; on a
   // configuration card, the running server's request values while ion's own server runs. None:
