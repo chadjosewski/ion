@@ -200,17 +200,21 @@ models; nothing was measured on a graphics card.
 | Answer, in tokens per second | Without | With On |
 | --- | --- | --- |
 | Code repeated with one change | 15 to 28 | 28 to 80 |
+| Code repeated with a comment on each line | 7 to 25 | 15 to 18 |
 | Ordinary text, one request at a time | 9 to 30 | 11 to 20 |
-| Ordinary text, while other requests repeated text | 14 to 16 | 7 to 11 |
+| Ordinary text, while other requests repeated text | 14 to 22 | 7 to 16 |
 
 - For an ordinary answer the engine made no guess, so there was nothing to gain.
+  Nor was there a clear gain for the code with a comment on each line: only 19
+  of 128 guessed tokens were right.
 - It can also make an answer slower: with four parallel slots, the ordinary
   answers lost speed in every round while the repeating ones gained.
 - The text of an answer can change, even with a fixed seed and a temperature
   of 0. Many answers stayed the same, but some differed from the one without
   it, and a question asked again on the same server was answered differently.
-- It takes more memory: about 50 MiB with one slot and 160 MiB with four, for a
-  model with 1 billion parameters.
+- It takes more memory: about 50 MiB with one slot. With four it was 160 MiB
+  when two of them repeated text and 220 MiB when all four did. The model had
+  1 billion parameters.
 - It worked with parallel slots, `--context-shift` and a picture file.
 - The engine can start and serve without it, for example with an embedding
   model. While a server started with On runs, **Observed request values** on
@@ -223,11 +227,19 @@ models; nothing was measured on a graphics card.
   uses **Micro-batch size** as the batch too; its default, 512, is enough for 7
   slots. ion counts automatic slots as four, and does not see a batch
   size or a number of slots that a llama.cpp `config.ini` sets.
-- The engine adds up what is set in several places instead of using one. So
-  `--spec-type` or `--spec-default` in Extra arguments is refused beside On. A
-  start on this computer is also refused when the environment variable
-  `LLAMA_ARG_SPEC_TYPE` or a llama.cpp `config.ini` sets one. With the field
-  blank, all of these work as before.
+- The engine adds up the kinds of guessing that are set in several places
+  instead of using one. So `--spec-type` or `--spec-default` in Extra arguments
+  is refused beside On.
+- The engine does not use a draft model beside On: b12110 loaded an ordinary one
+  and made no use of it. Without On, b11000 and b12110 choose the kind of guessing
+  for some draft models by themselves, but only while none is set; b10000 does
+  not. That is read from their source, not tried with a working model. So
+  `--spec-draft-model` (`-md`) and `--spec-draft-hf` (`-hfd`) in Extra arguments,
+  in every spelling, are refused beside On.
+- A start on this computer is also refused beside On when an environment
+  variable (`LLAMA_ARG_SPEC_TYPE`, `LLAMA_ARG_SPEC_DRAFT_MODEL`,
+  `LLAMA_ARG_SPEC_DRAFT_HF_REPO`) or a llama.cpp `config.ini` sets one of these.
+  With the field blank, all of them work as before.
 - The field shows when the engine build lists `ngram-mod` and its own options
   (b9200 does, b8600 does not, by their source), or when a value is saved.
 
