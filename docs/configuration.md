@@ -205,7 +205,9 @@ servers or MCP proxy are on (`--tools`, `--agent`, `--mcp-servers-config`,
 `--mcp-servers-json`, `--ui-mcp-proxy`) and nothing names the pages. ion does
 not widen that: it then names only the server's own address, not the ones in
 Settings, and the log says so. To allow a page all the same, one you trust with
-those tools, give `--cors-origins` in Extra arguments.
+those tools, give `--cors-origins` in Extra arguments. This looks at your own
+arguments, variables and `config.ini`: when a launch policy extension turns the
+tools on, the pages in Settings stay allowed.
 
 llama-server b12311 and later also refuse a request from a page that is not
 allowed, instead of only withholding the answer.
