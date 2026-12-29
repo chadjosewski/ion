@@ -151,7 +151,7 @@ deletes and for auto-start.
 
 llama.cpp only. Some models write out their reasoning before they answer. That
 can improve the answer, but it takes time and tokens, and those tokens count
-towards **Max tokens**: a low limit can leave an empty answer. Two fields on
+towards **Max tokens**: a low **Max tokens** can leave an empty answer. Two fields on
 **Generation** control it. Neither does anything for a model that cannot think;
 such a model starts and answers as before. The behaviour below was tested with
 llama.cpp b12110.
@@ -163,7 +163,8 @@ llama.cpp b12110.
 
 - To avoid thinking, set Thinking to Off rather than the limit to 0. With 0,
   some models think in their answer instead, and one whose chat template opens
-  the thinking itself can ignore 0 while it follows 1.
+  the thinking itself can ignore 0 while it follows 1. If the model ignores Off
+  too, set the limit to 1.
 - Off works through the model's chat template. A model that always thinks can
   ignore it; the limit may still work there. Beside Off, the limit counts only
   when a model thinks anyway, for example because a request asks it to.
@@ -174,9 +175,9 @@ llama.cpp b12110.
   `--jinja` in Extra arguments. This comes from their source, not from a test.
 - A client's request can ask otherwise. `chat_template_kwargs` with
   `enable_thinking` turns thinking on or off, and `reasoning_effort: "none"`
-  turns it off unless Thinking is On. `reasoning_budget_tokens`, or
+  turns it off unless Thinking is On. `reasoning_budget_tokens` from 0 up, or
   `thinking.budget_tokens` in `/v1/messages`, replaces the limit, also with a
-  higher one.
+  higher one; `thinking` of type `enabled` without a number sets 10,000.
 - A field that is set comes before the environment variables
   `LLAMA_ARG_REASONING` and `LLAMA_ARG_THINK_BUDGET` and the same settings in a
   llama.cpp `config.ini`. With a blank field, those still apply.
