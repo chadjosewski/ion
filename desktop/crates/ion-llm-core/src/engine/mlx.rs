@@ -374,7 +374,6 @@ mod tests {
         let fixture = TempDir::new("mlx-no-downloads");
         let root = crate::paths::root_tests::fixed(fixture.path());
         let model = test_setup(&root, fixture.path());
-        // Extra arguments that name the pages spare the fixture an mlx-lm.
         let config: ServerConfig = serde_json::from_value(serde_json::json!({
             "model_path": &model, "host": "127.0.0.1", "port": 9001,
             "extra_args": "--allowed-origins * --draft-model owner/repo"

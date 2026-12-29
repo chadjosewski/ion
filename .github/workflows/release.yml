@@ -106,9 +106,9 @@ jobs:
           set -euo pipefail
           green=0
           for branch in $BRANCHES; do
-            runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            runs=$(BRANCH="$branch" gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
               -f head_sha="$GITHUB_SHA" -f event=push -f branch="$branch" -f per_page=100 \
-              --jq '[.workflow_runs[] | select(.head_sha == env.GITHUB_SHA)]')
+              --jq '[.workflow_runs[] | select(.head_sha == env.GITHUB_SHA and .event == "push" and .head_branch == env.BRANCH)]')
             echo "ci.yml runs on $branch for $GITHUB_SHA:"
             jq -r '.[] | "  \(.html_url) \(.status) \(.conclusion)"' <<<"$runs"
             passed=$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")
