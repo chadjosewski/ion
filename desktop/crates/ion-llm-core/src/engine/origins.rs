@@ -58,6 +58,7 @@ pub(crate) fn several_warning(build: Option<u32>) -> Option<&'static str> {
 
 /// The warning when `TOOLS` are on and Settings names pages, which are then
 /// not passed on.
+#[cfg(not(target_os = "macos"))]
 pub(crate) const TOOLS_WARNING: &str = "warning: llama-server's tools, MCP servers or MCP proxy are on, so ion does not pass on the allowed web pages in Settings, and no other web page may read the server's answers. To allow one all the same, give --cors-origins in Extra arguments.";
 
 /// llama-server options with one meaning for ion: their names, and the
@@ -228,6 +229,7 @@ pub(crate) fn limit(
 }
 
 /// Whether Settings names a page, usable or not.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn names_pages(named: Option<&str>) -> bool {
     !addresses(named.unwrap_or_default()).is_ok_and(|pages| pages.is_empty())
 }
@@ -288,9 +290,12 @@ impl LlamaOptions {
     }
 
     /// llama-server applies a config.ini's lines before the first section and
-    /// those of `[default]` and `[*]`, each named by option or by variable.
+    /// those of `[default]` and `[*]`, each named by option or by variable. A
+    /// negated name (`no-agent = false`) can switch the option on there.
     fn in_ini(&self, text: &str) -> bool {
         let sets = |key: &str| {
+            let key = key.strip_prefix("no-").unwrap_or(key);
+            let key = &key.replacen("LLAMA_ARG_NO_", "LLAMA_ARG_", 1)[..];
             let is = |name: &&str| name.trim_start_matches('-') == key;
             self.variables.contains(&key) || self.names.iter().any(is)
         };
@@ -699,7 +704,13 @@ mod tests {
             };
             assert!(TOOLS.names.iter().any(read_by), "{variable}");
         }
-        for text in ["tools = all", "ag = 1", "[*]\nmcp-servers-json = {}"] {
+        for text in [
+            "tools = all",
+            "ag = 1",
+            "[*]\nmcp-servers-json = {}",
+            "no-agent = false",
+            "LLAMA_ARG_NO_UI_MCP_PROXY = 1",
+        ] {
             assert!(TOOLS.in_ini(text) && !PAGES.in_ini(text), "{text}");
         }
         assert!(!TOOLS.in_ini("tools-runtime = docker:x"));
