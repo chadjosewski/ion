@@ -487,15 +487,17 @@ describe("Basics in its worst state", () => {
       // An error takes the place of the override source (index.css); a note stands beside it.
       expect([field, input.getAttribute("aria-invalid"), message.hasAttribute("data-field-alert")]).toEqual([field, String(!transient), !transient]);
       expect(message.className).toContain(transient ? "text-zinc-400" : "text-rose-400");
+      // Beside a note the value and the note get more of the line; otherwise the rows line up with those below.
+      expect([field, input.parentElement!.className.includes("flex-[3_1_0%]")]).toEqual([field, transient]);
     }
   });
 
-  it("keeps the Host value readable: a line of its own, and room for an address beside a note", async () => {
+  it("gives the Host value a line of its own, and its whole text as a tooltip", async () => {
     const basics = await renderBasics("llamacpp", false, true);
     const input = basics.querySelector<HTMLInputElement>("#top-card-host")!;
-    // jsdom has no widths: these are what gives the value its room, which a browser run measures.
+    // jsdom has no widths: with the wider control beside a note (above), this is what gives the value
+    // its room, which a browser run measures.
     expect(input.closest("[data-field-row]")!.parentElement!.className).not.toContain("grid-cols");
-    expect(input.parentElement!.className).toContain("flex-[3_1_0%]");
     expect(input.title).toBe("0.0.0.0");
   });
 

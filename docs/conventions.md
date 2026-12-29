@@ -174,7 +174,9 @@ Preserve unrelated local changes.
   while the status bar shows an error. `tests/panel-bounds.test.tsx` fails when
   Basics shows anything that is not a field row, a text held to one line or one
   of the few fixed texts it lists, or more than two rows are added; measure in
-  a browser before changing that list or that number.
+  a browser before changing that list or that number. It does not render the
+  auto-start button or the notice about ion's own defaults, and it cannot see
+  the gaps: a change to those needs the browser measurement too.
 - **Layout primitives** (`src/components/ui/`):
   - `Splitter`: two panes with a draggable divider and a minimum size for
     each; the position is remembered and a double-click resets it; pane B
