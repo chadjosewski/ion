@@ -102,6 +102,12 @@ components and their licenses.
   of the PC can create. A line there can give the server a second API key beside
   ion's, or replace the limit on web pages. ion's log names the file, not what
   it sets.
+- **Addresses that a request with a picture names.** With a picture file,
+  llama-server fetches an `http` or `https` address that a request names, from
+  this computer, so also from your own network or from this computer itself. It
+  can hand data it cannot read as a picture to `ffprobe`. Anyone with the engine
+  key can do this; give the key only to people you trust. See
+  [Picture file](docs/configuration.md#picture-file).
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one
