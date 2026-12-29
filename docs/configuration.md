@@ -226,7 +226,9 @@ llama.cpp b12110.
   and Start until that line is removed.
 - The picture file needs memory of its own, somewhat more than its size.
   llama-server counts it when it fits the model to the graphics cards
-  (`--fit`). ion shows no memory figure for it and does not say that it fits.
+  (`--fit`). ion itself neither measures it nor says that a setup fits. With a
+  launch policy extension that checks the fit, that answer is the extension's,
+  and only it can say whether the picture file is counted.
 - A delete names the setups that use the picture file and waits while a server
   uses it. Deleting a model leaves projectors named `mmproj…` in its folder.
 

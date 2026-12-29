@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The picture file a preset or settings file names: it has no row yet, so the panel keeps it through
 // other edits, a refusal about it shows as text, and deleting one says which models may need it.
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, type LaunchCheck, type LocalModel, type ModelUsage, type Preset, type ServerConfig } from "../src/api/tauri";
@@ -40,7 +40,7 @@ afterEach(async () => {
 });
 
 const settle = (ms = 0) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
-async function render(check: LaunchCheck | null = null) {
+async function render(check: LaunchCheck | null = null, tab: ComponentProps<typeof TopCardContainer>["tab"] = "basics") {
   const queue: CheckQueue = {
     setConfigs() {}, setRevision() {}, revision: () => "r1", recheck() {}, hold() {}, idle: async () => {},
     answer: () => (check ? { check, error: null, revision: "r1", transientSince: null, checkedAt: Date.now() } : null),
@@ -48,7 +48,7 @@ async function render(check: LaunchCheck | null = null) {
   };
   await act(async () => root.render(
     <TopCardContainer card={{ kind: "config", rowId: "model:/m/a.gguf", config, label: "Selected", setupName: null }} queue={queue} signIn={null} signInConfig={null}
-      tab="basics" onConfigChange={changed} onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />,
+      tab={tab} onConfigChange={changed} onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />,
   ));
   await settle();
 }
@@ -68,6 +68,27 @@ it("keeps the picture file through edits of other options, and shows no row for 
     await settle(450);
     expect(changed.mock.lastCall?.[0].advanced).toEqual(advanced);
   }
+});
+
+it("keeps the picture file through edits and Reset on the tabs with typed options", async () => {
+  vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue({ model_alias: [], batch_size: [], temperature: [], mmproj: [] });
+  const reset = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="Reset ${label} override"]`)!;
+  const edit = (key: string, typed: string) => act(async () => {
+    const input = container.querySelector<HTMLInputElement>(`#advanced-${key}`)!;
+    input.value = typed;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await render(null, "generation");
+  await edit("temperature", "0.5");
+  await render(null, "runtime");
+  await edit("batch_size", "128");
+  await settle(450);
+  expect(changed.mock.lastCall?.[0].advanced).toEqual({ batch_size: 128, temperature: 0.5, mmproj: FILE });
+  await act(async () => { reset("Batch size").click(); });
+  await render(null, "generation");
+  await act(async () => { reset("Temperature").click(); });
+  await settle(450);
+  expect(changed.mock.lastCall?.[0].advanced).toEqual({ mmproj: FILE });
 });
 
 it("names it after the model name among the unsaved changes", () => {
