@@ -41,9 +41,9 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   path that starts a server. A browser then withholds the answers from every
   other page, on this computer or elsewhere. Pages you name in **Settings →
   Server defaults → Allowed web pages** may read the answers, but not while
-  llama-server's tools or MCP servers are on. A choice of your
-  own in Extra arguments, a llama.cpp `config.ini` or `LLAMA_ARG_CORS_ORIGINS`
-  replaces ion's (see [Web pages that may read the
+  llama-server's tools or MCP servers are on. The engine's own
+  option in Extra arguments, a llama.cpp `config.ini` or `LLAMA_ARG_CORS_ORIGINS`
+  replaces ion's limit (see [Web pages that may read the
   answers](docs/configuration.md#web-pages-that-may-read-the-answers)). An
   engine without the option, llama-server before b10010 or mlx-lm before
   0.31.2, still starts, and ion's log says that nothing is limited.
@@ -97,6 +97,11 @@ components and their licenses.
   so the page can read the answers. MLX does not check the name it is called
   by. On Windows and Linux the engine key keeps such a page, and one of the
   kind above, from using the model.
+- **A llama.cpp `config.ini` that another user of the PC wrote.** On Windows
+  llama-server also reads `%PROGRAMDATA%\llama.cpp\config.ini`, which any user
+  of the PC can create. A line there can give the server a second API key beside
+  ion's, or replace the limit on web pages. ion's log names the file, not what
+  it sets.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one
