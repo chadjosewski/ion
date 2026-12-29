@@ -32,6 +32,10 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   key option in Extra arguments replaces ion's key; ion refuses a blank
   `--api-key` value but does not read a key file you name, so that file's
   contents are yours to check.
+- ion starts the MLX engine without downloads, so a request cannot make it fetch
+  a model from the internet (see [MLX runs without
+  downloads](docs/configuration.md#mlx-runs-without-downloads)). v0.3.0 and
+  earlier did not do this.
 - To reach an engine from another machine, prefer an SSH forward to the
   loopback port over binding to `0.0.0.0`.
 
@@ -60,7 +64,8 @@ nothing and has no update check. The window loads no remote content.
 ## Supply chain
 
 Releases are built only by `.github/workflows/release.yml` from a `v*` tag on
-a commit of `main` whose CI passed. Build jobs have a read-only token; only
+a commit of `main`, or of the version's own `release/X.Y` branch, whose CI
+passed. Build jobs have a read-only token; only
 the job that creates the draft release can write, and it runs no build code.
 Every GitHub Action is pinned to a full commit SHA. Dependencies are locked
 (`Cargo.lock`, `package-lock.json`) and checked by `cargo deny` and
@@ -68,11 +73,29 @@ Every GitHub Action is pinned to a full commit SHA. Dependencies are locked
 `SHA256SUMS.txt`, and `THIRD-PARTY-NOTICES.md` lists the third-party
 components and their licenses.
 
-## Not protected in v0.3.0
+## Not protected in v0.3.1
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send
-  requests to a loopback MLX engine.
+  requests to a loopback MLX engine and read its answers. So can a web page open
+  in a browser on the Mac, where the browser lets it send the request. Such a
+  request can also name another model, as the next point says.
+- **Requests that name another model** to an MLX engine. The engine loads the
+  model a request names, not only the one you started, and a model can hold
+  Python code, which mlx-lm before 0.32 runs without asking, as your account.
+  - In v0.3.0 and earlier, the engine also downloads a model that is not on the
+    disk. A program on the Mac, or a web page open in a browser on it, could
+    therefore make the engine run code from the internet. Since v0.3.1 ion
+    starts the engine without downloads, which stops that.
+  - A model already on the disk is still loaded, from any folder your account
+    can read or from the Hugging Face cache, and its Python code can still run
+    with mlx-lm before 0.32. The version ion recommends, 0.31.2, is one of
+    these. With `--trust-remote-code` in Extra arguments it can run with every
+    version. Keep only model folders whose source you trust.
+  - Starting without downloads does not stop the engine from fetching pictures.
+    Some versions of mlx-lm newer than the recommended one (seen in 0.32.2, not
+    in 0.31.2) fetch the web address of a picture that a chat request names,
+    from the internet or from your own network. That runs no code.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one
@@ -80,7 +103,9 @@ components and their licenses.
   wrong bytes, not a repository that itself holds a harmful file. A file listed
   without a hash of its content is checked by size only. The check belongs to
   the download: starting a server does not check the model file, whether ion
-  downloaded it or you put it in the models folder yourself.
+  downloaded it or you put it in the models folder yourself. An MLX model can
+  hold Python code, which mlx-lm before 0.32 runs when it loads the model, also
+  when you start that model yourself. ion does not look for such code.
 - **Installers are not code-signed.** Windows installers are unsigned and the
   macOS app is signed ad hoc and not notarized; check every download against
   `SHA256SUMS.txt` (see [docs/install.md](docs/install.md)).

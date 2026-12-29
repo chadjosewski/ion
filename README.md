@@ -120,7 +120,7 @@ see the [install guide](docs/install.md#windows) and the
 [Windows guide](docs/windows-autostart.md#upgrade-and-uninstall).
 
 Release builds come only from `.github/workflows/release.yml`, run by a `v*` tag
-on a commit of `main` whose CI passed. It stops unless each build produced
+on a commit of `main`, or of the version's `release/X.Y` branch, whose CI passed. It stops unless each build produced
 exactly its installers, named for the tag's version, gives them their published
 names (`ion_v<version>_x64-setup.exe`), and creates a draft release with them,
 `SHA256SUMS.txt`, `THIRD-PARTY-NOTICES.md` and `qualification.md`, which
