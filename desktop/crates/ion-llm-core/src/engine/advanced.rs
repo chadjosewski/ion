@@ -236,8 +236,21 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("mmproj", "--mmproj"),
 ];
 
+/// What a refusal calls the option `field`: for the newer ones the name on
+/// screen (desktop/src/lib/fieldLabels.ts), for the others still the key.
+fn shown(field: &str) -> &str {
+    match field {
+        "model_alias" => "Model name",
+        "reasoning" => "Thinking",
+        "reasoning_budget" => "Thinking limit (tokens)",
+        "spec_type" => "Repeated text",
+        "mmproj" => "Picture file",
+        other => other,
+    }
+}
+
 fn invalid(field: &str, message: &str) -> IonError {
-    IonError::validation(format!("Advanced option {field} {message}"))
+    IonError::validation(format!("Advanced option {} {message}", shown(field)))
 }
 
 /// Only inspect the definition and its wrapped description. Examples in other
@@ -956,7 +969,7 @@ impl AdvancedOptions {
                 }
                 let names = super::repeated_text::DRAFT_MODEL.names;
                 if let Some(flag) = flags.iter().find(|flag| names.contains(&flag.as_str())) {
-                    return Err(invalid("spec_type", &format!("(Repeated text) does not go with {flag} in Extra arguments in {source}: newer llama.cpp builds do not use a draft model with it. Remove one of the settings.")));
+                    return Err(invalid("spec_type", &format!("does not go with {flag} in Extra arguments in {source}: newer llama.cpp builds do not use a draft model with it. Remove one of the settings.")));
                 }
             }
         }
@@ -1974,8 +1987,8 @@ mod tests {
             let error = named(name).words(&catalog, [&[], &[]]).unwrap_err();
             error.to_string()
         };
-        assert!(refusal("a,b").contains("model_alias holds a comma"));
-        assert!(refusal("a\0b").contains("model_alias holds a null character"));
+        assert!(refusal("a,b").contains("Model name holds a comma"));
+        assert!(refusal("a\0b").contains("Model name holds a null character"));
         for flag in ["--alias", "-a", "--alias=x", "-a=x"] {
             let extra = vec![flag.to_string(), "x".into()];
             for (lists, source) in [
@@ -1984,7 +1997,7 @@ mod tests {
             ] {
                 let error = named("x").words(&catalog, lists).unwrap_err().to_string();
                 assert!(
-                    error.contains("model_alias") && error.contains(source),
+                    error.contains("Model name") && error.contains(source),
                     "{flag}: {error}"
                 );
             }
@@ -2031,10 +2044,10 @@ mod tests {
         for (refused, key) in [
             (
                 serde_json::json!({"reasoning_budget": -2}),
-                "reasoning_budget",
+                "Thinking limit (tokens)",
             ),
-            (serde_json::json!({"reasoning": "ON"}), "reasoning"),
-            (serde_json::json!({"reasoning": ""}), "reasoning"),
+            (serde_json::json!({"reasoning": "ON"}), "Thinking"),
+            (serde_json::json!({"reasoning": ""}), "Thinking"),
         ] {
             let error = words(refused).unwrap_err().to_string();
             assert!(
@@ -2096,7 +2109,7 @@ mod tests {
                     !early_takes_it
                         && error
                             .to_string()
-                            .contains("reasoning_budget has an unsupported value"),
+                            .contains("Thinking limit (tokens) has an unsupported value"),
                     "{limit}: {error}"
                 ),
             }
@@ -2111,31 +2124,35 @@ mod tests {
         let kwargs = r#"{"a":1,"enable_thinking":true}"#;
         let lists = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         for (options, key, extra) in [
-            (&choice, "reasoning", lists(&["--reasoning", "on"])),
-            (&choice, "reasoning", lists(&["-rea", "off"])),
-            (&choice, "reasoning", lists(&["--reasoning=off"])),
-            (&choice, "reasoning", lists(&["-rea=off"])),
+            (&choice, "Thinking", lists(&["--reasoning", "on"])),
+            (&choice, "Thinking", lists(&["-rea", "off"])),
+            (&choice, "Thinking", lists(&["--reasoning=off"])),
+            (&choice, "Thinking", lists(&["-rea=off"])),
             (
                 &choice,
-                "reasoning",
+                "Thinking",
                 lists(&["--chat-template-kwargs", kwargs]),
             ),
             (
                 &choice,
-                "reasoning",
+                "Thinking",
                 lists(&["--temp", "1", "--chat_template_kwargs", kwargs]),
             ),
             (
                 &limit,
-                "reasoning_budget",
+                "Thinking limit (tokens)",
                 lists(&["--reasoning-budget", "5"]),
             ),
             (
                 &limit,
-                "reasoning_budget",
+                "Thinking limit (tokens)",
                 lists(&["--reasoning_budget", "5"]),
             ),
-            (&limit, "reasoning_budget", lists(&["--reasoning-budget=5"])),
+            (
+                &limit,
+                "Thinking limit (tokens)",
+                lists(&["--reasoning-budget=5"]),
+            ),
         ] {
             for (lists, source) in [
                 ([extra.as_slice(), &[][..]], "Settings"),
@@ -2194,7 +2211,10 @@ mod tests {
                 .words(&current, [&[], &[]])
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains("spec_type has an unsupported"), "{error}");
+            assert!(
+                error.contains("Repeated text has an unsupported"),
+                "{error}"
+            );
         }
         // As the builds before this one listed it, and two that do not have it.
         let lengths = "--spec-ngram-mod-n-match N  match length (default: 24)\n";
@@ -2245,7 +2265,7 @@ mod tests {
             ] {
                 let error = on.words(&catalog, given).unwrap_err().to_string();
                 assert!(
-                    error.contains("Advanced option spec_type ")
+                    error.contains("Advanced option Repeated text ")
                         && error.contains(&format!("in Extra arguments in {source}")),
                     "{extra:?}: {error}"
                 );
@@ -2363,8 +2383,9 @@ mod tests {
             ] {
                 let error = options.words(&catalog, lists).unwrap_err().to_string();
                 assert!(
-                    error.contains("Advanced option mmproj also appears in Extra arguments in ")
-                        && error.contains(source),
+                    error.contains(
+                        "Advanced option Picture file also appears in Extra arguments in "
+                    ) && error.contains(source),
                     "{extra:?}: {error}"
                 );
                 // Without the field the same arguments work as before.
@@ -2393,7 +2414,7 @@ mod tests {
         // An engine without the option refuses the field and says so.
         let old = llama_catalog("--port PORT  port\n");
         let error = options.words(&old, [&[], &[]]).unwrap_err().to_string();
-        assert!(error.contains("mmproj is unavailable"), "{error}");
+        assert!(error.contains("Picture file is unavailable"), "{error}");
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -2410,12 +2431,12 @@ mod tests {
         assert_eq!(says(file, &catalog, &[]), None);
         let text = says(file, &catalog, &twice).unwrap();
         assert!(
-            text.contains("mmproj also appears in Extra arguments"),
+            text.contains("Picture file also appears in Extra arguments"),
             "{text}"
         );
         let old = llama_catalog("--port PORT  port\n");
         let text = says(file, &old, &[]).unwrap();
-        assert!(text.contains("mmproj is unavailable"), "{text}");
+        assert!(text.contains("Picture file is unavailable"), "{text}");
         // Refused without a picture file as well.
         let alone = lists(&["--split-mode", "tensor", "--flash-attn", "off"]);
         assert!(AdvancedOptions::default()

@@ -34,7 +34,7 @@ pub(super) fn source_option(flag: &str) -> bool {
 }
 
 /// Why `file` cannot name the picture file, phrased to follow the option's
-/// key. The app and the sign-in launcher run in different folders, so a
+/// name. The app and the sign-in launcher run in different folders, so a
 /// relative path would name two files.
 pub(super) fn check(file: &str) -> Result<(), &'static str> {
     if file.contains('\0') {
