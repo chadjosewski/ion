@@ -1338,12 +1338,14 @@ mod tests {
             assert!(said.iter().any(|message| message == line), "{said:?}");
         }
         assert_eq!(fs::read_to_string(&engine_log).unwrap(), "");
-        let events = format!("{:?}", test_events(dir.path()));
-        assert!(
-            events.contains("\"options\"") || events.contains("options"),
-            "{events}"
+        let events = test_events(dir.path());
+        let stage = |event: &serde_json::Value| event["fields"]["stage"] == "options";
+        assert_eq!(
+            events.iter().filter(|event| stage(event)).count(),
+            1,
+            "{events:?}"
         );
-        assert!(!events.contains("canary"), "{events}");
+        assert!(!format!("{events:?}").contains("canary"), "{events:?}");
     }
 
     fn args(items: &[&str]) -> Mode {
