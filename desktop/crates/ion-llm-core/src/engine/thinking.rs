@@ -1,0 +1,55 @@
+//! Whether a model thinks before it answers (`--reasoning`). The chat
+//! template's `enable_thinking` is the same switch: llama-server sets it from
+//! `--reasoning`, and a later `--chat-template-kwargs` that names it replaces
+//! what `--reasoning` said.
+use super::launch::{PreparedLaunch, Resolved};
+use super::option_grammar::OptionGrammar;
+use crate::{commands::server::ServerConfig, IonError, IonResult};
+
+/// Whether `words` name `enable_thinking` in a `--chat-template-kwargs`.
+pub(super) fn switched(grammar: Option<&OptionGrammar>, words: &[String]) -> bool {
+    let Some(grammar) = grammar else {
+        return false;
+    };
+    let named = |word: &String| {
+        grammar.lookup(word).is_some_and(|spec| {
+            spec.names
+                .iter()
+                .any(|name| name == "--chat-template-kwargs")
+        })
+    };
+    words
+        .windows(2)
+        .any(|pair| named(&pair[0]) && names_it(&pair[1]))
+}
+
+fn names_it(kwargs: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(kwargs)
+        .is_ok_and(|value| value.get("enable_thinking").is_some())
+}
+
+/// Refuses a launch with a Thinking choice whose applied proposals would
+/// replace it. Extra arguments that would are refused with the choice itself.
+pub(crate) fn validate(
+    resolved: &Resolved,
+    prepared: &PreparedLaunch,
+    config: &ServerConfig,
+) -> IonResult<()> {
+    let chosen = config
+        .advanced
+        .as_deref()
+        .is_some_and(|options| options.reasoning.is_some());
+    if resolved.engine != "llamacpp" || !chosen {
+        return Ok(());
+    }
+    let words: Vec<String> = prepared
+        .command
+        .as_std()
+        .get_args()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    if !switched(prepared.grammar.as_deref(), &words) {
+        return Ok(());
+    }
+    Err(IonError::validation("A launch policy extension sets enable_thinking in --chat-template-kwargs, which the engine would follow instead of Thinking. Clear Thinking, or change the extension.".into()))
+}

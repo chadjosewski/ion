@@ -179,6 +179,12 @@ Preserve unrelated local changes.
   numbers. It does not render the auto-start button or the notice about ion's
   own defaults, and it cannot see the gaps: a change to those needs the
   browser measurement too.
+- **Generation: every field on one line.** The note beside the thinking limit is
+  held to its row with `FullText`. In its worst state with the panel at its
+  narrowest, llama.cpp's twelve rows leave room for three more: 91 px at
+  1100 × 696 and 128 px at 1100 × 978. `tests/panel-bounds.test.tsx` fails when
+  a fourth is added or Generation shows anything else that takes height;
+  measure in a browser before changing that.
 - **Layout primitives** (`src/components/ui/`):
   - `Splitter`: two panes with a draggable divider and a minimum size for
     each; the position is remembered and a double-click resets it; pane B

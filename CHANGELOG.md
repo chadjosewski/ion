@@ -10,6 +10,9 @@ All notable changes to ion are recorded here. The format follows
 
 - **Model name** on Basics in Home's server panel (llama.cpp): the name clients
   see for the model. Left blank, they see the model file's path, as before.
+- **Thinking** and **Thinking limit (tokens)** on Generation (llama.cpp): turn a
+  model's thinking on or off, and limit how long it thinks. Left blank, nothing
+  changes.
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See

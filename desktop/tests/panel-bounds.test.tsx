@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 // The server panel's bounded parts, as rendered: one notice slot above the tabs, Fit check's
-// one-at-a-time notices and decisions, the paged lists of a decision panel, Basics' one-line rows and
-// texts, and the whole text of a cut text on keyboard focus. jsdom lays nothing out, so these check structure and reach, not
+// one-at-a-time notices and decisions, the paged lists of a decision panel, Basics' and Generation's
+// one-line rows and texts, and the whole text of a cut text on keyboard focus. jsdom lays nothing out, so these check structure and reach, not
 // pixel fit; the fit is measured in a browser against Home's TOP_ROW_MIN.
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type ControlGroup, type Decision, type DecisionAction, type ExtensionValues, type LaunchCheck, type ServerConfig, type StopReason } from "../src/api/tauri";
+import { api, type AdvancedOptions, type ControlGroup, type Decision, type DecisionAction, type ExtensionValues, type LaunchCheck, type ServerConfig, type StopReason } from "../src/api/tauri";
+import { GenerationFields } from "../src/components/AdvancedOptionsFields";
 import { DecisionPanel, RestartPreview, StopReasonPanel } from "../src/components/DecisionPanel";
 import { ExtensionControlsView } from "../src/components/ExtensionControls";
 import { CONTROLS_PANEL, defaultSavedNotice, NOTICE_RANK, TopCardContainer, TopCardView, type Notice } from "../src/components/home/TopCard";
@@ -397,6 +398,16 @@ it("keeps the launch policy controls shown while an edit in them takes the card'
   expect(document.activeElement?.id).toBe("ctl");
 });
 
+/** Everything on a tab that is neither a field row nor a text held to one line, by its text ("<tag>"
+ *  without one). A row counts as one line, as index.css lays it out, except a box that takes a
+ *  line of its own below the control (data-field-block): what is in it is looked at too. */
+const others = (el: Element): string[] => {
+  if (el.matches(".sr-only, [data-full-text].truncate")) return [];
+  if (el.matches("[data-field-row]")) return [...el.querySelectorAll("[data-field-block]")].flatMap(others);
+  const ownText = [...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent!.trim() !== "");
+  return ownText || el.children.length === 0 ? [el.textContent!.trim() || `<${el.localName}>`] : [...el.children].flatMap(others);
+};
+
 describe("Basics in its worst state", () => {
   // Each field row is one line, and every text beside, over or under the rows is one line too, so
   // the tab's height does not follow what a launch policy or a saved value says. Measured in a
@@ -446,15 +457,6 @@ describe("Basics in its worst state", () => {
     return container.querySelector<HTMLElement>('[data-tab="basics"]')!;
   }
 
-  /** Everything on Basics that is neither a field row nor a text held to one line, by its text ("<tag>"
-   *  without one). A row counts as one line, as index.css lays it out, except a box that takes a
-   *  line of its own below the control (data-field-block): what is in it is looked at too. */
-  const others = (el: Element): string[] => {
-    if (el.matches(".sr-only, [data-full-text].truncate")) return [];
-    if (el.matches("[data-field-row]")) return [...el.querySelectorAll("[data-field-block]")].flatMap(others);
-    const ownText = [...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent!.trim() !== "");
-    return ownText || el.children.length === 0 ? [el.textContent!.trim() || `<${el.localName}>`] : [...el.children].flatMap(others);
-  };
   /** Those others, all ion's own words, so their height is known and was measured. */
   const KNOWN = {
     llamacpp: ["Connection · needs restart", "This host can listen beyond this computer. Starting requires confirmation and an engine API key.", "llama.cpp options · needs restart"],
@@ -532,5 +534,55 @@ describe("Basics in its worst state", () => {
       expect(described.map((el) => el.title)).not.toContain(long(field));
       expect(input.closest("[data-field-row]")!.querySelector(`button[aria-label^="Help: "]`)).not.toBeNull();
     }
+  });
+});
+
+describe("Generation in its worst state", () => {
+  // As on Basics, each field row is one line. Measured in a browser with the panel at its narrowest,
+  // where every row is a line of its own, llama.cpp's twelve leave room for three more in a window
+  // 696 px high and in one 978 px high; a fourth needs a new measurement.
+  const MOST_ROWS = 15;
+  const KEYS = [
+    "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty", "seed", "max_tokens", "stop_strings",
+  ];
+  const long = "The engine explains this option at length. ".repeat(12).trim();
+  const values: AdvancedOptions = {
+    temperature: 1, top_p: 0.5, top_k: 5, min_p: 0.1, repeat_penalty: 1.1, presence_penalty: 0.1, frequency_penalty: 0.1,
+    seed: 1, max_tokens: 100, stop_strings: ["a", "b", "c"], reasoning: "off", reasoning_budget: 20,
+  };
+  const NOTE = "Unused with Off, unless a model thinks anyway.";
+
+  afterEach(() => { vi.restoreAllMocks(); });
+  async function renderGeneration(limit: number, unsupported: string[] = []): Promise<HTMLElement> {
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(300);
+    const keys = [...KEYS, "reasoning", "reasoning_budget"].filter((key) => !unsupported.includes(key));
+    vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue(Object.fromEntries(keys.map((key) => [key, []])));
+    vi.spyOn(api, "getAdvancedDetails").mockResolvedValue(Object.fromEntries(keys.map((key) => [key, { description: long, server_default: long, source: "engine_default", needs_restart: true }])));
+    await render(<GenerationFields llama value={{ ...values, reasoning_budget: limit }} onChange={() => {}} onValidity={() => {}} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    return container;
+  }
+
+  it.each([["a note beside the limit", 20], ["an error there", -2]] as const)("holds every row to one line (%s)", async (_, limit) => {
+    const tab = await renderGeneration(limit, ["min_p"]);
+    const rows = all("[data-field-row]", tab);
+    expect(rows.slice(-2).map((row) => row.querySelector("label")!.textContent)).toEqual(["Thinking", "Thinking limit (tokens)"]);
+    expect(rows.length).toBeLessThanOrEqual(MOST_ROWS);
+    expect(all("input,select,textarea", tab).filter((control) => !control.closest("[data-field-row]"))).toEqual([]);
+    expect(others(tab)).toEqual([
+      "This setup contains options the current engine cannot use. Clear unsupported overrides",
+      "Generation · needs restartServer defaults; clients can supply their own in each request.",
+    ]);
+  });
+
+  it("holds the note beside the limit to its line, gives it room, and shows it whole on keyboard focus", async () => {
+    const tab = await renderGeneration(20);
+    const input = tab.querySelector<HTMLInputElement>("#advanced-reasoning_budget")!;
+    const note = all<HTMLElement>("[data-full-text]", tab).find((el) => el.title === NOTE)!;
+    expect(note.tabIndex).toBe(0);
+    expect(input.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent)).toContain(NOTE);
+    expect(input.parentElement!.className).toContain("flex-[3_1_0%]");
+    await act(async () => { note.focus(); });
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(NOTE);
   });
 });

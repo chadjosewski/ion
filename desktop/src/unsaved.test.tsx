@@ -26,6 +26,12 @@ it("names the model name with Basics' fields, where its row is", () => {
   expect(fieldPlace("advanced-model_alias")).toEqual({ tab: "basics", label: "Model name" });
 });
 
+it("names the thinking options after Generation's other fields, a limit of 0 too", () => {
+  expect(unsavedChanges(config, { ...config, advanced: { reasoning_budget: 0, reasoning: "off", seed: 1 } }))
+    .toEqual(["Seed", "Thinking", "Thinking limit (tokens)"]);
+  expect(fieldPlace("advanced-reasoning_budget")).toEqual({ tab: "generation", label: "Thinking limit (tokens)" });
+});
+
 it("counts a value set and then cleared again as no change", () => {
   const blankish: ServerConfig = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, preset_id: "p1", advanced: {}, extra_args: "", extensions: { "example.policy": {} } };
   expect(unsavedChanges(config, blankish)).toEqual([]);
