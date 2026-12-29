@@ -406,7 +406,8 @@ async function listAlone() {
 
 it("does nothing to the delete waiting now on the buttons of an earlier one", async () => {
   const optional: DeletePlan["optional"] = [{ path: "README.md", bytes: 5, kind: "file" }];
-  planned.mockImplementation(async (path) => ({ ...planFor(path), optional, usage: named }));
+  const picture: DeletePlan["picture"] = { files: [{ path: "mmproj.gguf", bytes: 5, kind: "file" }], along: [], usage: { ...named, presets: [] } };
+  planned.mockImplementation(async (path) => ({ ...planFor(path), optional, picture, usage: named }));
   const onDeletion = vi.fn<(deletion: DeleteConfirmation | null) => void>();
   const { show, stop } = await listAlone();
   await show(onDeletion, () => {});
@@ -423,7 +424,7 @@ it("does nothing to the delete waiting now on the buttons of an earlier one", as
     earlier.onConfirmDelete();
   });
   await flush();
-  expect(last()).toMatchObject({ key: "model:/m/c.gguf", step: "armed", includeOptional: false });
+  expect(last()).toMatchObject({ key: "model:/m/c.gguf", step: "armed", includeOptional: false, includePicture: false });
   // A picture file ticked by a stale click asks again for what uses it.
   await act(async () => { last()!.onAcknowledge(); });
   await act(async () => { last()!.onIncludePicture!(true); });

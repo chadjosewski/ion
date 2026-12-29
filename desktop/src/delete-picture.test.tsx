@@ -132,7 +132,7 @@ it("offers several picture files with one tick, each named with its size", async
 it("says what uses the picture file, and asks a second time only when it is ticked", async () => {
   const usage = { ...unused, presets: [preset("v", "Vision", true)], settings_extra_args: true };
   await ask({ picture: { ...pictures, usage } });
-  const warning = /Deleting it breaks what uses it: 1 preset \(Vision \(the default\)\); /;
+  const warning = /Deleting the picture file breaks what uses it: 1 preset \(Vision \(the default\)\); /;
   expect(text()).toMatch(warning);
   expect(labels()).toEqual(["Cancel", "Delete"]);
   await click(boxes().get(PICTURE)!);

@@ -697,7 +697,8 @@ function pictureText(plan: DeletePlan, uses: ModelUses | undefined, ticked: bool
   const names = planNames(plan);
   const verb = (n: number, stem: string, s = "s") => (n === 1 ? `${stem}${s}` : stem);
   const them = files.length === 1 ? "it" : "them";
-  const which = `${files.length === 1 ? "picture file" : "picture files"} ${names(files).map((name, i) => {
+  const noun = files.length === 1 ? "picture file" : "picture files";
+  const which = `${noun} ${names(files).map((name, i) => {
     const size = filesSize([files[i]]);
     return size ? `${name} (${size})` : name;
   }).join(", ")}`;
@@ -709,7 +710,7 @@ function pictureText(plan: DeletePlan, uses: ModelUses | undefined, ticked: bool
     goes ? `Also deletes its ${which}.`
       : `Its ${which} ${verb(files.length, "stay")}${asked ? " unless ticked" : serving.length > 0 ? `: ${serving.join("; ")}` : ""}.`,
     along.length > 0 && `${counted(along.length, "file", "files")} that came with the model ${asked ? `${go} or ${stay}` : goes ? go : stay} with ${them}: ${everyName(names(along))}.`,
-    asked && breaks && `Deleting ${them} breaks what uses ${them}: ${breaks}.`,
+    asked && breaks && `Deleting the ${noun} breaks what uses ${them}: ${breaks}.`,
   ].filter(Boolean).join(" ");
 }
 
