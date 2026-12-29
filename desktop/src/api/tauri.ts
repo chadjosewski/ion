@@ -604,6 +604,12 @@ export interface Settings {
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
    *  --help lists; off adds none of them; --help still runs when ion needs the option list. */
   recommended_flags: boolean;
+  /** The web pages that may read the engine's answers: addresses such as http://localhost:3000,
+   *  separated by spaces or commas. Null or blank allows no other page. */
+  allowed_web_pages: string | null;
+  /** Pass llama-server's --metrics, when its --help lists it: usage figures for monitoring tools
+   *  at /metrics, read with the API key. Ignored by MLX. */
+  metrics: boolean;
   /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
   autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;
@@ -620,6 +626,15 @@ export interface IonDefaults {
   shipped: Record<string, number>;
   /** ion recorded its defaults in an existing settings file and has not yet said so. */
   notice: boolean;
+}
+
+/** How a start reads the allowed web pages in Settings (check_web_pages). */
+export interface WebPagesCheck {
+  /** Why they cannot be saved, as a sentence; null when they can. */
+  problem: string | null;
+  /** What to know about ones that can, as a sentence: several addresses do not work with every
+   *  llama-server. */
+  note: string | null;
 }
 
 /** How Start reads an extra-arguments value (check_extra_args). */
@@ -930,6 +945,8 @@ export const api = {
   saveHfToken: (token: string) => invoke<HfAuthStatus>("save_hf_token", { token }),
   /** How Start reads these llama-server extra arguments: refused, or split otherwise than before. */
   checkExtraArgs: (value: string) => invoke<ExtraArgsCheck>("check_extra_args", { value }),
+  /** How a start reads these allowed web pages: refused, or with what several addresses need. */
+  checkWebPages: (value: string) => invoke<WebPagesCheck>("check_web_pages", { value }),
   clearHfToken: () => invoke<HfAuthStatus>("clear_hf_token"),
   /** Asks about an auto-start that starts one of them, as deletePreset does. */
   clearAllPresets: (autostart?: AutostartAnswer) =>

@@ -4,7 +4,7 @@ import { SAVED_FIELDS, conflictValue, keepTheirs, patchConflictKey, rebase, sett
 
 const settings = (patch: Partial<Settings> = {}): Settings => ({
   default_host: "127.0.0.1", default_port: 8080, llama_server_path: null, ctx_size: 16384, n_gpu_layers: null,
-  threads: null, extra_args: null, recommended_flags: true, extensions: {}, revision: "r0", ...patch,
+  threads: null, extra_args: null, recommended_flags: true, allowed_web_pages: null, metrics: false, extensions: {}, revision: "r0", ...patch,
 });
 
 it("moves a draft onto a newer copy: untouched fields and extension ids follow it, edited ones stay", () => {
@@ -49,7 +49,7 @@ it("lists every Settings field but those with their own writer as a saved field"
   // Typed over every Settings key: a new field fails to compile here until it is listed.
   const every: Record<keyof Settings, "saved" | "own"> = {
     default_host: "saved", default_port: "saved", llama_server_path: "own", ctx_size: "saved", n_gpu_layers: "saved",
-    threads: "saved", extra_args: "saved", recommended_flags: "saved", autostart_recovery: "own", extensions: "own", revision: "own",
+    threads: "saved", extra_args: "saved", recommended_flags: "saved", allowed_web_pages: "saved", metrics: "saved", autostart_recovery: "own", extensions: "own", revision: "own",
   };
   expect(Object.entries(every).filter(([, kind]) => kind === "saved").map(([key]) => key).sort()).toEqual([...SAVED_FIELDS].sort());
 });

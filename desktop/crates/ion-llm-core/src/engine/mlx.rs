@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::launch::{inherited_env, ArgGroup, KeyPlan, ProposalRule, ResolveOptions, Resolved};
-use super::{InferenceEngine, Readiness};
+use super::{origins, InferenceEngine, Readiness};
 use crate::commands::models::mlx_folder::{mlx_entries, refuse_incomplete};
 use crate::commands::models::{CatalogEntry, LocalModel, ModelEntry};
 use crate::commands::server::ServerConfig;
@@ -94,17 +94,10 @@ fn resolve_venv_dir(
 /// A venv replacement or mlx_lm upgrade invalidates the cached parser definitions.
 fn server_stamp(python: &Path) -> Option<(PathBuf, std::time::SystemTime, std::time::SystemTime)> {
     let python_changed = python.metadata().ok()?.modified().ok()?;
-    let lib = python.parent()?.parent()?.join("lib");
-    let mut modules = fs::read_dir(lib).ok()?.flatten().filter_map(|entry| {
-        let module = entry.path().join("site-packages/mlx_lm/server.py");
-        module.metadata().ok()?.modified().ok()
-    });
-    let module_changed = modules.next()?;
     // Ambiguous or editable layouts get a fresh probe.
-    modules
-        .next()
-        .is_none()
-        .then(|| (python.to_owned(), python_changed, module_changed))
+    let module = origins::mlx_server_module(python)?;
+    let module_changed = module.metadata().ok()?.modified().ok()?;
+    Some((python.to_owned(), python_changed, module_changed))
 }
 
 pub(super) fn advanced_catalog(python: &Path) -> IonResult<super::advanced::Catalog> {
@@ -190,14 +183,32 @@ impl InferenceEngine for Mlx {
                 None,
             ),
         ];
+        let mut catalog = None;
         if let Some(options) = config
             .advanced
             .as_deref()
             .filter(|o| **o != super::advanced::AdvancedOptions::default())
         {
-            let catalog = advanced_catalog(&venv_python)?;
-            let words = options.words(&catalog, [&settings_extra, &launch_extra])?;
+            let catalog = catalog.insert(advanced_catalog(&venv_python)?);
+            let words = options.words(catalog, [&settings_extra, &launch_extra])?;
             groups.push(group(Provenance::Launch, words, None));
+        }
+        let mut pages_warning = None;
+        if !origins::mlx_sets(&settings_extra) && !origins::mlx_sets(&launch_extra) {
+            let shadow = std::env::var_os("PYTHONPATH");
+            // The typed options have read `--help` for this launch already.
+            let known = catalog.map(|catalog| catalog.lists_allowed_origins);
+            let takes = origins::mlx_takes(&venv_python, shadow.as_deref(), || {
+                static LAST: origins::Listed = origins::Listed::new(None);
+                let now = std::time::Instant::now;
+                origins::listed_for_a_while(&LAST, &venv_python, known, now, || {
+                    let catalog = advanced_catalog(&venv_python).ok()?;
+                    Some(catalog.lists_allowed_origins)
+                })
+            });
+            let named = settings.allowed_web_pages.as_deref();
+            let port = config.port;
+            pages_warning = origins::limit(&mut groups, &origins::MLX, takes, port, named, || None);
         }
         let extra_at = groups.len();
         for (provenance, words) in [
@@ -219,6 +230,7 @@ impl InferenceEngine for Mlx {
             inherited: inherited_env(Self::KIND, std::env::vars_os()),
             config_files: Vec::new(),
             notes: Vec::new(),
+            pages_warning,
             key: KeyPlan::None,
             hide_console: false,
             grammar: None,
@@ -362,6 +374,102 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_launch_limits_the_web_pages_when_mlx_lm_can_and_the_user_did_not_choose() {
+        use crate::engine::launch::{assemble, ResolveMode};
+        let fixture = TempDir::new("mlx-web-pages");
+        let root = crate::paths::root_tests::fixed(fixture.path());
+        let model = fixture.path().join("model");
+        fs::create_dir(&model).unwrap();
+        for name in ["config.json", "model.safetensors"] {
+            fs::write(model.join(name), "{}").unwrap();
+        }
+        let venv = fixture.path().join("venv");
+        let package = venv.join("lib/python3.12/site-packages/mlx_lm");
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("bin/python"), "fixture only").unwrap();
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("paths.json"),
+            serde_json::json!({
+                "models_dir": fixture.path(), "venv_path": venv, "llama_server_path": null,
+                "presets_path": config_dir.join("presets.json"),
+                "settings_path": config_dir.join("settings.json"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // The command from the option on, and the warning for the log.
+        let resolve_with = |named: Option<&str>,
+                            source: &str,
+                            settings_extra: Option<&str>,
+                            extra: Option<&str>| {
+            fs::write(package.join("server.py"), source).unwrap();
+            fs::write(
+                config_dir.join("settings.json"),
+                serde_json::json!({ "extra_args": settings_extra, "allowed_web_pages": named })
+                    .to_string(),
+            )
+            .unwrap();
+            let config: ServerConfig = serde_json::from_value(serde_json::json!({
+                "model_path": &model, "host": "127.0.0.1", "port": 9001, "extra_args": extra
+            }))
+            .unwrap();
+            let options = ResolveOptions {
+                mode: ResolveMode::Start,
+                want_grammar: false,
+                root: root.clone(),
+                deadline: None,
+            };
+            let resolved = Mlx::resolve_launch(&config, options).unwrap();
+            let launch = assemble(&resolved);
+            let from = |words: Vec<String>| {
+                let at = words
+                    .iter()
+                    .position(|w| w.starts_with("--allowed-origins"));
+                at.map(|at| words[at..].join(" "))
+            };
+            let command = launch.command.as_std().get_args();
+            let set = from(command.map(|w| w.to_string_lossy().into_owned()).collect());
+            // The record shows what the command passes.
+            assert_eq!(from(launch.record.argv()), set);
+            (set, resolved.pages_warning)
+        };
+        let resolve =
+            |source, settings_extra, extra| resolve_with(None, source, settings_extra, extra);
+        let new = "add_argument(\"--port\") add_argument(\"--allowed-origins\")";
+        let own = "--allowed-origins http://127.0.0.1:9001";
+        assert_eq!(resolve(new, None, None), (Some(own.into()), None));
+        assert_eq!(
+            resolve(new, Some("--temp 0.5"), None),
+            (Some(format!("{own} --temp 0.5")), None)
+        );
+        for theirs in [
+            "--allowed-origins http://localhost:3000",
+            "--allowed-origins=*",
+        ] {
+            let set = (Some(theirs.to_string()), None);
+            assert_eq!(resolve(new, Some(theirs), None), set);
+            assert_eq!(resolve(new, None, Some(theirs)), set);
+        }
+        // A page Settings names is allowed, unless Extra arguments say otherwise.
+        let page = Some("https://chat.example");
+        assert_eq!(
+            resolve_with(page, new, None, None),
+            (Some("--allowed-origins https://chat.example".into()), None)
+        );
+        let theirs = "--allowed-origins=*";
+        assert_eq!(
+            resolve_with(page, new, None, Some(theirs)),
+            (Some(theirs.into()), None)
+        );
+        // An mlx-lm without the option gets none, and the log says so.
+        let (set, warning) = resolve("add_argument(\"--port\")", None, None);
+        assert!(set.is_none() && warning.is_some());
     }
 
     #[test]

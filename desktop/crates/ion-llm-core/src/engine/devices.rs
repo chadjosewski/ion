@@ -219,19 +219,24 @@ fn relevant_env(name: &str) -> bool {
     !super::launch::inherited_env("llamacpp", [(name.into(), "".into())]).is_empty()
 }
 
+/// The build number `bin --version` prints.
 #[cfg(not(target_os = "macos"))]
-pub(super) fn qualified_tensor_split(bin: &Path) -> IonResult<bool> {
+pub(super) fn engine_build(bin: &Path) -> IonResult<u32> {
     let mut command = Command::new(bin);
     super::llamacpp::apply_platform_env(&mut command);
     command.arg("--version");
     let text = diagnostic(&mut command, Duration::from_secs(3))?;
-    let build = crate::commands::doctor::engine_build_number(&text).ok_or_else(|| {
+    crate::commands::doctor::engine_build_number(&text).ok_or_else(|| {
         discovery_failure(
             "Cannot identify the engine build for device placement.",
             false,
         )
-    })?;
-    Ok(build == 12110)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn qualified_tensor_split(bin: &Path) -> IonResult<bool> {
+    Ok(engine_build(bin)? == 12110)
 }
 
 pub async fn get_engine_devices(state: crate::AppState) -> IonResult<EngineDevices> {

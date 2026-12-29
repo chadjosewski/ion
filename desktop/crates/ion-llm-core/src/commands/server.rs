@@ -617,7 +617,12 @@ pub async fn start_server(
     // leaves the server state as it was.
     let id = slot.allocate_generation();
 
-    for note in &resolved.notes {
+    for note in resolved
+        .notes
+        .iter()
+        .map(String::as_str)
+        .chain(resolved.pages_warning)
+    {
         server_log::push(
             &state.log,
             &*sink,
@@ -2277,9 +2282,10 @@ fn engine_start_error(program: &std::path::Path, error: std::io::Error) -> IonEr
 mod tests {
     /// tests/lifecycle.rs matches these texts: a port-in-use start is a
     /// `conflict` whose message has "is already in use", a machine launch
-    /// policy refusal's headline starts "This computer's launch policy", and a
+    /// policy refusal's headline starts "This computer's launch policy", a
     /// failed last-used record logs "Could not record the last started
-    /// configuration". Changing one means changing the harness too.
+    /// configuration", and unusable allowed web pages log "ion cannot use the
+    /// allowed web pages". Changing one means changing the harness too.
     #[tokio::test]
     async fn the_lifecycle_harness_message_texts_are_pinned() {
         use crate::error::ErrorCode;
@@ -2299,6 +2305,9 @@ mod tests {
             other => panic!("expected the port-in-use conflict, got {other:?}"),
         }
         drop(held);
+
+        let warning = crate::engine::origins::UNREADABLE;
+        assert!(warning.contains("ion cannot use the allowed web pages"));
 
         for refusal in [
             missing_extension("example.required"),

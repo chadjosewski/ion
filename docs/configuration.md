@@ -67,7 +67,9 @@ ion's `Settings` type:
 | `n_gpu_layers` | number or null | null on Windows (the engine fits layers; `999` if it cannot), `999` elsewhere | GPU layers (`--n-gpu-layers`) when a setup sets none. llama.cpp only. |
 | `threads` | number or null | null | CPU threads (`--threads`) when a setup sets none; null leaves the engine's default. llama.cpp only. |
 | `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
+| `allowed_web_pages` | string or null | null | The web pages that may read a server's answers, as addresses separated by spaces or commas (see [Web pages that may read the answers](#web-pages-that-may-read-the-answers)). |
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
+| `metrics` | boolean | `false` | Passes `--metrics`, so a monitoring tool can read the server's usage figures (see [Usage figures for monitoring tools](#usage-figures-for-monitoring-tools)). llama.cpp only. |
 | `autostart_recovery` | boolean or null | null | Whether the auto-start launcher restarts a crashed server. Null (never set) counts as on; a first install sets `false`. Written only by **Settings → Auto-start**; Save defaults keeps it. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
 | `revision` | string | absent | Never stored. The desktop's copy of Settings carries the revision of the file text it was read from, and a save sends it back so only the fields that copy changed are written (see [Saving beside another window](settings-and-paths.md#saving-beside-another-window)). A `revision` key in the file is ignored and kept as written. |
@@ -165,6 +167,239 @@ engine; no shell runs and nothing is expanded.
 - Prefer `--api-key-file <path>` to `--api-key <value>`: a literal key is
   visible in the process list. ion never writes a key value to its log or to
   `last_used`.
+
+## Web pages that may read the answers
+
+A web page open in your browser can send requests to a server on this
+computer. The engine tells the browser which pages may read its answers, and
+both engines name any page by default. ion names only the server's own
+address, `http://127.0.0.1:<port>`, however the server starts: from Home, at
+sign-in, or when ion brings the previous server back. The launch arguments
+show it as ion's, or as Settings' once you name pages there.
+
+llama-server's own page (**Open chat**) needs nothing. Nor does a client that
+calls the server at `127.0.0.1` or `localhost` and sends no `Origin`, the
+header in which a browser names the page: `curl`, a script, or a web interface
+whose server, not its page, calls the engine there. These need to be allowed:
+
+- **A chat client that runs in the browser** from another address, also from
+  another port on this computer. Name its address in Settings, as below.
+- **An app or an extension that sends an `Origin` of its own**, as desktop
+  apps and extensions built from web pages may. When it is not an `http` or
+  `https` address, such as `app://…` or `tauri://localhost`, Settings does not
+  take it. Give the engine's own option in Extra arguments instead, for example
+  `--cors-origins tauri://localhost` or `--allowed-origins tauri://localhost`.
+- **A client that uses another name for this computer**, with llama-server
+  b12311 and later. They refuse every request that arrives on `127.0.0.1` or
+  another loopback address under a name other than `localhost` or such an address,
+  also one without an `Origin`. That can be the computer's own name, which
+  Debian and Ubuntu resolve to `127.0.1.1`, the name of a reverse proxy that
+  passes it on, or the name a container has for this computer. In Settings, name
+  the address the client opens: `http://<that name>:8080`, for example, or
+  `https://<that name>`, with no port, for a proxy with HTTPS on port 443. A
+  proxy on another port must pass that port on in the `Host` header too.
+
+To allow an address, name it in **Settings → Server defaults → Allowed web
+pages**, for example `http://localhost:3000`, and start the server again. It
+applies to every server ion starts, on both engines. The address is the page's
+scheme (`http` or `https`), host and port, with no path and no `/` at the end,
+as the browser sends it: `http://localhost:3000` and `http://127.0.0.1:3000`
+are two addresses. Spaces or commas separate up to 16 of them; `*` is not
+taken. Addresses that an edit of `settings.json` left unusable are not passed
+on: the server starts with no other page allowed, and the log says so.
+
+A llama-server before b12963, so also the recommended b12110, cannot take
+several addresses: with more than one, no page can read the answers. Settings
+says so beside the field, and the launch arguments and the log say so at the
+start. Name one there, or use a newer llama-server.
+
+The engine's own option, `--cors-origins` for llama-server or
+`--allowed-origins` for MLX, in Extra arguments, in Settings or for one setup,
+takes the place of the addresses in Settings; `*` there allows any page. So do
+`LLAMA_ARG_CORS_ORIGINS` and a llama.cpp `config.ini` that sets the pages. A
+launch policy extension cannot set the pages, in the launch or in Settings.
+When an extension has stopped the auto-start server, changing the pages does not
+end that stop, as changing another argument would: use **Acknowledge stop** in
+**Settings → Auto-start on login**.
+
+llama-server limits itself to pages of this computer when its server tools, MCP
+servers or MCP proxy are on (`--tools`, `--agent`, `--mcp-servers-config`,
+`--mcp-servers-json`, `--ui-mcp-proxy`) and nothing names the pages. ion does
+not widen that: it then names only the server's own address, not the ones in
+Settings, and the log says so. To allow a page all the same, one you trust with
+those tools, give `--cors-origins` in Extra arguments. This looks at your own
+arguments, variables and `config.ini`: when a launch policy extension turns the
+tools on, the pages in Settings stay allowed.
+
+llama-server b12311 and later also refuse a request from a page that is not
+allowed, instead of only withholding the answer.
+
+llama-server has the option from b10010 and mlx-lm from 0.31.2. ion reads
+llama-server's `--help`, or mlx-lm's own code, to find out. An engine without
+the option, or one ion cannot read, starts without a limit, and ion's log and
+the server log say so.
+
+## Claude Code and Codex CLI with a local model
+
+llama-server also answers the requests of two coding clients: Claude Code
+(`/v1/messages`) and Codex CLI (`/v1/responses`). ion adds nothing for this and
+writes no file of theirs; you set the client up yourself. It works with
+llama.cpp only: the MLX server ion uses on a Mac (mlx-lm 0.31.2) does not have
+these addresses.
+
+Tried on Windows on 2026-12-28 and 2026-12-29 with llama-server b12110, Claude
+Code 2.1.358 and Codex CLI 0.179.0, each with one-off commands (`claude -p`,
+`codex exec`): a plain answer, a streamed answer, and a tool call that wrote a
+file. Longer sessions and the interactive screens were not tried. llama.cpp makes
+no strong claim that these addresses match the originals, so another version of
+the client or the engine may behave differently. Anthropic
+[does not support](https://code.claude.com/docs/en/llm-gateway) using Claude Code
+with models other than Claude.
+
+You need:
+
+- **A model that can use tools.** The clients act only through tool calls. With a
+  very small model, plain answers worked, but many tool calls were wrong.
+- **A large context.** Before your first word, Claude Code sends about 13,000
+  tokens of its own instructions and Codex about 8,000. The examples below were
+  tried with **Context size** at 40,960; set it there or higher if the model and
+  your memory allow it. At ion's Windows default, 16,384, Claude Code still wrote
+  one small file, without the two limits shown below; Codex was not tried there.
+  When the context is too small, the client shows
+  `exceeds the available context size`.
+- **The engine API key.** ion creates it when it first starts a server and keeps
+  it in the file `engine.key`. The examples below read it from there into a
+  variable that lasts until you close the terminal. Do not type or paste the key
+  itself into a command: PowerShell and Linux shells keep most of what you enter
+  in a history file, and the key stays the same from one start to the next. If
+  your Extra arguments give the server another key, ion's does not work. If the
+  file you name with `--api-key-file` holds only that key, read it in the same
+  way; put a key that you give with `--api-key` in such a file first.
+
+**Copy API key** in Home's server panel, while a server runs, puts the same key
+on the clipboard, for a client that asks for it in a window of its own. A
+clipboard history tool may keep it. In PowerShell the examples can take the key
+from the clipboard too: choose **Copy API key**, then type `Get-Clipboard` in
+place of `(Get-Content ... -Raw).Trim()`. Type it, because copying anything
+else first, such as an example from this page, replaces the key.
+
+Use the port your server runs on in place of `8080`. The model name can be
+anything, `local` here: llama-server answers with the model it has loaded. Both
+clients warn that they do not know the name; they worked all the same.
+
+Neither client needed a login or the internet: in the trial they could reach
+only the server on this computer. To stop their own update checks and usage
+statistics, set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to `1` for Claude
+Code, and `check_for_update_on_startup = false` and, under `[analytics]`,
+`enabled = false` in Codex's `config.toml`.
+
+### Claude Code
+
+In PowerShell:
+
+```powershell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8080"
+$env:ANTHROPIC_AUTH_TOKEN = (Get-Content "$env:LOCALAPPDATA\com.ion-llm.app\engine.key" -Raw).Trim()
+$env:ANTHROPIC_MODEL = "local"
+$env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "40960"
+$env:CLAUDE_CODE_MAX_OUTPUT_TOKENS = "4096"
+claude -p "What is the capital of France?"
+```
+
+In a Linux shell, write each as `export ANTHROPIC_BASE_URL=http://127.0.0.1:8080`,
+and the key as
+
+```bash
+export ANTHROPIC_AUTH_TOKEN="$(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.ion-llm.app/engine.key")"
+```
+
+- The address has no `/v1` at the end.
+- Set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the server's Context size. Without it
+  Claude Code takes an unknown model to have room for a million tokens.
+- Claude Code keeps room for an answer of up to 32,000 tokens. With a context of
+  40,960 it therefore began to shorten the conversation after two steps;
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS` at 4,096 stopped that.
+- A one-off command may write files only if you allow it. The trial added
+  `--allowedTools Write` at the end.
+- `ANTHROPIC_API_KEY`, filled the same way, works in place of
+  `ANTHROPIC_AUTH_TOKEN`.
+- With a wrong key it tries again for about three minutes, then says
+  `API Error: 401 Invalid API Key`.
+
+### Codex CLI
+
+Codex reads a server's address from a file. A profile keeps your other settings
+as they are: create `ion.config.toml` in Codex's folder (`~/.codex`, on Windows
+`%USERPROFILE%\.codex`) with
+
+```toml
+model = "local"
+model_provider = "ion"
+model_context_window = 40960
+
+[model_providers.ion]
+name = "ion"
+base_url = "http://127.0.0.1:8080/v1"
+env_key = "ION_API_KEY"
+```
+
+and start Codex with that profile:
+
+```powershell
+$env:ION_API_KEY = (Get-Content "$env:LOCALAPPDATA\com.ion-llm.app\engine.key" -Raw).Trim()
+codex exec --profile ion "What is the capital of France?"
+```
+
+In a Linux shell, the key line is
+
+```bash
+export ION_API_KEY="$(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.ion-llm.app/engine.key")"
+```
+
+- The address ends in `/v1`.
+- Set `model_context_window` to the server's Context size.
+- `env_key` is the name of the variable that holds the key, not the key.
+- As above, `codex exec` may only read files. The trial that wrote a file in the
+  current folder on Windows had these lines in `ion.config.toml` too, the first
+  two above `[model_providers.ion]` and the last two at the end:
+
+  ```toml
+  sandbox_mode = "workspace-write"
+  approval_policy = "never"
+
+  [windows]
+  sandbox = "unelevated"
+  ```
+
+  With them Codex runs the model's commands without asking you.
+- Outside a Git repository, `codex exec` also needs `--skip-git-repo-check`.
+- llama-server leaves out Codex's web search and its grouped tools, among them
+  the ones for subagents, so the model cannot use them.
+- With a wrong key it tries five more times, then says
+  `401 Unauthorized: Invalid API Key`.
+
+## Usage figures for monitoring tools
+
+llama-server can report how much it is used and how fast it answers: counts of
+prompt and answer tokens, the time they took, and how many requests it is
+working on or has waiting. They hold no text of a request or an answer. A
+monitoring tool such as Prometheus reads them at
+`http://127.0.0.1:<port>/metrics`.
+
+Turn on **Settings → Server defaults → Usage figures**, save, and start the
+server again. It applies to every llama-server ion starts, at sign-in too. ion
+then passes `--metrics`, unless your Extra arguments already give it or the
+engine's `--help` does not list it; in the second case the server starts
+without the figures, and after a start from Home the server log says so. The
+switch is off by default, and MLX has no such figures.
+
+Reading them needs the engine API key, as `Authorization: Bearer <key>`, like
+every other request; without it the server answers 401. **Copy API key** in
+Home's server panel, while a server runs, puts the key on the clipboard.
+
+A launch policy extension can propose `--metrics` for a launch under the same
+rules as any other option, and the launch arguments then name the extension. It
+cannot change the setting.
 
 ## Models folder on another drive
 

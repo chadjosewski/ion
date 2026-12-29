@@ -10,6 +10,13 @@ All notable changes to ion are recorded here. The format follows
 
 - **Model name** on Basics in Home's server panel (llama.cpp): the name clients
   see for the model. Left blank, they see the model file's path, as before.
+- **Settings → Server defaults → Usage figures** lets a monitoring tool such as
+  Prometheus read how much a llama-server is used and how fast it answers, at
+  `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
+  [Usage figures for monitoring tools](docs/configuration.md#usage-figures-for-monitoring-tools).
+- How to use Claude Code and Codex CLI with a server ion starts, with the
+  settings that worked and their limits; llama.cpp only. See
+  [Claude Code and Codex CLI with a local model](docs/configuration.md#claude-code-and-codex-cli-with-a-local-model).
 
 ### Changed
 
@@ -25,6 +32,39 @@ All notable changes to ion are recorded here. The format follows
 - A server whose model name looks like an option, such as `--alias -m`, no
   longer hides its model file from the check that keeps a model in use from
   being deleted.
+
+### Security
+
+- Other web pages can no longer read a server's answers. Both engines let any
+  page open in your browser read them unless told otherwise, and MLX has no API
+  key that would stop one. ion now names the server's own address as the only
+  one (`--allowed-origins` for MLX, `--cors-origins` for llama-server) whenever
+  it starts a server, at sign-in too. **Open chat** works as before, and so does
+  a client that calls the server at `127.0.0.1` or `localhost` and sends no
+  `Origin`, as command-line clients do. These must be allowed once, and the
+  server started again:
+  - A chat client that runs in the browser from another address, also from
+    another port on this computer. Name its address, for example
+    `http://localhost:3000`, in the new **Settings → Server defaults → Allowed
+    web pages**.
+  - A desktop app or an extension that sends an `Origin` of its own, such as
+    `app://…` or `tauri://localhost`. Settings takes only `http` and `https`
+    addresses, so give the engine's option in Extra arguments.
+  - With llama-server b12311 and later, a client whose requests arrive on a
+    loopback address (`127.0.0.1`) under another name, such as the computer's
+    own name or that of a reverse proxy. In Settings, name the address the
+    client opens, for example `http://<that name>:8080`, or
+    `https://<that name>` for a proxy with HTTPS on its usual port.
+
+  A llama-server before b12963, so also the recommended b12110, takes only one
+  address: with more, none of the pages can read the answers. While your own
+  arguments, variables or `config.ini` turn on llama-server's tools or MCP
+  servers, ion does not pass on the addresses in Settings; only the engine's
+  option in Extra arguments then allows a page.
+  If you already give that option, nothing changes. An mlx-lm before 0.31.2 or a
+  llama-server before b10010 does not have it; it starts as before, and the log
+  says that web pages are not limited. See
+  [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
 
 ## [0.3.0] - 2026-12-28
 
