@@ -1450,6 +1450,7 @@ impl InferenceEngine for LlamaCpp {
                 downloading,
                 context_length: None,
                 kv_cache_bytes_per_token: None,
+                picture_files: None,
             });
         }
 
@@ -1484,6 +1485,7 @@ impl InferenceEngine for LlamaCpp {
                 downloading,
                 context_length: None,
                 kv_cache_bytes_per_token: None,
+                picture_files: None,
             });
         }
         Ok(out)
