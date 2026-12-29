@@ -265,6 +265,30 @@ describe("what Home is told", () => {
     expect(told).toEqual(["saved", "went on, edits saved"]);
   });
 
+  it("hears of a save through what it gave the panel at the click, whatever it gives while the save runs", async () => {
+    const answer = deferred<Written>();
+    vi.spyOn(api, "createPreset").mockReturnValue(answer.promise);
+    await show({ card: MODEL, leaving: leaving() });
+    await press("Save as preset…", "unsaved");
+    await settle(() => typeInto('[data-notice-actions="unsaved"] input[aria-label="Preset name"]', "a 8k"));
+    await press("Save", "unsaved");
+    const late = { onProceed: () => { told.push("late"); }, onCancel() {}, onEditsSaved: () => { told.push("late"); } };
+    await show({ leaving: late, onSaved: () => told.push("late"), onCreated: () => told.push("late") });
+    await settle(() => answer.resolve(preset("p9", "a 8k")));
+    expect(told).toEqual(["saved", "went on"]);
+  });
+
+  it("hears of a new preset through what it gave the panel at the click", async () => {
+    const answer = deferred<Written>();
+    vi.spyOn(api, "createPreset").mockReturnValue(answer.promise);
+    await show();
+    await nameNew("coding 2");
+    await press("Save");
+    await show({ onSaved: () => told.push("late"), onCreated: () => told.push("late") });
+    await settle(() => answer.resolve(preset("p9", "coding 2")));
+    expect(told).toEqual(["created p9 from setup:p1"]);
+  });
+
   it("goes on before the panel is drawn with the question", async () => {
     vi.spyOn(api, "updatePreset").mockResolvedValue(preset("p1", "coding"));
     await show();
