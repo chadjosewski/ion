@@ -84,10 +84,10 @@ it("drops the spaces around a name when the field is left", async () => {
   expect(await handedOn()).toBeNull();
 });
 
-it.each([["a,b", "comma"], ["a\tb", "control character"]])("refuses %j beside the field and holds Start and saves", async (name, why) => {
+it("refuses a comma beside the field and holds Start and saves", async () => {
   await render();
-  await type(name);
-  expect(alertText()).toContain(why);
+  await type("a,b");
+  expect(alertText()).toContain("comma");
   expect(field()!.getAttribute("aria-invalid")).toBe("true");
   expect(invalidNotice()).toBe("Start and saving wait for a valid value: Model name (Basics)");
   await type("a b/c:d \"e\" é");

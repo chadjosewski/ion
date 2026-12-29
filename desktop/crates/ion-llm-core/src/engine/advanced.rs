@@ -1856,7 +1856,7 @@ mod tests {
             error.to_string()
         };
         assert!(refusal("a,b").contains("model_alias holds a comma"));
-        assert!(refusal("a\nb").contains("model_alias holds a tab, a line break"));
+        assert!(refusal("a\0b").contains("model_alias holds a null character"));
         for flag in ["--alias", "-a", "--alias=x", "-a=x"] {
             let extra = vec![flag.to_string(), "x".into()];
             for (lists, source) in [

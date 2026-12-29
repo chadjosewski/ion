@@ -136,8 +136,7 @@ deletes and for auto-start.
 - Each setup has its own name. Settings has no default, because one name for
   every model would be wrong.
 - Spaces around the name are dropped. A comma is refused, because llama-server
-  would read it as several names and show the first in alphabetical order; so
-  are tabs, line breaks and other control characters.
+  would read it as several names and show the first in alphabetical order.
 - llama-server adds up the names it is given, so a server with a Model name must
   get no other. `--alias` or `-a` in Extra arguments as well is refused. A
   `LLAMA_ARG_ALIAS` environment variable is left out of that launch. A

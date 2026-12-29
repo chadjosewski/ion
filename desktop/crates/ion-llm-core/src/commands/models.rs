@@ -2770,9 +2770,8 @@ mod tests {
             "default_id": "a", "presets": [{
                 "id": "a", "name": "A", "model_path": path("main.gguf"),
                 "host": "127.0.0.1", "port": 8080, "created_at": 0,
-                "advanced": { "model_alias": "other.gguf" },
                 "extra_args": format!(
-                    "-md '{}' --lora-scaled '{}:0.5'",
+                    "--alias x -md '{}' --lora-scaled '{}:0.5'",
                     path("draft.gguf"),
                     path("lora.gguf")
                 )

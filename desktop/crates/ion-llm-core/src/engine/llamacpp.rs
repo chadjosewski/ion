@@ -2092,6 +2092,7 @@ mod tests {
         const MARKER: &str = "ION_TEST_MODEL_NAME_ROOT";
         const TEST: &str = "engine::llamacpp::tests::a_model_name_reaches_the_launch_and_takes_the_variables_name_out_of_it";
         let Some(dir) = env::var_os(MARKER).map(PathBuf::from) else {
+            let _forks = crate::commands::server::FORKS.blocking_read();
             let dir = TempDir::new("model-name-launch");
             let status = std::process::Command::new(env::current_exe().unwrap())
                 .args(["--exact", TEST])
@@ -2158,6 +2159,13 @@ mod tests {
             let blank = launch(serde_json::json!({ "model_alias": blank }));
             assert_eq!(blank.record, unset.record);
         }
+        let print = |launch: &super::super::launch::PreparedLaunch| {
+            let none = Default::default();
+            crate::launch_policy::stop_record::launch_fingerprint(&launch.record, &none, &none)
+        };
+        let other = launch(serde_json::json!({ "model_alias": "other" }));
+        assert_ne!(print(&named), print(&unset));
+        assert_ne!(print(&named), print(&other));
     }
 
     #[test]

@@ -8,14 +8,9 @@ import { ValueOrigin } from "./ValueOrigin";
 const KEY = "model_alias";
 const ID = `advanced-${KEY}`;
 
-/** Why clients would not get `name` as the one name it is, or null: ion-llm-core's rule
- *  (engine/model_name.rs). The spaces around a name are dropped. */
-export function modelNameProblem(name: string): string | null {
-  const kept = name.trim();
-  if (kept.includes(",")) return "The engine reads a comma as the start of another name. Remove the comma.";
-  if (/\p{Cc}/u.test(kept)) return "The name holds a tab or another control character. Remove the character.";
-  return null;
-}
+/** Why clients would not get a name with a comma as the one name it is. ion-llm-core refuses it
+ *  too (engine/model_name.rs). */
+const COMMA = "The engine reads a comma as the start of another name. Remove the comma.";
 
 /** The name clients see for the model, on Basics, for llama.cpp. An engine that takes no name has
  *  no row, unless a name is set, which can then only be cleared. `advanced` is the panel's read of
@@ -30,7 +25,7 @@ export function ModelNameField({ value, onValidity, disabled, preset, sourcePend
   const { capabilities, error, retry, change, reset } = advanced;
   const name = value?.[KEY] ?? "";
   const supported = capabilities !== null && Object.hasOwn(capabilities, KEY);
-  const problem = supported ? modelNameProblem(name) : null;
+  const problem = supported && name.includes(",") ? COMMA : null;
 
   useEffect(() => {
     if (problem === null) return;

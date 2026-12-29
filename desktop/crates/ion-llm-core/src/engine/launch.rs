@@ -1215,6 +1215,36 @@ mod tests {
         );
     }
     #[test]
+    fn no_extension_adds_a_second_name_to_a_named_model() {
+        let mut resolved = test_resolved();
+        resolved.grammar =
+            OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
+                .map(Arc::new);
+        resolved.groups.pop();
+        let propose = |resolved: &Resolved, option: &str| {
+            let proposal = AppliedProposal {
+                extension_id: "example.test".into(),
+                surface_version: 2,
+                option: option.into(),
+                values: vec!["second".into()],
+                reason: "test".into(),
+            };
+            check_proposal(resolved, &proposal).map(|_| ())
+        };
+        for option in ["--alias", "-a"] {
+            assert_eq!(propose(&resolved, option), Ok(()));
+        }
+        resolved.groups.push(ArgGroup {
+            provenance: Provenance::Launch,
+            words: vec!["--alias".into(), "first".into()],
+            shown: None,
+            note: None,
+        });
+        for option in ["--alias", "-a"] {
+            assert!(propose(&resolved, option).is_err(), "{option}");
+        }
+    }
+    #[test]
     fn log_lines_keep_one_entry_per_line_and_redaction_crosses_groups() {
         let mut r = test_resolved();
         r.groups[1].words.push("--api-key".into()); // its value starts the next group

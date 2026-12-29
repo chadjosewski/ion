@@ -28,10 +28,8 @@ pub(super) fn check(name: &str) -> Result<(), &'static str> {
     if name.contains(',') {
         return Err("holds a comma, which the engine reads as several names. Remove the comma.");
     }
-    if name.contains(char::is_control) {
-        return Err(
-            "holds a tab, a line break or another control character. Remove the character.",
-        );
+    if name.contains('\0') {
+        return Err("holds a null character, which no program can be given. Remove the character.");
     }
     Ok(())
 }
@@ -113,7 +111,7 @@ mod tests {
     use super::super::launch::{assemble, test_resolved};
     use super::*;
     use crate::commands::models::test_dirs::TempDir;
-    use crate::launch_policy::{stop_record::launch_fingerprint, EnvAction, Provenance};
+    use crate::launch_policy::EnvAction;
 
     fn config(advanced: serde_json::Value) -> ServerConfig {
         serde_json::from_value(serde_json::json!({
@@ -143,8 +141,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_comma_or_a_control_character_makes_a_name_unusable() {
-        for bad in ["a,b", ",", "a\tb", "a\nb", "a\0b", "a\u{85}b"] {
+    fn only_a_comma_or_a_null_character_makes_a_name_unusable() {
+        for bad in ["a,b", ",", "a\0b"] {
             assert!(check(bad).is_err(), "{bad:?}");
         }
         let long = "x".repeat(20_000);
@@ -158,6 +156,7 @@ mod tests {
             "--model=x",
             "модель-日本-é",
             "50%",
+            "a\tb",
             &long,
         ] {
             assert_eq!(check(good), Ok(()), "{good}");
@@ -240,24 +239,5 @@ mod tests {
             assert!(!names(text), "{text:?}");
         }
         assert!(!names_the_model(&dir.path().join("absent.ini")));
-    }
-
-    #[test]
-    fn a_name_gives_the_launch_another_fingerprint_as_any_argument_does() {
-        let print = |name: Option<&str>| {
-            let mut resolved = test_resolved();
-            if let Some(name) = name {
-                resolved.groups[1].provenance = Provenance::Launch;
-                resolved.groups[1].words = vec!["--alias".into(), name.into()];
-            }
-            launch_fingerprint(
-                &assemble(&resolved).record,
-                &Default::default(),
-                &Default::default(),
-            )
-        };
-        assert_ne!(print(Some("one")), print(Some("two")));
-        assert_ne!(print(Some("one")), print(None));
-        assert_eq!(print(Some("one")), print(Some("one")));
     }
 }
