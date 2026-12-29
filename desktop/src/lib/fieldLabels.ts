@@ -34,6 +34,8 @@ export const GENERATION_LABELS = [
   ["seed", "Seed"],
   ["max_tokens", "Max tokens"],
   ["stop_strings", "Stop strings"],
+  ["reasoning", "Thinking"],
+  ["reasoning_budget", "Thinking limit (tokens)"],
 ] as const satisfies readonly (readonly [Key, string])[];
 
 /** The one of these options that Basics shows, between Port and the launch options. */

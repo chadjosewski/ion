@@ -121,7 +121,7 @@ Each setup:
 | `created_at` | number | Seconds since 1970 (UTC). |
 | `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
-| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)). |
+| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
 
@@ -144,6 +144,40 @@ deletes and for auto-start.
   `alias` (or `a`, `LLAMA_ARG_ALIAS`) line is removed or Model name is cleared.
 - The field shows when the engine build lists `--alias`.
 
+## Thinking
+
+llama.cpp only. Some models write out their reasoning before they answer. That
+can improve the answer, but it takes time and tokens, and those tokens count
+towards **Max tokens**: a low limit can leave an empty answer. Two fields on
+**Generation** control it. Neither does anything for a model that cannot think;
+such a model starts and answers as before. The behaviour below was tested with
+llama.cpp b12110.
+
+| Field | Values |
+| --- | --- |
+| **Thinking** | On or Off asks the model to think or not. Blank leaves it to the engine, which lets a model that can think do so. |
+| **Thinking limit (tokens)** | A whole number from −1. The engine ends the thinking there and the model answers. Blank and −1 are no limit. |
+
+- To avoid thinking, set Thinking to Off rather than the limit to 0. With 0,
+  some models think in their answer instead, and one whose chat template opens
+  the thinking itself can ignore 0 while it follows 1.
+- Off works through the model's chat template. A model that always thinks can
+  ignore it; the limit may still work there. Beside Off, the limit counts only
+  when a model thinks anyway, for example because a request asks it to.
+- A client's request can ask otherwise. `chat_template_kwargs` with
+  `enable_thinking` turns thinking on or off, and `reasoning_effort: "none"`
+  turns it off. `reasoning_budget_tokens`, or `thinking.budget_tokens` in
+  `/v1/messages`, replaces the limit, also with a higher one.
+- A field that is set comes before the environment variables
+  `LLAMA_ARG_REASONING` and `LLAMA_ARG_THINK_BUDGET` and the same settings in a
+  llama.cpp `config.ini`. With a blank field, those still apply.
+- `--reasoning` or `-rea` in Extra arguments is refused beside Thinking, and
+  `--reasoning-budget` beside the limit. So is `--chat-template-kwargs` with
+  `enable_thinking` beside Thinking, because the engine would follow it instead.
+- With `--no-jinja` in Extra arguments, neither field does anything.
+- Each field shows when the engine build lists its option, or when a value is
+  saved.
+
 ## Extra arguments
 
 Extra arguments are split into words the way Start passes them to the
@@ -156,7 +190,7 @@ engine; no shell runs and nothing is expanded.
 - **Windows**: whitespace separates words; single or double quotes group a
   word and are removed; a backslash is an ordinary character, so
   `C:\models\x.gguf` stays as written.
-- JSON values go in single quotes: `--chat-template-kwargs '{"enable_thinking":false}'`.
+- JSON values go in single quotes: `--chat-template-kwargs '{"reasoning_effort":"low"}'`.
   Bare JSON is refused, because the split would remove its double quotes.
 - An unclosed quote (or, on Linux and macOS, a trailing backslash) is refused.
 - `--host`, `--port`, `-m` and `--model` are refused, also as `--flag=value`:

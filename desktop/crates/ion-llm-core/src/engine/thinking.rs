@@ -12,20 +12,16 @@ pub(super) fn switched(grammar: Option<&OptionGrammar>, words: &[String]) -> boo
     let Some(grammar) = grammar else {
         return false;
     };
-    let mut at = 0;
-    while let Some(word) = words.get(at) {
-        let spec = grammar.lookup(word);
-        let named = spec.is_some_and(|spec| {
+    let named = |word: &String| {
+        grammar.lookup(word).is_some_and(|spec| {
             spec.names
                 .iter()
                 .any(|name| name == "--chat-template-kwargs")
-        });
-        if named && words.get(at + 1).is_some_and(|value| names_it(value)) {
-            return true;
-        }
-        at += 1 + spec.map_or(0, |spec| usize::from(spec.arity));
-    }
-    false
+        })
+    };
+    words
+        .windows(2)
+        .any(|pair| named(&pair[0]) && names_it(&pair[1]))
 }
 
 fn names_it(kwargs: &str) -> bool {

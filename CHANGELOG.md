@@ -10,6 +10,9 @@ All notable changes to ion are recorded here. The format follows
 
 - **Model name** on Basics in Home's server panel (llama.cpp): the name clients
   see for the model. Left blank, they see the model file's path, as before.
+- **Thinking** and **Thinking limit (tokens)** on Generation (llama.cpp): turn a
+  model's thinking on or off, and limit how long it thinks. Left blank, nothing
+  changes.
 
 ### Changed
 

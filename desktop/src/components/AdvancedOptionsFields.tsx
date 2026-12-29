@@ -51,7 +51,21 @@ const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = 
   seed: { help: "Random seed for sampling. Use -1 for a random seed.", bounds: { min: -1, max: U32_MAX } },
   max_tokens: { help: "Default output token limit. Clients can override it per request.", bounds: { min: -1, max: I32_MAX } },
   stop_strings: { help: "Stop generation when one of these exact strings appears. Spaces and line breaks are preserved. Clients can override these defaults." },
+  reasoning: { help: "Some models think before they answer. The answer can be better, but it takes more time and tokens. On or Off asks the model to think or not. It does nothing for a model that cannot think, and some models think even when Off. Blank leaves it to the engine, which lets a model that can think do so. Clients can override this per request." },
+  reasoning_budget: { help: "The most tokens the model may think for before it must answer. It does nothing for a model that does not think. Blank changes nothing: the engine sets no limit. -1 is no limit. 0 should end thinking at once, but some models ignore it or think in their answer instead; to avoid thinking, set Thinking to Off. Thinking also counts towards Max tokens. Clients can override this per request.", bounds: { min: -1, max: I32_MAX } },
 };
+/** The fields only llama.cpp has. An engine build without the option has no row for it, unless a value
+ *  is set, which can then only be cleared. Their help is ion's own: the engine's assumes its flags. */
+const thinkingKeys: ReadonlySet<Key> = new Set<Key>(["reasoning", "reasoning_budget"]);
+
+/** What a thinking limit does beside the Thinking choice when that is not what the two fields seem to say. */
+function limitNote({ reasoning, reasoning_budget: limit }: AdvancedOptions): string | null {
+  if (limit === undefined) return null;
+  if (reasoning === "off") return "Thinking is Off: this counts only if a model thinks anyway.";
+  if (limit !== 0) return null;
+  return reasoning === "on" ? "Contradicts On: 0 asks to end thinking at once." : "Some models ignore 0: to avoid thinking, set Thinking to Off.";
+}
+
 const groups: { title: string; fields: Field[] }[] = [
   { title: "Runtime", fields: RUNTIME_LABELS.map(([key, label]) => ({ key, label, ...specs[key] })) },
   { title: "Generation", fields: GENERATION_LABELS.map(([key, label]) => ({ key, label, ...specs[key] })) },
@@ -65,6 +79,8 @@ interface Props {
   preset?: RecordedPreset | null;
   sourcePending?: boolean;
   presetSelected?: boolean;
+  /** The engine is llama.cpp: the rows only it has keep their place while its options are read. */
+  llama?: boolean;
 }
 export type AdvancedFieldsProps = Props;
 
@@ -215,7 +231,7 @@ function StopStrings({ id, label, describedBy, value, disabled, onChange }: {
 }
 
 function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; advanced: Advanced; props: Props }): JSX.Element {
-  const { value, onValidity, disabled, preset, sourcePending, presetSelected } = props;
+  const { value, onValidity, disabled, preset, sourcePending, presetSelected, llama = false } = props;
   const { capabilities, details, resetCounts, change, reset } = advanced;
   const fields = groups.find(group => group.title === title)!.fields;
   return (
@@ -230,9 +246,12 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
         // Until the engine answers, the rows show as disabled blanks so the layout holds still.
         const known = capabilities !== null;
         const supported = known && Object.hasOwn(capabilities, key);
+        const thinking = thinkingKeys.has(key);
+        const note = key === "reasoning_budget" ? limitNote(value ?? {}) : null;
+        if (thinking && current == null && !(known ? supported : llama)) return null;
         const descriptionId = `${id}-help`;
         const helpText: ReactNode = !known ? help
-          : supported ? (details[key]?.description || help)
+          : supported ? ((!thinking && details[key]?.description) || help)
           : key === "n_cpu_moe" ? "Unavailable for this engine build; support or build qualification has not been established." : "The selected engine does not advertise support for this setting.";
         const extra = supported ? extraHelp(key) : null;
         const tip = extra ? <>{helpText}<br /><br />{extra}</> : helpText;
@@ -258,9 +277,21 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
             <option value="true">On</option>
             <option value="false">Off</option>
           </select>
+        ) : key === "reasoning" ? (
+          <select id={id} aria-describedby={descriptionId} value={value?.reasoning ?? ""} disabled={disabled}
+            onChange={event => change(key, event.currentTarget.value || null)}
+            className={CONTROL}>
+            <option value="">No preset override</option>
+            {value?.reasoning && !["on", "off"].includes(value.reasoning) && (
+              <option value={value.reasoning} disabled>{value.reasoning === "auto" ? "Auto (same as no override)" : `${value.reasoning} (unavailable)`}</option>
+            )}
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
         ) : bounds ? (
           <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
             onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
+            mark={note} tone="note" clamp={thinking}
             placeholder="No preset override" />
         ) : (
           <select id={id} aria-describedby={descriptionId} value={typeof current === "string" || typeof current === "number" ? current : ""} disabled={disabled}
@@ -275,7 +306,7 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
         );
         return (
           <FieldRow key={key} label={label} htmlFor={id} help={tip} descriptionId={known && !supported ? undefined : descriptionId}
-            wide={key === "stop_strings" && supported}
+            wide={(key === "stop_strings" && supported) || note !== null}
             meta={known && <>
               {!supported && <span id={descriptionId}>{helpText}</span>}
               {machineDependent.has(key) && <span>machine dependent</span>}

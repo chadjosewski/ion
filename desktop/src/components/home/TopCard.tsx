@@ -1727,7 +1727,7 @@ export function TopCardContainer(props: {
   const fields = {
     basics,
     runtime: advancedShown ? <RuntimeFields {...advancedProps} advanced={advanced} placement={false} /> : null,
-    generation: advancedShown ? <GenerationFields {...advancedProps} advanced={advanced} /> : null,
+    generation: advancedShown ? <GenerationFields {...advancedProps} advanced={advanced} llama={isLlama} /> : null,
     placement: advancedShown ? <PlacementGroupFields {...advancedProps} advanced={advanced} /> : null,
   };
 

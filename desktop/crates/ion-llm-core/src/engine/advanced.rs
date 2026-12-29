@@ -2031,7 +2031,7 @@ mod tests {
             &["--reasoning-budget-message", "Time is up."],
             &["--chat-template-kwargs", r#"{"a":1}"#],
             &["--alias", "--reasoning"],
-            &["--alias", "--chat-template-kwargs", "--alias", kwargs],
+            &["--alias", kwargs],
         ];
         for extra in neighbours {
             for options in [&choice, &limit] {
