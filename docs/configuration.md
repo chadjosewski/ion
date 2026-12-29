@@ -356,6 +356,8 @@ step.
 When you delete the last model of a folder that ion downloaded, the question also
 offers the picture file there, with its name and size. It stays unless you tick
 its box. That box is apart from the one for other files that came with a model.
+When ion downloaded several picture files there, one box takes all of them, and
+there is no box while a server uses one of them.
 
 - ion offers a file only when its record of the download lists it, with the size
   the file still has and a time less than two seconds from its own (some disks
@@ -366,7 +368,7 @@ its box. That box is apart from the one for other files that came with a model.
 - ion does not offer it while another model may need it: any other model in that
   folder, whole or partly downloaded, or one in the models folder that ion would
   pair with it by name. A model in that folder that a download renamed with
-  `.before-update` at the end counts too: delete or move that file first if you
+  `.before-update`, or `.before-update-2` and so on, at the end counts too: delete or move that file first if you
   no longer need it. Nor does ion offer it when it cannot look through the whole
   folder, when an interrupted delete left files there, or when an interrupted
   update there is not finished. A setup that names it does not stop the offer.
@@ -375,9 +377,13 @@ its box. That box is apart from the one for other files that came with a model.
   the model do. While a server uses the file it has no box and stays; the model
   can still be deleted when no server uses that.
 - Files such as `README.md` that ion downloaded with the model, and that are
-  unchanged, are deleted with the last model. While a picture file is offered they
-  stay or go with it. When nothing else is left, the folder goes too.
-- When one of the files cannot be deleted, none is.
+  unchanged, are deleted with the last model when no picture file, whole or partly
+  downloaded, stays in the folder. With an offered picture file they stay or go.
+  When nothing else is left, the folder goes too.
+- ion first moves the files aside. When one cannot be moved, for example because a
+  program has it open, ion puts the others back and deletes nothing. If a file
+  cannot be put back, or cannot be removed after that, the message names it and
+  where it is.
 
 A picture file that is not offered stays, with its folder; remove it by hand when
 you no longer need it. So does one you kept when you deleted the last model. To
