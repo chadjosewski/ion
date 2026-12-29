@@ -390,6 +390,14 @@
       "returns": "ExtraArgsCheck"
     },
     {
+      "name": "check_web_pages",
+      "async": false,
+      "args": [
+        "value"
+      ],
+      "returns": "WebPagesCheck"
+    },
+    {
       "name": "clear_hf_token",
       "async": true,
       "args": [],

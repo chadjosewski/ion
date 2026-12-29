@@ -442,7 +442,8 @@ fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
                 | "--split-mode"
                 | "--tensor-split"
                 | "--mmproj"
-                | "--mcp-servers-config" => Some(1),
+                | "--mcp-servers-config"
+                | "--cors-origins" => Some(1),
                 "--log-prefix" | "--mlock" | "--mmap" | "--no-mmap" | "--jinja" | "--no-jinja"
                 | "-cb" | "--cont-batching" | "-nocb" | "--no-cont-batching"
                 | "--context-shift" | "--no-context-shift" | "--metrics" | "--slots"
@@ -617,6 +618,13 @@ mod tests {
             "--api-key=synthetic-only"
         ])));
         assert!(require_key(&words(&["--api-key=synthetic-only"]), None).is_ok());
+        // ion's own option before the user's key does not hide the key.
+        assert!(has_key_argument(&words(&[
+            "--cors-origins",
+            "http://127.0.0.1:8080",
+            "--api-key",
+            "synthetic-only"
+        ])));
     }
 
     #[test]
