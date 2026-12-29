@@ -472,6 +472,33 @@ describe("Start the previous configuration", () => {
     }
   });
 
+  it("that needs a confirmation says that it was not started on its own row too, once choosing another row between has ended the offer", async () => {
+    await offer({ ...before, host: "0.0.0.0" });
+    const at = deferred<Answer>();
+    start.mockReturnValueOnce(at.promise);
+    await show();
+    await press(PREVIOUS);
+    await choose(SECOND);
+    await choose(FIRST);
+    await settle(() => at.resolve(asks));
+    expect(notice("bind")).toBeNull();
+    expect(notice("not-started")).toContain("Not started: starting the previous configuration (b.gguf) with network access (0.0.0.0:9000)");
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("that is refused is on offer again on its own row, chosen again before the answer", async () => {
+    await offer();
+    const at = deferred<Answer>();
+    start.mockReturnValueOnce(at.promise);
+    await show();
+    await press(PREVIOUS);
+    await choose(SECOND);
+    await choose(FIRST);
+    await settle(() => at.resolve(refused(tooLarge)));
+    expect(notice("previous")).toContain("Not enough memory.");
+    expect(named(PREVIOUS)?.disabled).toBe(false);
+  });
+
   it("stays on offer with its refusal when the card became the running server's by itself", async () => {
     await offer();
     const at = deferred<Answer>();

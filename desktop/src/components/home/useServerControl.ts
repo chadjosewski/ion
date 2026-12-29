@@ -241,14 +241,15 @@ export function useServerControl({
       await queue.idle();
       if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
-      // The choice of another row ends the offer, which does not come back there.
-      const ended = moved() && useAppStore.getState().startOutcome.previous === null;
+      // The choice of another row ends the offer: no question can show without it, on the offer's own
+      // row neither, and a refusal brings it back only there.
+      const ended = useAppStore.getState().startOutcome.previous === null;
       if (outcome.kind === "confirm") {
         if (ended) tell("not-started", "Not started", bindPreviousNotStartedText(prev.config.host, prev.config.port, fileName(prev.config.model_path)));
         else bind.ask({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
         bind.clearOwn();
-        if (ended) setError(refusedText("The previous configuration was not started", outcome.decision));
+        if (ended && moved()) setError(refusedText("The previous configuration was not started", outcome.decision));
         else patchOutcome({ previous: { ...prev, decision: outcome.decision } });
       } else {
         started = true;
