@@ -49,7 +49,7 @@ assert.notEqual(checkKey(pinned, "0:0"), checkKey(pinned, "0:1"), "a Settings sa
 // src/card-check.test.tsx renders the preview; the switch target term stays pinned here, as no
 // rendered state tells it apart: the sign-in server is a switch target only while ion's own server
 // is stopped, and a stopped server carries no launch record.
-const card = read("../src/components/home/TopCard.tsx");
+const card = read("../src/lib/cardCheck.ts");
 assert.match(card, /const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff\(server\.launch, check\.launch\) !== null;/,
   "the restart preview is built only for a card that edits a configuration (a selected row, or the running row) while ion's own server runs (how Fit check shows it is checked as rendered in tests/panel-bounds.test.tsx)");
 // While a server Home can switch from runs, the top card's check is a replacing check: a preview
