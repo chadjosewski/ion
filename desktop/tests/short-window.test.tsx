@@ -9,6 +9,7 @@ import { api, events, type AutostartStatus, type ControlGroup, type Decision, ty
 import { GenerationFields } from "../src/components/AdvancedOptionsFields";
 import { DecisionPanel } from "../src/components/DecisionPanel";
 import { ExtensionControlsView } from "../src/components/ExtensionControls";
+import { SettingsConflictNotice } from "../src/components/SettingsConflictNotice";
 import { ExtraArgsField, QUOTING_HINT } from "../src/components/ExtraArgsField";
 import { OpenChatButton } from "../src/components/OpenChatButton";
 import { PolicyStopNotice } from "../src/components/PolicyStopNotice";
@@ -198,6 +199,13 @@ it("holds Server defaults' extra-arguments messages to one line, whole on focus"
   expect([warning().className.includes("truncate"), warning().tabIndex]).toEqual([true, 0]);
   await act(async () => resize(false));
   expect(warning().className).toContain("line-clamp-2");
+});
+
+it("holds a Settings conflict's values to one line, whole on focus", async () => {
+  const pages = Array.from({ length: 16 }, (_, i) => `https://host-${i}.example`).join(" ");
+  await render(<SettingsConflictNotice open={[{ field: "allowed_web_pages", base: null, theirs: pages, yours: null }]} baseKnown disabled={false} onChoose={() => {}} />);
+  const values = [...container.querySelectorAll<HTMLElement>("[data-full-text]")];
+  expect(values.map((value) => [value.title, value.className.includes("truncate")])).toEqual([[pages, true], ["not set", true]]);
 });
 
 it("joins the quoting hint to the warning about a saved value that splits otherwise now", async () => {

@@ -4,7 +4,7 @@ import { stableKey } from "./launchPolicy";
 
 /** The fields a Save writes. The engine path and the recovery choice have their own commands,
  *  and extensions go by id. */
-export const SAVED_FIELDS = ["default_host", "default_port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "recommended_flags"] as const;
+export const SAVED_FIELDS = ["default_host", "default_port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "recommended_flags", "allowed_web_pages", "metrics"] as const;
 export type SavedField = (typeof SAVED_FIELDS)[number];
 
 /** One field a save changed that also changed on disk since its copy was read. */
@@ -90,7 +90,8 @@ export function keepTheirs(draft: Settings, conflict: FieldConflict, current: Se
 
 const LABELS: Record<SavedField, string> = {
   default_host: "Host", default_port: "Port", ctx_size: "Context size", n_gpu_layers: "GPU layers", threads: "Threads",
-  extra_args: "Extra arguments", recommended_flags: "Recommended flags",
+  extra_args: "Extra arguments", recommended_flags: "Recommended flags", allowed_web_pages: "Allowed web pages",
+  metrics: "Usage figures",
 };
 
 /** The conflicting field's name as the page shows it. */

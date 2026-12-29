@@ -1,4 +1,5 @@
-import type { Dispatch, JSX, SetStateAction } from "react";
+import { useId } from "react";
+import type { Dispatch, JSX, ReactNode, SetStateAction } from "react";
 import type { Settings as AppSettings } from "../../api/tauri";
 import { NonLoopbackWarning } from "../../components/BindConfirmation";
 import { ExtensionControls } from "../../components/ExtensionControls";
@@ -8,9 +9,46 @@ import { IonDefaultControl, IonDefaultsNotice } from "../../components/IonDefaul
 import { MlxAccessNotice } from "../../components/MlxChatConnection";
 import { MlxOptionsFields } from "../../components/MlxOptionsFields";
 import { SettingsConflictNotice } from "../../components/SettingsConflictNotice";
+import { WebPagesField } from "../../components/WebPagesField";
+import { FullText } from "../../components/ui/FullText";
 import { HelpTip } from "../../components/ui/HelpTip";
 import type { FieldConflict } from "../../lib/settingsEdits";
 import { SectionCard } from "./SectionCard";
+
+/** A switch on the engine's heading line, with its help and an optional short hint after it. */
+function HeadingSwitch({ label, on, onChange, hint, children }: {
+  label: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
+  hint?: string;
+  children: ReactNode;
+}): JSX.Element {
+  const hintId = useId();
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="shrink-0 text-[11px] text-zinc-400">{label}</div>
+      <HelpTip label={label}>{children}</HelpTip>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        aria-describedby={hint ? hintId : undefined}
+        onClick={() => onChange(!on)}
+        className={`relative flex-shrink-0 w-9 h-5 rounded-full border transition-colors ${
+          on ? "bg-sky-500 border-sky-400" : "bg-zinc-800 border-zinc-700"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+            on ? "translate-x-4 bg-zinc-950" : "bg-zinc-500"
+          }`}
+        />
+      </button>
+      {hint && <span id={hintId} className="min-w-0 text-[10px] text-zinc-500"><FullText stop="cut" text={hint} /></span>}
+    </div>
+  );
+}
 
 /** The host, port and engine options every launch starts from, and Save defaults. */
 export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDefaults, pathsBusy, ionDefaultBusy, hasInvalid,
@@ -48,7 +86,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
         <div className="space-y-3 short:space-y-1.5">
           {conflict && <SettingsConflictNotice open={conflict.open} baseKnown={conflict.baseKnown}
             disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy} onChoose={onChooseConflict} />}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-[2fr_1fr_4fr] gap-3">
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>
               <input
@@ -72,49 +110,44 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                 onValidity={reportValidity}
               />
             </div>
+            <div className="min-w-0">
+              <WebPagesField
+                id="allowed-web-pages"
+                value={settings.allowed_web_pages}
+                onChange={(allowed_web_pages) => setSettings({ ...settings, allowed_web_pages })}
+                onValidity={reportValidity}
+              />
+            </div>
           </div>
           <NonLoopbackWarning host={settings.default_host} isMlx={isMlx} />
           {isMlx && <MlxAccessNotice />}
           {isLlama && (
             <div className="pt-3 border-t border-zinc-800/60 space-y-3 short:pt-1.5 short:space-y-1.5">
-              {/* The engine's heading shares its line with Recommended flags, near it so the help opens inside the window. */}
+              {/* The engine's heading shares its line with its switches, near it so their help opens inside the window. */}
               <div className="flex items-center gap-6">
                 <div className="text-[11px] uppercase tracking-wider text-zinc-500">
                   llama.cpp
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="text-[11px] text-zinc-400">Recommended flags</div>
-                  <HelpTip label="Recommended flags">
-                    Adds flash attention (<span className="mono">--flash-attn on</span>), mmap
-                    off (<span className="mono">--load-mode none</span>, or{" "}
-                    <span className="mono">--no-mmap</span> on older builds) and the log prefix
-                    (<span className="mono">--log-prefix</span>), each in the form this
-                    llama-server's <span className="mono">--help</span> lists. Off, ion adds
-                    none of them; it still reads <span className="mono">--help</span> when it
-                    needs this llama-server's option list, for example to check a server that
-                    listens beyond this computer. Extra arguments come after them and win.
-                  </HelpTip>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.recommended_flags}
-                    aria-label="Recommended flags"
-                    onClick={() =>
-                      setSettings({ ...settings, recommended_flags: !settings.recommended_flags })
-                    }
-                    className={`relative flex-shrink-0 w-9 h-5 rounded-full border transition-colors ${
-                      settings.recommended_flags
-                        ? "bg-sky-500 border-sky-400"
-                        : "bg-zinc-800 border-zinc-700"
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
-                        settings.recommended_flags ? "translate-x-4 bg-zinc-950" : "bg-zinc-500"
-                      }`}
-                    />
-                  </button>
-                </div>
+                <HeadingSwitch label="Recommended flags" on={settings.recommended_flags}
+                  onChange={(recommended_flags) => setSettings({ ...settings, recommended_flags })}>
+                  Adds flash attention (<span className="mono">--flash-attn on</span>), mmap
+                  off (<span className="mono">--load-mode none</span>, or{" "}
+                  <span className="mono">--no-mmap</span> on older builds) and the log prefix
+                  (<span className="mono">--log-prefix</span>), each in the form this
+                  llama-server's <span className="mono">--help</span> lists. Off, ion adds
+                  none of them; it still reads <span className="mono">--help</span> when it
+                  needs this llama-server's option list, for example to check a server that
+                  listens beyond this computer. Extra arguments come after them and win.
+                </HeadingSwitch>
+                <HeadingSwitch label="Usage figures" on={settings.metrics} hint="for monitoring tools, read with the API key"
+                  onChange={(metrics) => setSettings({ ...settings, metrics })}>
+                  Lets a monitoring tool such as Prometheus read how much the server is used
+                  and how fast it answers, at <span className="mono">/metrics</span>. The tool
+                  needs the API key: <span className="text-zinc-300">Copy API key</span> on
+                  Home, while a server runs. The figures hold no text of the requests.
+                  Passes <span className="mono">--metrics</span> from the next start, when this
+                  llama-server's <span className="mono">--help</span> lists it.
+                </HeadingSwitch>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
