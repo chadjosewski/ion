@@ -641,6 +641,20 @@ describe("a switch", () => {
 });
 
 describe("Start the previous configuration", () => {
+  it("confirmed on a running server's card says there that it failed, and not on that server's row", async () => {
+    await offer({ ...before, host: "0.0.0.0" });
+    start.mockResolvedValueOnce(asks).mockRejectedValueOnce("the engine did not start");
+    await show();
+    await press(PREVIOUS);
+    await show({ card: { kind: "running", owner: "external", rowId: "setup:p2", config: cfg, setupName: "coding copy" } });
+    await press("Confirm start");
+    // The question stays, and is the one notice shown until it is answered.
+    await press("Cancel");
+    expect(notice("error")).toBe("the engine did not start");
+    await show({ card: SECOND });
+    expect(notice("error")).toBeNull();
+  });
+
   it("sends the configuration that ran before and its preset, not the panel's, and ends as a Start does", async () => {
     await offer();
     await show();
