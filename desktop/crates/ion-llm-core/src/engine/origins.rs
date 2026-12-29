@@ -45,7 +45,7 @@ pub(crate) const MLX: OriginsOption = OriginsOption {
 
 /// The warning for a settings file whose addresses ion cannot use, as after
 /// an edit by hand. The server still starts, with no other page allowed.
-const UNREADABLE: &str = "warning: ion cannot use the allowed web pages in the settings file, so no other web page may read the server's answers. Correct them in Settings.";
+pub(crate) const UNREADABLE: &str = "warning: ion cannot use the allowed web pages in the settings file, so no other web page may read the server's answers. Correct them in Settings.";
 
 /// The warning for several addresses, from the llama-server build, None when
 /// unknown. b12110 sends the whole list as the one origin it allows, which
