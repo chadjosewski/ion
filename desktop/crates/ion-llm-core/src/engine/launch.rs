@@ -1253,7 +1253,7 @@ mod tests {
         }
     }
     #[test]
-    fn no_extension_sets_a_thinking_option_that_this_launch_sets() {
+    fn no_extension_sets_a_thinking_or_repeated_text_option_that_this_launch_sets() {
         let mut open = test_resolved();
         open.grammar =
             OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
@@ -1261,6 +1261,7 @@ mod tests {
         for (set, value, proposed) in [
             ("--reasoning", "off", &["--reasoning", "-rea"][..]),
             ("--reasoning-budget", "20", &["--reasoning-budget"]),
+            ("--spec-type", "ngram-mod", &["--spec-type"]),
         ] {
             let mut taken = open.clone();
             taken.groups.push(ArgGroup {

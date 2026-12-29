@@ -58,7 +58,8 @@ pub(crate) fn validate(
     )
 }
 
-fn environment<'a>(resolved: &'a Resolved, expected: &str) -> Option<&'a str> {
+/// The value `expected` has in the engine's environment.
+pub(super) fn environment<'a>(resolved: &'a Resolved, expected: &str) -> Option<&'a str> {
     let mut value = resolved
         .inherited
         .iter()

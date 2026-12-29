@@ -1,0 +1,117 @@
+//! Faster answers that repeat text of the conversation (`--spec-type
+//! ngram-mod`): llama-server guesses the next tokens from text it has already
+//! seen, and the model checks them together. The option's values add up over
+//! the command line, a variable and `config.ini`; none replaces another. So a
+//! launch with this choice may not get a second one from elsewhere.
+use super::context_pool::environment;
+use super::launch::{PreparedLaunch, Resolved};
+use super::option_grammar::{definition, OptionGrammar};
+use super::origins::LlamaOptions;
+use crate::{commands::server::ServerConfig, IonError, IonResult};
+use std::path::PathBuf;
+
+/// The one kind ion offers.
+const KIND: &str = "ngram-mod";
+/// llama-server's own switch for the same kind.
+pub(super) const DEFAULTS: &str = "--spec-default";
+const VARIABLE: &str = "LLAMA_ARG_SPEC_TYPE";
+const CHOICES: LlamaOptions = LlamaOptions {
+    names: &["--spec-type", DEFAULTS],
+    variables: &[VARIABLE],
+};
+
+/// The kind ion offers, when the lines of `--help` on `--spec-type` list it.
+/// A build without the kind's own options (before b9200) has other lengths
+/// for it, which upstream calls poor, so that one does not count.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(super) fn offered(grammar: &OptionGrammar, lines: &[&str]) -> Option<&'static str> {
+    grammar.lookup("--spec-ngram-mod-n-match")?;
+    let (_, rest) = definition(lines.first()?)?;
+    rest.split_whitespace()
+        .next()?
+        .trim_matches(['[', ']', '{', '}'])
+        .split([',', '|'])
+        .any(|kind| kind == KIND)
+        .then_some(KIND)
+}
+
+/// Refuses a batch that cannot hold the guesses of every slot: llama-server
+/// adds each slot's last token and its guesses to one batch, and stops in the
+/// middle of an answer when they do not fit. `variable` gives the value of an
+/// inherited variable. A `config.ini` is not read for these values.
+pub(super) fn check_batch<'a>(
+    grammar: &OptionGrammar,
+    words: &[&'a str],
+    variable: impl Fn(&str) -> Option<&'a str>,
+) -> IonResult<()> {
+    let number = |option: &str, default: i64| {
+        let Some(spec) = grammar.lookup(option) else {
+            return default;
+        };
+        let mut value = spec.env.as_deref().and_then(&variable);
+        let mut at = 0;
+        while let Some(found) = words.get(at).and_then(|word| grammar.lookup(word)) {
+            if found == spec {
+                value = words.get(at + 1).copied();
+            }
+            at += 1 + usize::from(found.arity);
+        }
+        // The engine itself refuses a value that is no number.
+        value.and_then(|v| v.parse().ok()).unwrap_or(default)
+    };
+    let slots = match number("--parallel", -1) {
+        automatic if automatic < 0 => 4,
+        slots => slots,
+    };
+    let guesses = number("--spec-ngram-mod-n-max", 64);
+    let needed = slots.saturating_mul(guesses.saturating_add(1));
+    if number("--batch-size", 2048) >= needed {
+        return Ok(());
+    }
+    Err(IonError::validation(format!("Repeated text needs a Batch size of at least {needed} with Parallel slots at {slots}: with less, the engine can stop in the middle of an answer. Raise Batch size, lower Parallel slots, or clear Repeated text.")))
+}
+
+/// Refuses a launch with this choice that a variable, a `config.ini` or a
+/// launch policy extension would add another to, or whose batch is too small.
+/// `here` is whether it starts on this computer; a save is for any. A file
+/// not read by `deadline` is left to the engine.
+pub(crate) async fn validate(
+    resolved: &Resolved,
+    prepared: &PreparedLaunch,
+    config: &ServerConfig,
+    here: bool,
+    deadline: tokio::time::Instant,
+) -> IonResult<()> {
+    let chosen = config
+        .advanced
+        .as_deref()
+        .is_some_and(|options| options.spec_type.is_some());
+    let Some(grammar) = prepared.grammar.as_deref().filter(|_| chosen) else {
+        return Ok(());
+    };
+    let refuse = |why: String| Err(IonError::validation(why));
+    if here {
+        if environment(resolved, VARIABLE).is_some() {
+            return refuse(format!("The environment variable {VARIABLE} is set too, and the engine would use both. Remove the variable, or clear Repeated text."));
+        }
+        let files: Vec<(PathBuf, bool)> = resolved.config_files.clone();
+        let search = tokio::task::spawn_blocking(move || CHOICES.in_config(&files));
+        if let Ok(Ok(true)) = tokio::time::timeout_at(deadline, search).await {
+            return refuse("A llama.cpp config.ini sets spec-type or spec-default too, and the engine would use both. Remove that line, or clear Repeated text.".into());
+        }
+    }
+    let words: Vec<String> = prepared
+        .command
+        .as_std()
+        .get_args()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    // Extra arguments with it are refused with the choice itself.
+    if super::origins::llama_sets(&words, &[DEFAULTS], Some(grammar)) {
+        return refuse("A launch policy extension sets --spec-default, which is the same choice as Repeated text. Clear Repeated text, or change the extension.".into());
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    check_batch(grammar, &words, |name| {
+        environment(resolved, name).filter(|_| here)
+    })
+}
