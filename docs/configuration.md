@@ -226,12 +226,12 @@ writes no file of theirs; you set the client up yourself. It works with
 llama.cpp only: the MLX server ion uses on a Mac (mlx-lm 0.31.2) does not have
 these addresses.
 
-Tried on Windows on 2026-12-28 with llama-server b12110, Claude Code 2.1.358 and
-Codex CLI 0.179.0, each with one-off commands (`claude -p`, `codex exec`): a
-plain answer, a streamed answer, and a tool call that wrote a file. Longer
-sessions and the interactive screens were not tried. llama.cpp makes no strong
-claim that these addresses match the originals, so another version of the client
-or the engine may behave differently. Anthropic
+Tried on Windows on 2026-12-28 and 2026-12-29 with llama-server b12110, Claude
+Code 2.1.358 and Codex CLI 0.179.0, each with one-off commands (`claude -p`,
+`codex exec`): a plain answer, a streamed answer, and a tool call that wrote a
+file. Longer sessions and the interactive screens were not tried. llama.cpp makes
+no strong claim that these addresses match the originals, so another version of
+the client or the engine may behave differently. Anthropic
 [does not support](https://code.claude.com/docs/en/llm-gateway) using Claude Code
 with models other than Claude.
 
@@ -246,9 +246,20 @@ You need:
   one small file, without the two limits shown below; Codex was not tried there.
   When the context is too small, the client shows
   `exceeds the available context size`.
-- **The engine API key.** Start the server, then choose **Copy API key** in
-  Home's server panel. In the examples below, paste it in place of `<key>`. They
-  put it in a variable that lasts until you close the terminal.
+- **The engine API key.** ion creates it when it first starts a server and keeps
+  it in the file `engine.key`. The examples below read it from there into a
+  variable that lasts until you close the terminal. Do not type or paste the key
+  itself into a command: PowerShell and Linux shells keep most of what you enter
+  in a history file, and the key stays the same from one start to the next. If
+  your Extra arguments give the server another key, ion's does not work: read
+  yours from its file in the same way.
+
+**Copy API key** in Home's server panel, while a server runs, puts the same key
+on the clipboard, for a client that asks for it in a window of its own. A
+clipboard history tool may keep it. In PowerShell the examples can take the key
+from the clipboard too: choose **Copy API key**, then type `Get-Clipboard` in
+place of `(Get-Content ... -Raw).Trim()`. Type it, because copying anything
+else first, such as an example from this page, replaces the key.
 
 Use the port your server runs on in place of `8080`. The model name can be
 anything, `local` here: llama-server answers with the model it has loaded. Both
@@ -266,14 +277,19 @@ In PowerShell:
 
 ```powershell
 $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8080"
-$env:ANTHROPIC_AUTH_TOKEN = "<key>"
+$env:ANTHROPIC_AUTH_TOKEN = (Get-Content "$env:LOCALAPPDATA\com.ion-llm.app\engine.key" -Raw).Trim()
 $env:ANTHROPIC_MODEL = "local"
 $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = "40960"
 $env:CLAUDE_CODE_MAX_OUTPUT_TOKENS = "4096"
 claude -p "What is the capital of France?"
 ```
 
-In a Linux shell, write each as `export ANTHROPIC_BASE_URL=http://127.0.0.1:8080`.
+In a Linux shell, write each as `export ANTHROPIC_BASE_URL=http://127.0.0.1:8080`,
+and the key as
+
+```bash
+export ANTHROPIC_AUTH_TOKEN="$(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.ion-llm.app/engine.key")"
+```
 
 - The address has no `/v1` at the end.
 - Set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the server's Context size. Without it
@@ -283,7 +299,8 @@ In a Linux shell, write each as `export ANTHROPIC_BASE_URL=http://127.0.0.1:8080
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS` at 4,096 stopped that.
 - A one-off command may write files only if you allow it. The trial added
   `--allowedTools Write` at the end.
-- `ANTHROPIC_API_KEY` in place of `ANTHROPIC_AUTH_TOKEN` works too.
+- `ANTHROPIC_API_KEY`, filled the same way, works in place of
+  `ANTHROPIC_AUTH_TOKEN`.
 - With a wrong key it tries again for about three minutes, then says
   `API Error: 401 Invalid API Key`.
 
@@ -307,16 +324,22 @@ env_key = "ION_API_KEY"
 and start Codex with that profile:
 
 ```powershell
-$env:ION_API_KEY = "<key>"
+$env:ION_API_KEY = (Get-Content "$env:LOCALAPPDATA\com.ion-llm.app\engine.key" -Raw).Trim()
 codex exec --profile ion "What is the capital of France?"
+```
+
+In a Linux shell, the key line is
+
+```bash
+export ION_API_KEY="$(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.ion-llm.app/engine.key")"
 ```
 
 - The address ends in `/v1`.
 - Set `model_context_window` to the server's Context size.
 - `env_key` is the name of the variable that holds the key, not the key.
 - As above, `codex exec` may only read files. The trial that wrote a file in the
-  current folder on Windows had these lines too, the first two above
-  `[model_providers.ion]` and the last two at the end:
+  current folder on Windows had these lines in `ion.config.toml` too, the first
+  two above `[model_providers.ion]` and the last two at the end:
 
   ```toml
   sandbox_mode = "workspace-write"
