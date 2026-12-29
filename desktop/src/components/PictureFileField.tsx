@@ -31,6 +31,15 @@ function shortNames(paths: string[]): Map<string, string> {
   }));
 }
 
+/** Where `path` is among the `found` ones, or -1. Windows takes a path with either slash and in any
+ *  case, so there the same file may be saved in another spelling. */
+function foundAt(found: string[], path: string, windows: boolean): number {
+  const exact = found.indexOf(path);
+  if (exact >= 0 || !windows) return exact;
+  const plain = (each: string) => each.replaceAll("/", "\\").toLowerCase();
+  return found.findIndex((each) => plain(each) === plain(path));
+}
+
 /** What the row says beside None: only what is there. Extra arguments, Settings' too, or the
  *  environment may pass a picture file without this field. */
 function foundText({ files }: PictureFiles): string {
@@ -72,7 +81,12 @@ export function PictureFileField({ value, onValidity, disabled, preset, sourcePe
   const action = "text-[11px] text-zinc-400 underline disabled:opacity-50";
   const typing = view === "path" && supported;
   const paths = (found?.files ?? []).map((file) => file.path);
-  if (path !== "" && !paths.includes(path)) paths.push(path);
+  const guess = paths.indexOf(found?.guess ?? "");
+  // The value as it is saved: the list shows it, and choosing nothing changes nothing.
+  if (path !== "") {
+    const at = foundAt(paths, path, windows);
+    paths[at < 0 ? paths.length : at] = path;
+  }
   const names = shortNames(paths);
   const control = {
     id: ID, title: path || undefined, disabled: disabled || !supported, "aria-invalid": marked, "aria-describedby": `${ID}-help`,
@@ -103,8 +117,8 @@ export function PictureFileField({ value, onValidity, disabled, preset, sourcePe
           onChange={(e) => change(KEY, e.target.value || null)}
           className={`${control.className} max-h-[30px]`}>
           <option value="">None</option>
-          {paths.map((each) => (
-            <option key={each} value={each} title={each}>{names.get(each)}{each === found?.guess ? " (best guess)" : ""}</option>
+          {paths.map((each, at) => (
+            <option key={each} value={each} title={each}>{names.get(each)}{at === guess ? " (best guess)" : ""}</option>
           ))}
         </select>
       )}

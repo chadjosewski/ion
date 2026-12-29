@@ -111,6 +111,22 @@ it("tells files of one name apart by their folder", async () => {
   expect(options()).toEqual(["None", "a/mmproj.gguf", "b/mmproj.gguf"]);
 });
 
+it("lists a found file once on Windows when it is saved with other slashes or letters, and leaves the value alone", async () => {
+  const saved = "d:/models/A/MMPROJ-f16.gguf";
+  await render({ mmproj: saved });
+  expect(options()).toEqual(["None", "MMPROJ-f16.gguf (best guess)", "mmproj-Q8_0.gguf"]);
+  expect([field()!.value, field()!.title]).toEqual([saved, saved]);
+  await settle(450);
+  expect(changed).not.toHaveBeenCalled();
+  // Where names may differ in letters alone, the found one of the saved spelling is meant.
+  const twins = [file("D:\\models\\a\\MMPROJ.gguf"), file("D:\\models\\a\\mmproj.gguf")];
+  await render({ mmproj: twins[1].path }, { found: { files: twins, guess: twins[0].path } });
+  expect(options()).toEqual(["None", "MMPROJ.gguf (best guess)", "mmproj.gguf"]);
+  // Elsewhere they are two files.
+  await render({ mmproj: "/m/MMPROJ.gguf" }, { os: "linux", found: { files: [{ ...file("/m/mmproj.gguf"), name: "mmproj.gguf" }], guess: "/m/mmproj.gguf" } });
+  expect(options()).toEqual(["None", "mmproj.gguf (best guess)", "MMPROJ.gguf"]);
+});
+
 it("takes the full path of a file ion did not find, and goes back to the list with it", async () => {
   await render(null);
   await enterPath();
