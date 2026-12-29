@@ -778,8 +778,8 @@ async fn a_file_of_the_users_takes_no_room_from_the_model() {
     assert_eq!(read(&home, PICTURE), mine);
 }
 
-/// One ion downloaded, of the new version's size, is replaced, which needs
-/// its room.
+/// One ion downloaded, of the new version's size and with another time since,
+/// is only told by its content. It is replaced, which needs its room.
 #[tokio::test]
 async fn an_older_picture_file_of_the_same_size_needs_room_for_its_update() {
     let (hub, home) = (hub_with(&[PICTURE]).await, Home::new("pic-older-tight"));
@@ -788,7 +788,11 @@ async fn an_older_picture_file_of_the_same_size_needs_room_for_its_update() {
     let mut new = picture();
     *new.last_mut().unwrap() ^= 1;
     put_stored(&hub, PICTURE, &new);
+    let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let file = fs::File::options().write(true).open(at(&home, PICTURE));
+    file.unwrap().set_modified(past).unwrap();
     let offer = ask(&hub, &home, "Q4_K_M").await;
+    assert_eq!(states(&offer), [(PICTURE, PictureState::InPlace)]);
     let choice = take(&offer, Some(PICTURE));
     let run = async |available: fn(&Path) -> IonResult<u64>| {
         let env = Env {
