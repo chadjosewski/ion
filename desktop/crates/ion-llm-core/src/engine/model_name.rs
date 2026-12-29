@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 /// The field as `RecordedPreset` and the desktop name it.
 const FIELD: &str = "advanced/model_alias";
 const VARIABLE: &str = "LLAMA_ARG_ALIAS";
+const BLANKS: [char; 2] = [' ', '\t'];
 
-/// The saved name without the spaces around it, which llama-server drops too;
-/// a blank one is no name.
+/// A saved text without the spaces around it; a blank one is none. For a model
+/// name llama-server drops those spaces too.
 pub(super) fn given<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
     let name = Option::<String>::deserialize(from)?;
     Ok(name
@@ -97,8 +98,11 @@ fn names_the_model(file: &Path) -> bool {
 /// runs to the first `]`, even on a later line, and a section given again
 /// starts empty. A value ends at `;` or `#`. A line in any other form makes
 /// the engine stop, so it does not matter how that one is read.
-fn holds_a_name(text: &str) -> bool {
-    const BLANKS: [char; 2] = [' ', '\t'];
+///
+/// The value each of the two sections gives the option with the names
+/// `names`, last in letter order first: the engine applies a section's keys
+/// in letter order, so the last one there counts, even when blank.
+pub(super) fn config_values<'a>(text: &'a str, names: &[&str]) -> Vec<&'a str> {
     let mut section = "default";
     let mut sections: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
     let mut rest = text;
@@ -115,19 +119,19 @@ fn holds_a_name(text: &str) -> bool {
             sections
                 .entry(section)
                 .or_default()
-                .insert(key.trim_end_matches(BLANKS), value);
+                .insert(key.trim_end_matches(BLANKS), value.trim_matches(BLANKS));
         }
     }
     ["default", "*"]
         .iter()
         .filter_map(|section| sections.get(section))
-        // The engine applies a section's keys in letter order, so of the
-        // option's three names the last one there counts, even when blank.
-        .filter_map(|keys| {
-            ["alias", "a", VARIABLE]
-                .iter()
-                .find_map(|key| keys.get(key))
-        })
+        .filter_map(|keys| names.iter().find_map(|name| keys.get(name)).copied())
+        .collect()
+}
+
+fn holds_a_name(text: &str) -> bool {
+    config_values(text, &["alias", "a", VARIABLE])
+        .iter()
         .any(|names| {
             names
                 .split(',')

@@ -23,6 +23,8 @@ const EXIT_POLICY_STOP: i32 = 7;
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 const PREPARE_FAILURE: &str = "Could not prepare the engine launch.";
 const REFUSED: &str = "Launch refused.";
+const PICTURE_FILE_REFUSED: &str =
+    "The preset's picture file cannot be used. Run Check on the preset in ion to see which file and why.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -575,40 +577,14 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
     {
         return code;
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(FILE_WAIT_SECS);
     launcher_event(Level::INFO, "Waiting for the engine and model files.");
-    loop {
-        let model = config.model_path.clone();
-        let files_root = root.clone();
-        let available = cancellable(stop, async {
-            tokio::time::timeout_at(
-                deadline,
-                tokio::task::spawn_blocking(move || files_available(&files_root, &model)),
-            )
-            .await
-        })
-        .await;
-        match available {
-            Some(Ok(Ok(Some(())))) => break,
-            None => return 0,
-            _ if tokio::time::Instant::now() < deadline => {
-                if cancellable(
-                    stop,
-                    tokio::time::sleep_until(std::cmp::min(
-                        deadline,
-                        tokio::time::Instant::now() + Duration::from_millis(500),
-                    )),
-                )
-                .await
-                .is_none()
-                {
-                    return 0;
-                }
-            }
-            _ => {
-                launcher_event(Level::ERROR, "Engine or model files were unavailable.");
-                return 3;
-            }
+    let wait = Duration::from_secs(FILE_WAIT_SECS);
+    match wait_for_files(stop, root, &config, wait).await {
+        Some(true) => {}
+        None => return 0,
+        Some(false) => {
+            launcher_event(Level::ERROR, "Engine or model files were unavailable.");
+            return 3;
         }
     }
     use crate::commands::server::PortState;
@@ -738,6 +714,10 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         None => return 0,
         Some(Verdict::Refused(decision)) => {
             let stage = *refused_at.lock().unwrap_or_else(|e| e.into_inner());
+            // ion's log holds no path, so the check in ion names the file.
+            if crate::engine::picture_file::refused(&decision) {
+                launcher_event(Level::WARN, PICTURE_FILE_REFUSED);
+            }
             launch_refused(stage, Some(&decision));
             return EXIT_REFUSED;
         }
@@ -910,6 +890,53 @@ fn stop_refusal(
 fn next_server_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Waits up to `wait` for the engine, the model and the picture file, which a
+/// drive may bring only after sign-in. None: Stop arrived. False: no engine or
+/// model. A picture file alone that never came is not waited for longer: the
+/// check before the start refuses it.
+async fn wait_for_files(
+    stop: &mut Stop,
+    root: &DataRoot,
+    config: &crate::commands::server::ServerConfig,
+    wait: std::time::Duration,
+) -> Option<bool> {
+    use std::time::Duration;
+    let deadline = tokio::time::Instant::now() + wait;
+    let picture = config
+        .advanced
+        .as_deref()
+        .and_then(|options| options.mmproj.clone());
+    let mut without_picture = false;
+    loop {
+        let model = config.model_path.clone();
+        let picture = picture.clone();
+        let files_root = root.clone();
+        let available = cancellable(stop, async {
+            tokio::time::timeout_at(
+                deadline,
+                tokio::task::spawn_blocking(move || {
+                    files_available(&files_root, &model)
+                        .map(|()| picture.is_none_or(|picture| Path::new(&picture).is_file()))
+                }),
+            )
+            .await
+        })
+        .await?;
+        if let Ok(Ok(found)) = available {
+            if found == Some(true) {
+                return Some(true);
+            }
+            without_picture = found.is_some();
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Some(without_picture);
+        }
+        let next = std::cmp::min(deadline, now + Duration::from_millis(500));
+        cancellable(stop, tokio::time::sleep_until(next)).await?;
+    }
 }
 
 fn files_available(root: &DataRoot, model: &str) -> Option<()> {
@@ -1126,6 +1153,121 @@ mod tests {
         let first = crate::commands::models::interrupted_update(&dir.path().join("model"));
         files_available(&root, first.to_str().unwrap());
         assert!(first.is_file());
+    }
+
+    /// An engine and a model, and Settings that name the engine.
+    #[cfg(not(target_os = "macos"))]
+    fn files_to_wait_for(
+        dir: &TempDir,
+        picture: Option<&Path>,
+    ) -> (DataRoot, crate::commands::server::ServerConfig) {
+        let root = crate::paths::root_tests::fixed(dir.path());
+        let engine = dir.path().join("llama-server.exe");
+        let model = dir.path().join("model.gguf");
+        for file in [&engine, &model] {
+            fs::write(file, b"fixture").unwrap();
+        }
+        #[cfg(unix)]
+        fs::set_permissions(&engine, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let config_dir = root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": engine });
+        fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "model_path": model, "host": "127.0.0.1", "port": 1,
+            "advanced": { "mmproj": picture },
+        }))
+        .unwrap();
+        (root, config)
+    }
+
+    #[cfg(not(target_os = "macos"))] // MLX has no picture file
+    #[tokio::test]
+    async fn the_picture_file_is_waited_for_with_the_model_and_alone_stops_no_launch() {
+        let dir = TempDir::new("launcher-picture-wait");
+        let picture = dir.path().join("mmproj.gguf");
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let short = Duration::from_millis(700);
+        let long = Duration::from_secs(60);
+        let (root, plain) = files_to_wait_for(&dir, None);
+        assert_eq!(
+            wait_for_files(&mut stop, &root, &plain, long).await,
+            Some(true)
+        );
+        // It comes while the launcher waits.
+        let (root, config) = files_to_wait_for(&dir, Some(&picture));
+        let late = picture.clone();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fs::write(late, b"fixture").unwrap();
+        });
+        let found = wait_for_files(&mut stop, &root, &config, long).await;
+        assert_eq!((found, picture.is_file()), (Some(true), true));
+        writer.await.unwrap();
+        // It never comes: the check before the start says so.
+        fs::remove_file(&picture).unwrap();
+        let begun = std::time::Instant::now();
+        let found = wait_for_files(&mut stop, &root, &config, short).await;
+        assert_eq!(found, Some(true));
+        assert!(begun.elapsed() >= short);
+        fs::remove_file(&config.model_path).unwrap();
+        assert_eq!(
+            wait_for_files(&mut stop, &root, &config, short).await,
+            Some(false)
+        );
+        let (_stopped, mut stop) = tokio::sync::watch::channel(true);
+        assert_eq!(wait_for_files(&mut stop, &root, &config, long).await, None);
+    }
+
+    /// At sign-in too the file is refused before the start. ion's log says what
+    /// is wrong and never the path.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn an_unusable_picture_file_is_refused_at_sign_in_without_its_path_in_the_log() {
+        let dir = TempDir::new("launcher-picture-refused");
+        let picture = dir.path().join("mmproj.gguf");
+        fs::write(&picture, b"not a projector").unwrap();
+        let (root, mut config) = files_to_wait_for(&dir, Some(&picture));
+        config.port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|taken| taken.local_addr())
+            .unwrap()
+            .port();
+        let engine = dir.path().join("llama-server.exe");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let help = include_str!("engine/fixtures/llama-server-help-master.txt");
+        crate::engine::llamacpp::as_probed(&engine, help);
+        let store = serde_json::json!({
+            "default_id": null,
+            "presets": [{
+                "id": "fixture", "name": "Fixture", "model_path": config.model_path,
+                "host": "127.0.0.1", "port": config.port, "created_at": 0,
+                "advanced": { "mmproj": picture },
+            }],
+        });
+        let presets = root.config_dir().unwrap().join("presets.json");
+        fs::write(presets, store.to_string()).unwrap();
+        let _logs = test_logs(dir.path());
+        let engine_log = dir.path().join("autostart.log");
+        let log = File::create(&engine_log).unwrap();
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let ext = Extensions::none().without_machine_policy();
+        let code = serve(&root, "fixture".into(), &log, &mut stop, &ext).await;
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Launcher started.",
+                "Waiting for the engine and model files.",
+                PICTURE_FILE_REFUSED,
+                "Launch refused.",
+            ]
+        );
+        assert_eq!(code, EXIT_REFUSED);
+        assert_eq!(fs::read_to_string(&engine_log).unwrap(), "");
+        assert!(!format!("{:?}", test_events(dir.path())).contains("mmproj"));
     }
 
     fn args(items: &[&str]) -> Mode {

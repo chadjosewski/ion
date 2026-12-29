@@ -142,6 +142,9 @@ export interface AdvancedOptions {
   reasoning_budget?: number;
   /** How the engine guesses ahead: "ngram-mod", from text of the conversation. */
   spec_type?: string;
+  /** The full path of the picture file (multimodal projector) that belongs to the model; absent,
+   *  clients cannot send it pictures. */
+  mmproj?: string;
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */
@@ -433,6 +436,26 @@ export interface ModelUsage {
   /** Auto-start loads it at sign-in. */
   autostart: boolean;
   serving: ServingUse[];
+  /** It is a picture file: the names of the other models that may need it. Left out when there are
+   *  none. */
+  picture_for?: string[];
+}
+
+/** A picture file that may belong to a model (picture_files.rs `PictureFile`). */
+export interface PictureFile {
+  name: string;
+  path: string;
+  size_bytes: number;
+  /** Both headers were read and fit each other. False: ion cannot tell. */
+  fits: boolean;
+}
+
+/** The picture files that may belong to a model, the likeliest first (picture_files.rs
+ *  `PictureFiles`); empty when there is none. `guess` is the path of the one ion would choose, null
+ *  when nothing says which one it is. ion never uses one by itself. */
+export interface PictureFiles {
+  files: PictureFile[];
+  guess: string | null;
 }
 
 export interface LocalModel {
@@ -443,6 +466,8 @@ export interface LocalModel {
   context_length?: number | null;
   /** Conservative f16 KV-cache bytes per token when known. */
   kv_cache_bytes_per_token?: number | null;
+  /** The picture files found for it; left out for an MLX model, an incomplete one and a picture file. */
+  picture_files?: PictureFiles;
   /** Why it cannot be loaded yet (e.g. "missing shard 2 of 3"); unset when it can. */
   incomplete?: string | null;
   /** A download is writing part of it now, so it cannot be deleted yet. */

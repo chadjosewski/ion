@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn typed_controls_survive_preset_and_per_model_roundtrips() {
         let mut preset = fixture("127.0.0.1");
-        let values = serde_json::json!({"batch_size": 1024, "temperature": 0.5, "model_alias": "short", "reasoning": "off", "reasoning_budget": 0, "spec_type": "ngram-mod"});
+        let values = serde_json::json!({"batch_size": 1024, "temperature": 0.5, "model_alias": "short", "reasoning": "off", "reasoning_budget": 0, "spec_type": "ngram-mod", "mmproj": "/m/mmproj.gguf"});
         preset.advanced = Some(serde_json::from_value(values.clone()).unwrap());
         let saved = serde_json::to_vec(&preset).unwrap();
         let restored: Preset = serde_json::from_slice(&saved).unwrap();
@@ -2000,7 +2000,7 @@ mod preset_membership_tests {
     fn matching_explicit_fields_follow_fresh_preset_contents() {
         let mut preset: Preset = serde_json::from_value(serde_json::json!({
             "id":"one","name":"Fixture","model_path":"model.gguf","host":"127.0.0.1","port":8080,"created_at":0,
-            "advanced":{"kv_unified":false,"temperature":0.7,"cpu_moe":true,"split_mode":"layer","n_cpu_moe":0,"model_alias":"short","reasoning":"on","reasoning_budget":20,"spec_type":"ngram-mod"}, "extensions":{"unknown":{"future":true}},
+            "advanced":{"kv_unified":false,"temperature":0.7,"cpu_moe":true,"split_mode":"layer","n_cpu_moe":0,"model_alias":"short","reasoning":"on","reasoning_budget":20,"spec_type":"ngram-mod","mmproj":"/m/mmproj.gguf"}, "extensions":{"unknown":{"future":true}},
             "future_preset_field":17
         })).unwrap();
         let mut config = preset.server_config();
@@ -2013,6 +2013,7 @@ mod preset_membership_tests {
         assert!(found.fields.contains(&"advanced/reasoning".into()));
         assert!(found.fields.contains(&"advanced/reasoning_budget".into()));
         assert!(found.fields.contains(&"advanced/spec_type".into()));
+        assert!(found.fields.contains(&"advanced/mmproj".into()));
         config.advanced.as_mut().unwrap().split_mode = Some("row".into());
         assert!(!matching_preset(&config, &preset)
             .unwrap()

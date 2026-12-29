@@ -1,4 +1,6 @@
 //! Best-effort context metadata; never load tensor data or infer limits from names.
+pub(crate) mod picture;
+
 use serde_json::Value;
 use std::{
     fs::File,

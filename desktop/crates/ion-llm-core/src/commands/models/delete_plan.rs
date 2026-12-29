@@ -2483,6 +2483,33 @@ pub(super) mod tests {
             }
         }
 
+        /// The picture file belongs to every quant in the folder: the delete of
+        /// one keeps it and says so, and so does the delete of the last, also
+        /// when ion fetched it with them.
+        #[test]
+        fn a_picture_file_stays_when_a_model_beside_it_is_deleted() {
+            let dir = TempDir::new("picture-stays");
+            let models = dir.path().join("models");
+            let repo = models.join("ggml-org__SmolVLM-GGUF");
+            let picture = "mmproj-SmolVLM-f16.gguf";
+            let files = ["SmolVLM-Q4_K_M.gguf", "SmolVLM-Q8_0.gguf", picture];
+            for f in files.iter().chain(&["README.md"]) {
+                write_file(&repo.join(f), 8);
+            }
+            fetched(&repo, &[files[0], files[1], picture, "README.md"])
+                .save(&repo)
+                .unwrap();
+            for quant in &files[..2] {
+                let plan = delete_with(&models, &repo.join(quant), true).unwrap();
+                let at = |name: &str| format!("ggml-org__SmolVLM-GGUF/{name}");
+                assert_eq!(names(&plan.remove), [at(quant)]);
+                assert!(plan.optional.is_empty());
+                assert!(names(&plan.keep).contains(&at(picture).as_str()));
+                assert!(!repo.join(quant).exists());
+                assert_eq!(fs::metadata(repo.join(picture)).unwrap().len(), 8);
+            }
+        }
+
         #[test]
         fn a_manifest_lets_the_folder_go_with_exactly_its_files() {
             let dir = TempDir::new("listed");

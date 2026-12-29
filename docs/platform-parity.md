@@ -264,8 +264,9 @@ Install registers the service without starting the server; it first starts at
 the next login.
 Service-running status is separate from model/API readiness.
 
-The launcher waits up to 300 seconds for its configured model and engine, and
-writes the engine's output to `logs/autostart.log` beneath the platform's local
+The launcher waits up to 300 seconds for its configured engine and model, and
+the picture file the preset names, and writes the engine's output to
+`logs/autostart.log` beneath the platform's local
 `com.ion-llm.app` data directory. Its own messages go to ion's JSON log, in
 `~/Library/Logs/com.ion-llm.app` on macOS and `$XDG_STATE_HOME/com.ion-llm.app/logs`
 (or `~/.local/state/com.ion-llm.app/logs`) on Linux. On every platform the launcher, not the scheduler or service manager, restarts

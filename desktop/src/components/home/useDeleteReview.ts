@@ -71,13 +71,20 @@ export function deleteStep(state: DeleteState, key: string, from: "menu" | "pane
 }
 
 /** How many references deleting a model with `usage` breaks: each preset that loads it, Settings'
- *  Extra arguments and auto-start. A server serving it is not one: it blocks the delete. */
+ *  Extra arguments, auto-start, and the models whose picture file it may be. A server serving it is not one: it blocks the delete. */
 export function breaks(usage: ModelUsage): number {
-  return usage.presets.length + (usage.settings_extra_args ? 1 : 0) + (usage.autostart ? 1 : 0);
+  return usage.presets.length + (usage.settings_extra_args ? 1 : 0) + (usage.autostart ? 1 : 0) + (usage.picture_for?.length ? 1 : 0);
+}
+
+/** Up to three of `names`, and how many more there are. */
+function someNames(names: string[]): string {
+  const more = names.length - 3;
+  return more > 0 ? `${names.slice(0, 3).join(", ")} and ${more} more` : names.join(", ");
 }
 
 /** What uses a model, as the confirmation names it: the presets that load it, by name (the default
- *  one marked), the servers serving it, and the other references (Settings, auto-start). */
+ *  one marked), the servers serving it, and the other references (Settings, auto-start, and the
+ *  models a picture file may belong to). */
 export interface ModelUses {
   presets: string[];
   serving?: string[];
@@ -93,6 +100,7 @@ export function modelUses(usage: ModelUsage | undefined): ModelUses {
     other: [
       usage.settings_extra_args && "Settings' Extra arguments name it",
       usage.autostart && "auto-start loads it at sign-in",
+      !!usage.picture_for?.length && `it may be the picture file of ${someNames(usage.picture_for)}`,
     ].filter((use): use is string => use !== false),
   };
 }

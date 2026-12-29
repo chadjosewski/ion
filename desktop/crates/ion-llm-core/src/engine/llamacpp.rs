@@ -1327,6 +1327,7 @@ impl InferenceEngine for LlamaCpp {
         notes.extend(metrics_note);
         let mut env = platform_env();
         super::model_name::own(config, &mut env, &mut inherited);
+        super::picture_file::own(config, &mut env, &mut inherited);
         Ok(Resolved {
             preset: crate::commands::presets::recorded_preset(root, config),
             engine: Self::KIND,
@@ -1449,6 +1450,7 @@ impl InferenceEngine for LlamaCpp {
                 downloading,
                 context_length: None,
                 kv_cache_bytes_per_token: None,
+                picture_files: None,
             });
         }
 
@@ -1483,6 +1485,7 @@ impl InferenceEngine for LlamaCpp {
                 downloading,
                 context_length: None,
                 kv_cache_bytes_per_token: None,
+                picture_files: None,
             });
         }
         Ok(out)
@@ -1552,6 +1555,21 @@ impl InferenceEngine for LlamaCpp {
     fn readiness() -> Readiness {
         Readiness::Get("/health")
     }
+}
+
+/// Gives the engine file `bin` the option list `help`, as if ion had read it.
+#[cfg(test)]
+pub(crate) fn as_probed(bin: &Path, help: &str) {
+    let grammar = Arc::new(OptionGrammar::from_help(help).unwrap());
+    let probe = Probe {
+        catalog: super::advanced::Catalog::llama(help, Arc::clone(&grammar)),
+        grammar: Some(grammar),
+        ..Probe::default()
+    };
+    let meta = fs::metadata(bin).unwrap();
+    let known = (meta.modified().ok(), meta.len(), probe, None);
+    let cache = FLAG_CACHE.get_or_init(Default::default);
+    cache.lock().unwrap().insert(bin.to_path_buf(), known);
 }
 
 #[cfg(test)]
@@ -2458,6 +2476,7 @@ mod tests {
                 .args(["--exact", TEST])
                 .env(MARKER, dir.path())
                 .env("LLAMA_ARG_ALIAS", "other")
+                .env("LLAMA_ARG_MMPROJ_URL", "https://h.invalid/x")
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -2477,17 +2496,7 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         let settings = serde_json::json!({ "llama_server_path": bin, "recommended_flags": false });
         fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
-        // The engine's option list, as if ion had read it.
-        let grammar = Arc::new(OptionGrammar::from_help(HELP).unwrap());
-        let probe = Probe {
-            catalog: super::super::advanced::Catalog::llama(HELP, Arc::clone(&grammar)),
-            grammar: Some(grammar),
-            ..Probe::default()
-        };
-        let meta = fs::metadata(&bin).unwrap();
-        let known = (meta.modified().ok(), meta.len(), probe, None);
-        let cache = FLAG_CACHE.get_or_init(Default::default);
-        cache.lock().unwrap().insert(bin, known);
+        as_probed(&bin, HELP);
 
         let launch = |advanced: serde_json::Value| {
             let mut config = server_config(None);
@@ -2519,6 +2528,21 @@ mod tests {
             let blank = launch(serde_json::json!({ "model_alias": blank }));
             assert_eq!(blank.record, unset.record);
         }
+        // The picture file is passed, without the inherited address beside it.
+        let picture = dir.join("mmproj.gguf").to_string_lossy().into_owned();
+        let address = |launch: &super::super::launch::PreparedLaunch| {
+            let removed = launch
+                .command
+                .as_std()
+                .get_envs()
+                .any(|(name, value)| name == "LLAMA_ARG_MMPROJ_URL" && value.is_none());
+            let args = launch.command.as_std().get_args().collect::<Vec<_>>();
+            let given = args.iter().position(|arg| *arg == "--mmproj");
+            (given.map(|at| args[at + 1].to_owned()), removed)
+        };
+        let pictured = launch(serde_json::json!({ "mmproj": picture }));
+        assert_eq!(address(&pictured), (Some(picture.into()), true));
+        assert_eq!(address(&unset), (None, false));
         let print = |launch: &super::super::launch::PreparedLaunch| {
             let none = Default::default();
             crate::launch_policy::stop_record::launch_fingerprint(&launch.record, &none, &none)

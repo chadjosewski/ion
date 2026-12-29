@@ -136,7 +136,8 @@ without replacing unavailable custom stores with defaults. This launch mode
 serves one saved preset; the planned general headless daemon and web admin UI
 remain separate roadmap work.
 
-The launcher waits up to 300 seconds for the engine and model files to become
+The launcher waits up to 300 seconds for the engine and model files, and the
+[picture file](configuration.md#picture-file) the preset names, to become
 available. Preset-store loading has its own bounded read. The recovery setting
 is read first, for at most 10 seconds, without waiting on the launcher's own
 storage lock, so a read that never returns cannot hold up its later reads;
@@ -263,7 +264,8 @@ waits, refusals, retries, stops and the engine's numeric exit code or signal.
 A `Launch refused.` record names the check that refused the launch (`stage`),
 whether it names one launch policy extension as its source and the sources of the values
 involved, never the policy's own text or which extension. A refusal by the
-preset binding check or an occupied endpoint has its own message instead. The launch
+preset binding check, of the preset's picture file or for an occupied endpoint
+has its own message instead. The launch
 arguments record keeps a few reviewed option names, such as `--port` and
 `--ctx-size`, and each word's source, and writes every other word as
 `[redacted]`. ion's log never holds an API key, a token, a prompt,

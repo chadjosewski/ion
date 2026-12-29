@@ -23,6 +23,7 @@ pub(crate) mod model_name;
 pub(crate) mod moe;
 pub mod option_grammar;
 pub(crate) mod origins;
+pub(crate) mod picture_file;
 pub(crate) mod repeated_text;
 pub(crate) mod thinking;
 

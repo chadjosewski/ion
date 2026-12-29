@@ -424,6 +424,19 @@ fn check_proposal(
             {
                 return Err("already set by this launch");
             }
+            // The engine would download the file an address names into the launch's
+            // picture file, and that option is on a row of its own too.
+            if spec
+                .names
+                .iter()
+                .any(|name| super::picture_file::source_option(name))
+                && resolved.groups.iter().any(|group| {
+                    group.provenance == Provenance::Launch
+                        && group.words.iter().any(|word| word == "--mmproj")
+                })
+            {
+                return Err("already set by this launch");
+            }
             let sets = |word: &str| grammar.lookup(word) == Some(spec);
             let replaced = replaceable(resolved, proposal, &setting(&sets), &sets, spec.arity)?;
             let inherited = |env: &str| resolved.inherited.iter().any(|(name, _)| name == env);
@@ -1286,6 +1299,52 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn no_extension_names_a_picture_file_source_beside_this_launchs_file() {
+        let mut open = test_resolved();
+        open.grammar =
+            OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
+                .map(Arc::new);
+        let mut taken = open.clone();
+        taken.groups.push(ArgGroup {
+            provenance: Provenance::Launch,
+            words: vec!["--mmproj".into(), "/m/p.gguf".into()],
+            shown: None,
+            note: None,
+        });
+        for (option, values) in [
+            ("--mmproj", 1),
+            ("-mm", 1),
+            ("--mmproj-url", 1),
+            ("-mmu", 1),
+            ("--mmproj-auto", 0),
+            ("--no-mmproj", 0),
+            ("--no-mmproj-auto", 0),
+        ] {
+            let proposal = AppliedProposal {
+                extension_id: "example.test".into(),
+                surface_version: 3,
+                option: option.into(),
+                values: vec!["x".into(); values],
+                reason: "test".into(),
+            };
+            assert!(check_proposal(&open, &proposal).is_ok(), "{option}");
+            assert_eq!(
+                check_proposal(&taken, &proposal),
+                Err("already set by this launch"),
+                "{option}"
+            );
+        }
+        // Where the file is placed stays the extension's to propose.
+        let placed = AppliedProposal {
+            extension_id: "example.test".into(),
+            surface_version: 3,
+            option: "--no-mmproj-offload".into(),
+            values: vec![],
+            reason: "test".into(),
+        };
+        assert!(check_proposal(&taken, &placed).is_ok());
     }
     #[test]
     fn log_lines_keep_one_entry_per_line_and_redaction_crosses_groups() {

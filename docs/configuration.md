@@ -123,7 +123,7 @@ Each setup:
 | `created_at` | number | Seconds since 1970 (UTC). |
 | `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
-| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)). |
+| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, **Model name** from **Basics**, and the [picture file](#picture-file), which has no field on the screen yet; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)), and `mmproj` `--mmproj` (see [Picture file](#picture-file)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
 
@@ -244,6 +244,60 @@ models; nothing was measured on a graphics card.
   With the field blank, all of them work as before.
 - The field shows when the engine build lists `ngram-mod` and its own options
   (b9200 does, b8600 does not, by their source), or when a value is saved.
+
+## Picture file
+
+llama.cpp only. A model that can look at pictures comes as two files: the model
+and a smaller one, the multimodal projector, often named `mmproj-….gguf`. A
+setup names the second one in its `advanced` options in `presets.json`:
+
+```json
+"advanced": { "mmproj": "D:\\models\\SmolVLM\\mmproj-SmolVLM-256M-Instruct-Q8_0.gguf" }
+```
+
+ion then starts llama-server with `--mmproj` and that file, and clients can send
+pictures in `/v1/chat/completions`. The behaviour below was tested with
+llama.cpp b12110.
+
+- The key is absent by default, and ion never adds it. A setup without it starts
+  as before, also when a projector lies beside the model.
+- It must be the full path. ion has no field for it on the screen yet. A saved
+  value is kept when the setup is edited and saved, and is named **Picture
+  file** among the unsaved changes.
+- Before a start, at Check and at sign-in, ion reads the start of the file and
+  refuses one that is missing, cannot be read, is not a GGUF file, is cut off, or
+  is a model instead of a projector. It also refuses a projector whose width is
+  another than the model's, unless Extra arguments, an environment variable or a
+  llama.cpp `config.ini` could make the engine load another model, or Extra
+  arguments change the model's metadata (`--override-kv`). The refusal
+  names the file; at sign-in, ion's log says only that the picture file was
+  refused, because that log holds no paths. The engine itself finds these
+  problems only after it has loaded the whole model.
+- What the file's start does not show is left to the engine: damaged contents, a
+  kind of projector the engine build does not know, or two files of the same
+  width that do not belong together. Such a pair may start and answer wrongly.
+- `--mmproj`, `-mm`, `--mmproj-url`, `-mmu`, `--mmproj-auto`, `--no-mmproj` and
+  `--no-mmproj-auto` in Extra arguments are refused beside it. A setup that uses
+  them without `mmproj` keeps working as before.
+- With an address beside the file, llama-server downloads into that file. A
+  `LLAMA_ARG_MMPROJ_URL` environment variable is therefore left out of that
+  launch, and a llama.cpp `config.ini` with `mmproj-url` (or `mmu`) stops Check
+  and Start until that line is removed.
+- The picture file needs memory of its own, somewhat more than its size.
+  llama-server counts it when it fits the model to the graphics cards
+  (`--fit`). ion itself neither measures it nor says that a setup fits. With a
+  launch policy extension that checks the fit, that answer is the extension's,
+  and only it can say whether the picture file is counted.
+- A delete names the setups that use the picture file and waits while a server
+  uses it. Deleting a model leaves projectors named `mmproj…` in its folder.
+
+Pictures come from whoever can use the server. ion checks none of them; the
+engine reads them. An address in a request (`http://` or `https://`) makes the
+server fetch it, at most 10 MB in 10 seconds, also from your own network. Data
+that it cannot read as a picture goes to `ffprobe`, when that program is
+installed. A request cannot name a file on this computer: llama-server refuses
+that without `--media-path`, which ion does not offer. Leave it out of Extra
+arguments, and let only people you trust use such a server.
 
 ## Extra arguments
 

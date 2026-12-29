@@ -25,6 +25,7 @@ mod checked;
 mod download_plan;
 mod hf_api;
 pub(crate) mod mlx_folder;
+mod picture_files;
 mod switch;
 mod transfer;
 mod verify;
@@ -32,6 +33,7 @@ use checked::CheckedDownload;
 pub use download_plan::WholeRepoPlan;
 use download_plan::*;
 use hf_api::*;
+pub use picture_files::{PictureFile, PictureFiles};
 pub(crate) use switch::{settle_model, settle_model_by};
 use transfer::*;
 use verify::FileStep;
@@ -60,6 +62,10 @@ pub struct ModelEntry {
     /// Context tokens declared by the local model metadata, when available.
     pub context_length: Option<u64>,
     pub kv_cache_bytes_per_token: Option<u64>,
+    /// The picture files that may belong to it. None for a model without
+    /// such files: an MLX one, an incomplete one, or a projector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_files: Option<PictureFiles>,
 }
 
 impl ModelEntry {
@@ -70,6 +76,7 @@ impl ModelEntry {
             downloading: false,
             context_length: None,
             kv_cache_bytes_per_token: None,
+            picture_files: None,
         }
     }
 }
@@ -784,7 +791,7 @@ pub async fn list_models(state: AppState) -> IonResult<Vec<ModelEntry>> {
 
 pub(crate) fn list_models_sync(root: &DataRoot) -> IonResult<Vec<ModelEntry>> {
     switch::settle_all(root, &models_dir(root)?, switch::settle);
-    model_inventory(root).map(|(_, mut models)| {
+    model_inventory(root).map(|(dir, mut models)| {
         for model in &mut models {
             if model.incomplete.is_none() && !model.downloading {
                 model.context_length =
@@ -797,6 +804,9 @@ pub(crate) fn list_models_sync(root: &DataRoot) -> IonResult<Vec<ModelEntry>> {
                             ))
                         });
             }
+        }
+        for (model, files) in picture_files::find(&dir, &models).into_iter().enumerate() {
+            models[model].picture_files = files;
         }
         models
     })
@@ -867,7 +877,13 @@ fn delete_model_sync(
             "Wait for the active download to finish or cancel before deleting a model.".into(),
         ));
     }
-    let usage = usage_locked(root, path, ion)?;
+    let mut usage = usage_locked(root, path, ion)?;
+    let dir = models_dir(root)?;
+    if usage.serving.is_empty() {
+        switch::settle_all(root, &dir, switch::settle_locked);
+    }
+    let listed = ActiveEngine::discover_all(&dir)?;
+    usage.picture_for = picture_files::needed_by(&dir, Path::new(path), &listed);
     let usage_changed = review != Some(review_token(plan_id, &usage).as_str());
     if !usage.serving.is_empty() {
         // Refused before any file is touched, as a caller without a review
@@ -878,9 +894,6 @@ fn delete_model_sync(
         }
         return refuse_serving(&usage.serving);
     }
-    let dir = models_dir(root)?;
-    switch::settle_all(root, &dir, switch::settle_locked);
-    let listed = ActiveEngine::discover_all(&dir)?;
     let planned = delete_plan::plan(&dir, path, &listed)?;
     let changed: Vec<ReviewChange> = [
         (planned.plan.id != plan_id, ReviewChange::Files),
@@ -927,6 +940,7 @@ fn delete_plan_sync(
     let listed = ActiveEngine::discover_all(&dir)?;
     let mut plan = delete_plan::plan(&dir, path, &listed)?.plan;
     plan.usage = usage_locked(root, path, ion)?;
+    plan.usage.picture_for = picture_files::needed_by(&dir, Path::new(path), &listed);
     plan.review = review_token(&plan.id, &plan.usage);
     Ok(plan)
 }
@@ -935,8 +949,8 @@ fn delete_plan_sync(
 /// nothing does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ModelUsage {
-    /// The presets that load it, as their model or a file their Extra
-    /// arguments name, in store order.
+    /// The presets that load it, as their model, their picture file or a file
+    /// their Extra arguments name, in store order.
     pub presets: Vec<PresetUse>,
     /// Settings' Extra arguments, which every start gets, name a file of it.
     pub settings_extra_args: bool,
@@ -945,6 +959,11 @@ pub struct ModelUsage {
     pub autostart: bool,
     /// Servers running it now. A blocker: the delete waits for their stop.
     pub serving: Vec<ServingUse>,
+    /// It is a picture file: the names of the other listed models that may
+    /// need it, whether a preset says so or not. The delete's plan and the
+    /// delete fill it in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub picture_for: Vec<String>,
 }
 
 /// A preset that loads the model.
@@ -995,6 +1014,10 @@ impl ModelUsage {
         if self.autostart {
             lines.push("auto-start loads it at login".to_string());
         }
+        if !self.picture_for.is_empty() {
+            let models = self.picture_for.join(", ");
+            lines.push(format!("it may be the picture file of {models}"));
+        }
         lines
     }
 }
@@ -1002,8 +1025,9 @@ impl ModelUsage {
 /// The review token of a delete: a SHA-1, in hex, over the file plan's id
 /// and the facts of `usage` that decide what the delete breaks or whether it
 /// may run (which presets load the model and which of them is the default,
-/// Settings, auto-start, and whether a server runs it). Names and pids are
-/// left out, so a rename alone does not ask again.
+/// Settings, auto-start, whether a server runs it, and which models may need
+/// it as their picture file). Preset names and pids are left out, so a rename
+/// alone does not ask again.
 fn review_token(plan_id: &str, usage: &ModelUsage) -> String {
     use sha1::{Digest, Sha1};
     let mut presets: Vec<(&str, bool)> = usage
@@ -1028,6 +1052,9 @@ fn review_token(plan_id: &str, usage: &ModelUsage) -> String {
         u8::from(usage.autostart),
         u8::from(!usage.serving.is_empty()),
     ]);
+    for model in &usage.picture_for {
+        field(model.as_bytes());
+    }
     verify::hex(&hash.finalize())
 }
 
@@ -1095,6 +1122,7 @@ fn usage_with(
         settings_extra_args,
         autostart,
         serving,
+        picture_for: Vec::new(),
     })
 }
 
@@ -1112,9 +1140,11 @@ fn autostart_references_model(
 }
 
 /// Whether a server started from `preset` loads the model at `target`, as
-/// its model or as a file its Extra arguments name.
+/// its model, as its picture file or as a file its Extra arguments name.
 fn preset_loads(preset: &crate::commands::presets::Preset, target: &Path) -> bool {
+    let picture = preset.advanced.as_ref().and_then(|a| a.mmproj.as_deref());
     is_part_of(Path::new(&preset.model_path), target)
+        || picture.is_some_and(|file| is_part_of(Path::new(file), target))
         || extra_args_name(preset.extra_args.as_deref(), target)
 }
 
@@ -2774,7 +2804,8 @@ mod tests {
                     "--alias x -md '{}' --lora-scaled '{}:0.5'",
                     path("draft.gguf"),
                     path("lora.gguf")
-                )
+                ),
+                "advanced": {"mmproj": path("vision.gguf")}
             }]
         });
         let config = root.config_dir().unwrap();
@@ -2782,7 +2813,7 @@ mod tests {
         fs::write(config.join("presets.json"), store.to_string()).unwrap();
         let ion = ManagedModels::default();
         let usage = |name: &str| usage_locked(&root, &path(name), &ion).unwrap();
-        for name in ["main.gguf", "draft.gguf", "lora.gguf"] {
+        for name in ["main.gguf", "draft.gguf", "lora.gguf", "vision.gguf"] {
             assert_eq!(
                 usage(name),
                 ModelUsage {
@@ -2798,7 +2829,11 @@ mod tests {
         }
         assert_eq!(usage("other.gguf"), ModelUsage::default());
         let store = serde_json::from_value(store).unwrap();
-        for (name, loads) in [("draft.gguf", true), ("other.gguf", false)] {
+        for (name, loads) in [
+            ("draft.gguf", true),
+            ("vision.gguf", true),
+            ("other.gguf", false),
+        ] {
             let target = path(name);
             assert_eq!(
                 autostart_references_model(Some("a"), &store, Path::new(&target)),
@@ -3020,6 +3055,7 @@ mod tests {
             settings_extra_args: true,
             autostart: false,
             serving,
+            picture_for: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&usage).unwrap(),
@@ -3561,6 +3597,7 @@ mod tests {
             downloading: true,
             context_length: None,
             kv_cache_bytes_per_token: None,
+            picture_files: None,
         };
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
@@ -3870,7 +3907,7 @@ mod tests {
         }
 
         /// A server serving the model refuses the delete before any file is
-        /// looked at. One that started after the review is a changed review, so
+        /// touched. One that started after the review is a changed review, so
         /// the confirmation shows it; a caller without a review gets the server's
         /// refusal, as before.
         #[test]
@@ -3897,6 +3934,107 @@ mod tests {
             let error = delete(Some(&served.review));
             assert_eq!(error.conflict_kind(), None, "the review saw the server");
             assert!(model.exists());
+        }
+
+        /// A delete refused because a server runs the model leaves another
+        /// model's interrupted update as it is; one that a server does not
+        /// stop puts it right first.
+        #[test]
+        fn a_delete_refused_for_a_server_does_not_settle_an_interrupted_update() {
+            let (dir, root, model, path) = review_root("review-serving-update");
+            let reviewed = preview(&root, &path);
+            let repo = dir.path().join("models").join("repo");
+            let first = interrupted_update(&repo);
+            let record = repo.join(".ion-llm-update.json");
+            let old = with_suffix(&first, ".ion-old");
+            let serving = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
+            let delete = |ion: &ManagedModels, review: Option<&str>| {
+                let _registry = hold_download_registry();
+                delete_model_sync(&root, &path, ion, &reviewed.id, review, false, later())
+                    .unwrap_err()
+            };
+            for review in [Some(reviewed.review.as_str()), None] {
+                delete(&serving, review);
+                assert!(record.exists() && old.exists() && !first.exists());
+            }
+            delete(&ManagedModels::default(), None);
+            assert!(!record.exists() && !old.exists() && first.exists());
+            assert!(model.exists());
+        }
+
+        /// A picture file whose name does not start with "mmproj" is listed, so
+        /// it can be deleted. The review says which models may need it, used or
+        /// not, and is bound to them; a preset or a server that uses it counts
+        /// as for any model; and its model's delete leaves the file.
+        #[test]
+        fn a_picture_file_is_deleted_only_after_a_review_that_names_its_models() {
+            use crate::model_context::picture::fixtures::{model as text, projector};
+            let (_dir, root, model, path) = review_root("review-picture-file");
+            let write = |name: &str, bytes: Vec<u8>| {
+                let file = model.with_file_name(name);
+                fs::write(&file, bytes).unwrap();
+                file.to_string_lossy().into_owned()
+            };
+            let first = write("vl-Q4_K_M.gguf", text(8));
+            let picture = write("vl-mmproj-f16.gguf", projector(8));
+            let entry = |models: &[ModelEntry], path: &str| {
+                let found = models.iter().find(|model| model.path == path).unwrap();
+                found.picture_files.clone()
+            };
+            let listed = list_models_sync(&root).unwrap();
+            let offered = entry(&listed, &first).unwrap();
+            assert_eq!(offered.guess.as_ref(), Some(&picture));
+            assert_eq!(offered.files.len(), 1);
+            assert_eq!(entry(&listed, &picture), None);
+
+            let reviewed = preview(&root, &picture);
+            assert_eq!(reviewed.usage.picture_for, ["vl-Q4_K_M"]);
+            assert_eq!(reviewed.usage.lines().len(), 1);
+            assert!(preview(&root, &path).usage.picture_for.is_empty());
+
+            // Another model that may need it, then a preset that uses it.
+            write("vl-Q8_0.gguf", text(8));
+            let error =
+                delete_reviewed(&root, &picture, &reviewed, Some(&reviewed.review)).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            let two = preview(&root, &picture);
+            assert_eq!(two.usage.picture_for.len(), 2);
+            let store = serde_json::json!({"presets": [{
+                "id": "p", "name": "Pictures", "model_path": first, "host": "127.0.0.1",
+                "port": 8080, "created_at": 0, "advanced": {"mmproj": picture}
+            }]});
+            let presets = root.config_dir().unwrap().join("presets.json");
+            fs::write(presets, store.to_string()).unwrap();
+            let error = delete_reviewed(&root, &picture, &two, Some(&two.review)).unwrap_err();
+            assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+            let used = preview(&root, &picture);
+            assert_eq!(used.usage.presets[0].name, "Pictures");
+
+            let cmd = ["llama-server", "--model", &first, "--mmproj", &picture];
+            let ion = managed(ServerPhase::Ready, &cmd);
+            let served = delete_plan_sync(&root, &picture, &ion, later()).unwrap();
+            assert_eq!(served.usage.serving, [ServingUse::Ion]);
+            {
+                let _registry = hold_download_registry();
+                let (id, review) = (&served.id, Some(served.review.as_str()));
+                let error = delete_model_sync(&root, &picture, &ion, id, review, false, later())
+                    .unwrap_err();
+                assert_eq!(error.conflict_kind(), None, "the review saw the server");
+            }
+            assert!(Path::new(&picture).exists());
+
+            // The model's own delete leaves the picture file.
+            let alone = preview(&root, &first);
+            let removed: Vec<&str> = alone.remove.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(removed, ["vl-Q4_K_M.gguf"]);
+            delete_reviewed(&root, &first, &alone, Some(&alone.review)).unwrap();
+            assert!(Path::new(&picture).exists());
+
+            // The preset's model is gone; it still names the picture file.
+            let orphan = preview(&root, &picture);
+            assert_eq!(orphan.usage.presets.len(), 1);
+            delete_reviewed(&root, &picture, &orphan, Some(&orphan.review)).unwrap();
+            assert!(!Path::new(&picture).exists());
         }
 
         /// Names are not part of the review: a preset renamed since still deletes.
