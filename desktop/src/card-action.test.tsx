@@ -485,8 +485,7 @@ describe("a Settings conflict of an action", () => {
     await renderCard({ card: { kind: "running", owner: "external", rowId: null } });
     await act(async () => write.reject(conflictError));
     await flush();
-    await act(async () => buttonNamed("Use mine")?.click());
-    await flush();
+    await press("Use mine");
     expect(conflictShown()).toBe(false);
     expect(update).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().serverBusy).toBe(false);
