@@ -850,6 +850,12 @@ async fn a_downloaded_picture_file_is_offered_with_the_delete_of_the_last_model(
         let one = row(OTHER);
         assert_eq!(one.plan.picture, None);
         apply_reviewed(&one, Also::default()).unwrap();
+        // Kept at first, it is offered again with a model downloaded later.
+        apply_reviewed(&row(MODEL), Also::default()).unwrap();
+        assert!(exists(&home, name));
+        download(&hub, &home, &RecordingSink::default(), "Q4_K_M", None)
+            .await
+            .unwrap();
         let last = row(MODEL);
         let offer = last.plan.picture.as_ref().unwrap();
         assert!(offer.files[0].path.ends_with(name));

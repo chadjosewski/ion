@@ -459,3 +459,25 @@ fn the_offer_is_in_the_answer_only_when_there_is_one() {
     let answer = serde_json::to_value(place.review(MODEL)).unwrap();
     assert!(answer.get("picture").is_none());
 }
+
+/// The command: what its two boxes take, each on its own. A caller that does
+/// not know the picture file's leaves it out.
+#[test]
+fn the_command_takes_the_picture_file_only_when_told_to() {
+    let _registry = hold_download_registry();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (optional, picture, left) in [
+        (true, None, &["README.md", PICTURE][..]),
+        (true, Some(false), &["README.md", PICTURE]),
+        (false, Some(true), &[]),
+    ] {
+        let place = Place::downloaded("picture-command");
+        let plan = place.review(MODEL);
+        let state = AppState::with_data_root(crate::Extensions::none(), place.root.clone())
+            .with_path_wait(Duration::from_secs(600));
+        let (path, review) = (plan.model, Some(plan.review));
+        let deleted = delete_model(state, path, plan.id, optional, review, picture);
+        runtime.block_on(deleted).unwrap();
+        assert_eq!(place.left(), left, "{optional} {picture:?}");
+    }
+}
