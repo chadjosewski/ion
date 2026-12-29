@@ -35,8 +35,8 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   A key option in Extra arguments replaces ion's key; ion refuses a blank
   `--api-key` value but does not read a key file you name, so that file's
   contents are yours to check.
-- Other web pages cannot read the engine's answers. Both engines answer any
-  page by default; ion names the server's own address as the only one, with
+- From v0.4.0, other web pages cannot read the engine's answers. Both engines
+  answer any page by default; ion names the server's own address as the only one, with
   `--cors-origins` for llama-server and `--allowed-origins` for MLX, on every
   path that starts a server. A browser then withholds the answers from every
   other page, on this computer or elsewhere. Pages you name in **Settings →
