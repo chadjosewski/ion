@@ -13,10 +13,13 @@ All notable changes to ion are recorded here. The format follows
 - **Thinking** and **Thinking limit (tokens)** on Generation (llama.cpp): turn a
   model's thinking on or off, and limit how long it thinks. Left blank, nothing
   changes.
-- A preset in `presets.json` can name the picture file (multimodal projector) of
-  its model, so that clients can send pictures (llama.cpp). ion checks the file
-  before a start, and a delete names the presets that use it. There is no field
-  on the screen yet. See [Picture file](docs/configuration.md#picture-file).
+- **Picture file** on Basics (llama.cpp): the second file (multimodal projector)
+  of a model that can look at pictures, so that clients can send them. The list
+  has the files ion found near the model; ion never chooses one by itself. Home
+  marks the models that have such a file with **Vision**, ion checks the file
+  before a start, Doctor names the presets whose file is missing or refused, and
+  a delete names the presets that use it. See
+  [Picture file](docs/configuration.md#picture-file).
 - **Repeated text** on Runtime (llama.cpp), in place of the unavailable Draft
   model row: can speed up answers that repeat text of the conversation, such as
   code copied with one change. It can slow other answers down and takes some more
