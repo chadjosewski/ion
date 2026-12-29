@@ -1,0 +1,24 @@
+{
+  "status": "choose_picture",
+  "files": [
+    {
+      "path": "mmproj-F16.gguf",
+      "size_bytes": 4096,
+      "bytes_left": 1024,
+      "precision": "F16",
+      "state": "new"
+    },
+    {
+      "path": "vision/mmproj.gguf",
+      "size_bytes": 8192,
+      "bytes_left": 8192,
+      "precision": null,
+      "state": "older"
+    }
+  ],
+  "chosen": "mmproj-F16.gguf",
+  "model_bytes": 8192,
+  "installed": false,
+  "plan_id": "89abcdef0123456789abcdef0123456789abcdef",
+  "changed": true
+}

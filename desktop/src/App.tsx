@@ -227,9 +227,9 @@ export default function App() {
       overall_bytes_total: evt.overall_bytes_total,
     })));
     unlisteners.push(events.onDownloadFinished((evt) =>
-      deliver(evt.request_id, { status: "finished", already_present: evt.already_present, note: evt.note })));
+      deliver(evt.request_id, { status: "finished", already_present: evt.already_present, note: evt.note, picture_file: evt.picture_file })));
     unlisteners.push(events.onDownloadError((evt) => deliver(evt.request_id, { status: "error", error: evt.message })));
-    unlisteners.push(events.onDownloadCancelled((evt) => deliver(evt.request_id, { status: "cancelled" })));
+    unlisteners.push(events.onDownloadCancelled((evt) => deliver(evt.request_id, { status: "cancelled", note: evt.note })));
 
     Promise.all(unlisteners)
       .catch((e) => {

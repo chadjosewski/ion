@@ -40,6 +40,16 @@ pub(super) fn whole_repo_plan_id(
     commit: &str,
     files: &[PlannedFile],
 ) -> String {
+    plan_id(repo_id, target, commit, files.iter())
+}
+
+/// `whole_repo_plan_id` of `files`, which may come from several lists.
+pub(super) fn plan_id<'f, 'a: 'f>(
+    repo_id: &str,
+    target: &Path,
+    commit: &str,
+    files: impl Iterator<Item = &'f PlannedFile<'a>>,
+) -> String {
     use sha1::{Digest as _, Sha1};
     let mut hash = Sha1::new();
     let text = |hash: &mut Sha1, text: &str| {
@@ -49,7 +59,7 @@ pub(super) fn whole_repo_plan_id(
     text(&mut hash, repo_id);
     text(&mut hash, &target.to_string_lossy());
     text(&mut hash, commit);
-    let mut sorted: Vec<&PlannedFile> = files.iter().collect();
+    let mut sorted: Vec<&PlannedFile> = files.collect();
     sorted.sort_by(|a, b| a.repo_path.cmp(b.repo_path));
     for file in sorted {
         text(&mut hash, file.repo_path);

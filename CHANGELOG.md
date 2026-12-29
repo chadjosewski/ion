@@ -24,6 +24,10 @@ All notable changes to ion are recorded here. The format follows
   code copied with one change. It can slow other answers down and takes some more
   memory. Left blank, nothing changes. See
   [Repeated text](docs/configuration.md#repeated-text).
+- A download of one quant of a GGUF model offers the picture file (multimodal
+  projector) when the repository has one for it: with its size, before anything starts, and also later
+  for a model that is already there. Downloading it does not turn pictures on.
+  See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
@@ -36,6 +40,11 @@ All notable changes to ion are recorded here. The format follows
 
 - In Home's server panel, Host and Port on Basics are laid out like the fields
   below them: one line each, with a help button.
+- Once complete, a picture file (multimodal projector) with `mmproj` further in
+  its name, such as `Model.mmproj-f16.gguf`, is no longer listed as a model, as
+  `mmproj-….gguf` never was: no engine can start it. ion therefore no longer
+  offers to delete it. A quant that only such files match is refused; a blank
+  quant filter still downloads every file.
 
 ### Fixed
 

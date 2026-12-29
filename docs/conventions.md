@@ -350,7 +350,10 @@ rules apply to Home and its components.
   sends back still matches: the commit, file count and byte total, and a
   `plan_id` hash of the destination and every file's identity. Otherwise the
   answer is the new plan marked `changed`, and `confirm_all` without a
-  matching plan downloads nothing. A refusal the UI acts on by its kind is a
+  matching plan downloads nothing. A download of one quant that asks for picture
+  files (`picture`) gets `choose_picture` when the repository has some, and
+  sends its choice back with the offer's `plan_id` in the same way; a call
+  without `picture` leaves out those whose name starts with `mmproj`. A refusal the UI acts on by its kind is a
   typed conflict: the error envelope's `details.kind` names it (`paths_busy`,
   `review_changed`, `settings_conflict`), facts about it are sibling keys of
   `details`, and the UI reads them through `src/lib/conflictKind.ts`, never

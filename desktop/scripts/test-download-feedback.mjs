@@ -48,7 +48,7 @@ async function fixture({ llama = false } = {}) {
     useAppStore,
     nextDownloadRequest: 0,
     customRepo: "", selectedRepo: "owner/model", customQuant: "", selectedQuant: "",
-    isLlama: llama, pendingAll: null, cancelling: false, error: null,
+    isLlama: llama, pendingAll: null, pendingPicture: null, cancelling: false, error: null,
     downloadRequest: { current: null }, confirmationRevision: { current: 0 },
     setDownload: useAppStore.getState().setDownload,
     // One Error class for the fixtures, the handlers and errorText, so `instanceof Error` holds.
@@ -60,6 +60,7 @@ async function fixture({ llama = false } = {}) {
     Date,
     setError: (value) => { context.error = value; },
     setPendingAll: (value) => { context.pendingAll = value; },
+    setPendingPicture: (value) => { context.pendingPicture = value; },
     setCancelling: (value) => { context.cancelling = value; },
     setTimeout: (fn) => { queueMicrotask(fn); return 0; },
     api: {

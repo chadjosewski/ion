@@ -5,9 +5,12 @@ import downloadCancelled from "../../golden/events/download-cancelled.json";
 import downloadError from "../../golden/events/download-error.json";
 import downloadFinished from "../../golden/events/download-finished.json";
 import downloadOutcomeCancelled from "../../golden/events/download-outcome.cancelled.json";
+import downloadOutcomeCancelledPicture from "../../golden/events/download-outcome.cancelled.picture.json";
+import downloadOutcomeChoosePicture from "../../golden/events/download-outcome.choose-picture.json";
 import downloadOutcomeConfirmAll from "../../golden/events/download-outcome.confirm-all.json";
 import downloadOutcomeConfirmAllChanged from "../../golden/events/download-outcome.confirm-all.changed.json";
 import downloadOutcomeFinished from "../../golden/events/download-outcome.finished.json";
+import downloadOutcomeFinishedPicture from "../../golden/events/download-outcome.finished.picture.json";
 import downloadProgress from "../../golden/events/download-progress.json";
 import downloadStarted from "../../golden/events/download-started.json";
 import downloadState from "../../golden/events/download-state.json";
@@ -54,6 +57,9 @@ const goldens: Record<keyof typeof literals, unknown> = {
   downloadOutcomeConfirmAll,
   downloadOutcomeConfirmAllChanged,
   downloadOutcomeCancelled,
+  downloadOutcomeChoosePicture,
+  downloadOutcomeFinishedPicture,
+  downloadOutcomeCancelledPicture,
   downloadState,
   staleStopError,
 };

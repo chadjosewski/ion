@@ -176,6 +176,13 @@ impl IonError {
         }
         self
     }
+    /// The same failure, with `lead` before its message.
+    pub(crate) fn led_by(mut self, lead: &str) -> Self {
+        if let Self::Failure(failure) = &mut self {
+            failure.message = format!("{lead} {}", failure.message);
+        }
+        self
+    }
     /// The same prefix-free message used by IPC and download events.
     pub(crate) fn detail(&self) -> String {
         self.to_string()
