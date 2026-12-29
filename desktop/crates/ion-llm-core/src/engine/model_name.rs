@@ -7,6 +7,7 @@ use super::launch::{EnvChange, Resolved};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Decision, Finding};
 use serde::{Deserialize, Deserializer};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The field as `RecordedPreset` and the desktop name it.
@@ -86,24 +87,43 @@ pub(crate) async fn validate(
     Err(Decision::refuse(text.clone()).with_finding(Finding::new(FIELD, text)))
 }
 
-/// Whether llama-server takes a model name from the `config.ini` at `file`:
-/// under any of the option's names, above the first section or in `[*]` or
-/// `[default]`.
+/// Whether llama-server takes a model name from the `config.ini` at `file`.
 fn names_the_model(file: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(file) else {
-        return false;
-    };
-    let mut applies = true;
-    String::from_utf8_lossy(&bytes).lines().any(|line| {
-        let line = line.trim();
-        if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            applies = matches!(section.trim(), "*" | "default");
+    std::fs::read(file).is_ok_and(|bytes| holds_a_name(&String::from_utf8_lossy(&bytes)))
+}
+
+/// Reads a `config.ini` by llama.cpp's rules. The lines above the first
+/// section belong to `[default]`; it and `[*]` each apply. A section's name
+/// runs to the first `]`, and a section given again starts empty. A value ends
+/// at `;` or `#`. A line in any other form makes the engine stop, so it does
+/// not matter how that one is read.
+fn holds_a_name(text: &str) -> bool {
+    const BLANKS: [char; 2] = [' ', '\t'];
+    let mut section = "default";
+    let mut sections: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
+    for line in text.split(['\r', '\n']) {
+        if let Some((name, _)) = line.strip_prefix('[').and_then(|l| l.split_once(']')) {
+            section = name.trim_start_matches(BLANKS);
+            sections.remove(section);
+        } else if let Some((key, value)) = line.split_once('=') {
+            let value = value.split([';', '#']).next().unwrap_or_default();
+            sections
+                .entry(section)
+                .or_default()
+                .insert(key.trim_end_matches(BLANKS), value);
         }
-        applies
-            && line.split_once('=').is_some_and(|(key, value)| {
-                matches!(key.trim(), "alias" | "a" | VARIABLE) && !value.trim().is_empty()
-            })
-    })
+    }
+    ["default", "*"]
+        .iter()
+        .filter_map(|section| sections.get(section))
+        // The engine applies a section's keys in letter order, so of the
+        // option's three names the last one there counts, even when blank.
+        .filter_map(|keys| {
+            ["alias", "a", VARIABLE]
+                .iter()
+                .find_map(|key| keys.get(key))
+        })
+        .any(|names| names.split(',').any(|name| !name.trim().is_empty()))
 }
 
 #[cfg(test)]
@@ -209,14 +229,9 @@ mod tests {
         );
     }
 
+    /// Each text as llama-server b12110 reads it.
     #[test]
     fn a_config_ini_names_the_model_where_the_engine_reads_one() {
-        let dir = TempDir::new("model-name-ini");
-        let file = dir.path().join("config.ini");
-        let names = |text: &str| {
-            std::fs::write(&file, text).unwrap();
-            names_the_model(&file)
-        };
         for text in [
             "alias = other",
             "alias=other\r\n",
@@ -224,8 +239,20 @@ mod tests {
             "LLAMA_ARG_ALIAS = other",
             "ctx-size = 512\n[*]\nalias = other",
             "[m]\nctx-size = 1\n[default]\nalias = other",
+            // A comment after the value, or after a section's name.
+            "alias = other ; note",
+            "alias = other#note",
+            "[m]\nctx-size = 1\n[*] ; every model\nalias = other",
+            // Any line ending, and blanks before a section's name.
+            "ctx-size = 512\ralias = other\r",
+            "[ *]\nalias = other",
+            // The last value of one key counts, and `alias` over `a`.
+            "alias =\nalias = other",
+            "alias = other\na =",
+            // Each of the two sections adds its own.
+            "alias = other\n[*]\nalias =",
         ] {
-            assert!(names(text), "{text:?}");
+            assert!(holds_a_name(text), "{text:?}");
         }
         for text in [
             "",
@@ -235,9 +262,23 @@ mod tests {
             "ctx-size = 512",
             "[m]\nalias = other",
             "model-alias = other",
+            "alias = ; none",
+            "alias =#none",
+            "alias = , ,",
+            "[m] ; my coder model\nalias = other",
+            "[m] ; [*]\nalias = other",
+            "[m;x]\nalias = other",
+            "[* ]\nalias = other",
+            "alias = other\nalias =",
+            "alias =\na = other",
+            "a =\nLLAMA_ARG_ALIAS = other",
+            // A section given again starts empty.
+            "[*]\nalias = other\n[*]\nctx-size = 512",
+            "alias = other\n[default]\nctx-size = 512",
         ] {
-            assert!(!names(text), "{text:?}");
+            assert!(!holds_a_name(text), "{text:?}");
         }
+        let dir = TempDir::new("model-name-ini");
         assert!(!names_the_model(&dir.path().join("absent.ini")));
     }
 }
