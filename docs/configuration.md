@@ -264,7 +264,7 @@ llama.cpp b12110.
   as before, also when a projector lies beside the model.
 - The list has the files ion found near the model that may belong to it, with
   **(best guess)** at the one that fits best by its name, its place and its
-  precision. **None** is the default. **Another file…** takes the full path of
+  precision. **None** is the default. **Path** beside it takes the full path of
   any other file, and **List** goes back.
 - A saved file that is gone or refused stays in the field until another one,
   **None** or **Reset** is chosen. The reason shows beside it once a check or a
