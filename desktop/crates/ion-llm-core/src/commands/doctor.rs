@@ -984,7 +984,7 @@ fn check_models(root: &DataRoot, app_settings: Option<&settings::Settings>) -> V
     // A presets file that cannot be read has its own line in Storage.
     #[cfg(not(target_os = "macos"))]
     if let Ok(store) = presets::list_presets_readonly(root) {
-        // An engine without a readable option list has its own line.
+        // Without a readable option list this conflict is not looked for.
         let options = |settings: &settings::Settings| {
             let engine = resolve_server(root, settings).ok()?;
             crate::engine::llamacpp::advanced_catalog(&engine.path).ok()
