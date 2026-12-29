@@ -61,6 +61,19 @@ pub struct AdvancedOptions {
     pub tensor_split: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_gpu: Option<i32>,
+    /// The model name clients see. Blank is no name.
+    #[serde(
+        default,
+        deserialize_with = "super::model_name::given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model_alias: Option<String>,
+    /// Whether the model thinks before it answers: "on" or "off".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// The most tokens it may think for; -1 is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_budget: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -111,7 +124,8 @@ fn detail(help: &str, flag: &str) -> AdvancedDetail {
         .split('(')
         .skip(1)
         .filter_map(|part| {
-            let parenthesis = part.split_once(')')?.0;
+            // A remark in parentheses of its own may follow the value.
+            let parenthesis = part.split_once(')').map_or(part, |(inside, _)| inside);
             let value = parenthesis
                 .strip_prefix("default:")
                 .or_else(|| {
@@ -203,6 +217,9 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("kv_unified_per_slot", "--kv-unified-per-slot"),
     ("split_mode", "--split-mode"),
     ("cpu_moe", "--cpu-moe"),
+    ("model_alias", "--alias"),
+    ("reasoning", "--reasoning"),
+    ("reasoning_budget", "--reasoning-budget"),
 ];
 
 fn invalid(field: &str, message: &str) -> IonError {
@@ -266,7 +283,7 @@ impl Catalog {
             let mut values = Vec::new();
             match key {
                 "flash_attention" if spec.arity == 0 => values.push("on".into()),
-                "flash_attention" => {
+                "flash_attention" | "reasoning" => {
                     if let Some(hint) = lines
                         .first()
                         .and_then(|l| definition(l))
@@ -303,6 +320,18 @@ impl Catalog {
                         collecting = text.trim_end().ends_with(',');
                     }
                 }
+                // llama-server builds without --reasoning take only -1 and 0 as the limit,
+                // and say so: "currently only one of: -1 for ..., or 0 to ... (default: -1)".
+                "reasoning_budget" => {
+                    let text = detail(help, flag).description;
+                    if let Some((_, list)) = text.split_once("only one of:") {
+                        values.extend(
+                            list.split_whitespace()
+                                .filter(|word| word.parse::<i32>().is_ok())
+                                .map(String::from),
+                        );
+                    }
+                }
                 "cpu_moe" => values.push("true".into()),
                 "split_mode" => {
                     if let Some(hint) = lines
@@ -333,7 +362,12 @@ impl Catalog {
             }
             if matches!(
                 key,
-                "flash_attention" | "cache_type_k" | "cache_type_v" | "load_mode" | "split_mode"
+                "flash_attention"
+                    | "cache_type_k"
+                    | "cache_type_v"
+                    | "load_mode"
+                    | "split_mode"
+                    | "reasoning"
             ) && values.is_empty()
             {
                 continue;
@@ -876,6 +910,21 @@ impl AdvancedOptions {
         }
         if let Some(value) = self.kv_unified_per_slot {
             add("kv_unified_per_slot", value.to_string(), true)?;
+        }
+        if let Some(name) = &self.model_alias {
+            super::model_name::check(name).map_err(|why| invalid("model_alias", why))?;
+            add("model_alias", name.clone(), true)?;
+        }
+        if let Some(choice) = &self.reasoning {
+            add("reasoning", choice.clone(), true)?;
+            for (source, list) in ["Settings", "this launch"].into_iter().zip(extras) {
+                if super::thinking::switched(catalog.llama_grammar.as_deref(), list) {
+                    return Err(invalid("reasoning", &format!("is also set by enable_thinking in --chat-template-kwargs in Extra arguments in {source}, which the engine would follow instead. Remove one of the settings.")));
+                }
+            }
+        }
+        if let Some(limit) = self.reasoning_budget {
+            add("reasoning_budget", limit.to_string(), limit >= -1)?;
         }
         if let Some(grammar) = &catalog.llama_grammar {
             let ordered = words
@@ -1515,6 +1564,14 @@ mod tests {
             super::detail("--temp N  Value (default: 1) (default: 2)", "--temp").server_default,
             None
         );
+        for (value, default) in [
+            ("'auto' (from the template)", Some("auto")),
+            ("model dependent (see below)", None),
+        ] {
+            let help = format!("--temp N  Value (default: {value})");
+            let found = super::detail(&help, "--temp").server_default;
+            assert_eq!(found.as_deref(), default, "{value}");
+        }
     }
 
     use super::*;
@@ -1719,7 +1776,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 23);
+        assert_eq!(catalog.fields.len(), 26);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
@@ -1730,6 +1787,12 @@ mod tests {
         assert_eq!(
             catalog.fields["flash_attention"].values,
             ["on", "off", "auto"]
+        );
+        assert_eq!(catalog.fields["reasoning"].values, ["on", "off", "auto"]);
+        assert_eq!(
+            ["reasoning", "reasoning_budget"]
+                .map(|key| catalog.details[key].server_default.as_deref()),
+            [Some("auto"), Some("-1")]
         );
         let options:AdvancedOptions=serde_json::from_value(serde_json::json!({
             "batch_size":640,"ubatch_size":128,"flash_attention":"off","cache_type_k":"q8_0","cache_type_v":"f16",
@@ -1831,6 +1894,223 @@ mod tests {
         }
         let alias = vec!["--alias".into(), "--temp".into()];
         assert!(opts.words(&catalog, [&alias, &[]]).is_ok());
+    }
+
+    #[test]
+    fn a_model_name_reaches_the_engine_as_one_word_and_is_refused_twice_or_as_a_list() {
+        let catalog = llama_catalog(HELP);
+        let named = |name: &str| AdvancedOptions {
+            model_alias: Some(name.into()),
+            ..Default::default()
+        };
+        for name in [r#"Llama "3.3" 70B"#, "org/model", "-m", "--temp"] {
+            assert_eq!(
+                named(name).words(&catalog, [&[], &[]]).unwrap(),
+                ["--alias", name]
+            );
+        }
+        let refusal = |name: &str| {
+            let error = named(name).words(&catalog, [&[], &[]]).unwrap_err();
+            error.to_string()
+        };
+        assert!(refusal("a,b").contains("model_alias holds a comma"));
+        assert!(refusal("a\0b").contains("model_alias holds a null character"));
+        for flag in ["--alias", "-a", "--alias=x", "-a=x"] {
+            let extra = vec![flag.to_string(), "x".into()];
+            for (lists, source) in [
+                ([extra.as_slice(), &[][..]], "Settings"),
+                ([&[][..], extra.as_slice()], "this launch"),
+            ] {
+                let error = named("x").words(&catalog, lists).unwrap_err().to_string();
+                assert!(
+                    error.contains("model_alias") && error.contains(source),
+                    "{flag}: {error}"
+                );
+            }
+        }
+        // The value of another option is not the option.
+        let value = vec!["--reverse-prompt".to_string(), "--alias".into()];
+        assert!(named("x").words(&catalog, [&value, &[]]).is_ok());
+        let without = llama_catalog("--temp N  Temperature\n");
+        assert!(!without.fields.contains_key("model_alias"));
+        assert!(named("x").words(&without, [&[], &[]]).is_err());
+    }
+
+    fn thinking(value: serde_json::Value) -> AdvancedOptions {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn thinking_and_its_limit_reach_the_engine_only_when_set_and_only_as_it_takes_them() {
+        let catalog = llama_catalog(HELP);
+        let words = |value| thinking(value).words(&catalog, [&[], &[]]);
+        for (set, expected) in [
+            (serde_json::json!({}), &[][..]),
+            (
+                serde_json::json!({"reasoning": "off"}),
+                &["--reasoning", "off"],
+            ),
+            (
+                serde_json::json!({"reasoning": "on", "reasoning_budget": 0}),
+                &["--reasoning", "on", "--reasoning-budget", "0"],
+            ),
+            (
+                serde_json::json!({"reasoning_budget": -1}),
+                &["--reasoning-budget", "-1"],
+            ),
+            (
+                serde_json::json!({"reasoning_budget": i32::MAX}),
+                &["--reasoning-budget", "2147483647"],
+            ),
+        ] {
+            // What is stored is what was set, so an older file stays as it is.
+            assert_eq!(serde_json::to_value(thinking(set.clone())).unwrap(), set);
+            assert_eq!(words(set.clone()).unwrap(), expected, "{set}");
+        }
+        for (refused, key) in [
+            (
+                serde_json::json!({"reasoning_budget": -2}),
+                "reasoning_budget",
+            ),
+            (serde_json::json!({"reasoning": "ON"}), "reasoning"),
+            (serde_json::json!({"reasoning": ""}), "reasoning"),
+        ] {
+            let error = words(refused).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{key} has an unsupported")),
+                "{error}"
+            );
+        }
+        for not_whole in [serde_json::json!(5.7), serde_json::json!(2147483648u64)] {
+            let read = serde_json::from_value::<AdvancedOptions>(
+                serde_json::json!({ "reasoning_budget": not_whole }),
+            );
+            assert!(read.is_err());
+        }
+        // Each needs its own option of the build, and Thinking a build that says on and off.
+        let limit_only = llama_catalog("--reasoning-budget N  limit\n--reasoning MODE  mode\n");
+        assert!(thinking(serde_json::json!({"reasoning_budget": 5}))
+            .words(&limit_only, [&[], &[]])
+            .is_ok());
+        assert!(thinking(serde_json::json!({"reasoning": "on"}))
+            .words(&limit_only, [&[], &[]])
+            .is_err());
+        assert!(!limit_only.fields.contains_key("reasoning"));
+    }
+
+    /// The limit as llama-server b5904 to b8286 list it, wrapped as they wrap it.
+    const EARLY_LIMIT_HELP: &str = r#"----- common params -----
+
+--reasoning-format FORMAT               controls whether thought tags are allowed; one of:
+                                        - none: leaves thoughts unparsed in `message.content`
+--reasoning-budget N                    controls the amount of thinking allowed; currently only one of: -1 for
+                                        unrestricted thinking budget, or 0 to disable thinking (default: -1)
+                                        (env: LLAMA_ARG_THINK_BUDGET)
+--chat-template JINJA_TEMPLATE          set custom jinja chat template (default: template taken from model's
+                                        metadata)
+"#;
+
+    #[test]
+    fn a_build_that_takes_only_two_limits_is_given_no_other() {
+        let early = llama_catalog(EARLY_LIMIT_HELP);
+        assert!(!early.fields.contains_key("reasoning"));
+        assert_eq!(
+            early.clone().public_fields()["reasoning_budget"],
+            ["-1", "0"]
+        );
+        assert_eq!(
+            early.details["reasoning_budget"].server_default.as_deref(),
+            Some("-1")
+        );
+        // A build that takes any limit names no values.
+        let current = llama_catalog(HELP);
+        assert!(current.clone().public_fields()["reasoning_budget"].is_empty());
+        for (limit, early_takes_it) in [(-1, true), (0, true), (1, false), (20, false)] {
+            let options = thinking(serde_json::json!({ "reasoning_budget": limit }));
+            let passed = ["--reasoning-budget".to_string(), limit.to_string()];
+            assert_eq!(options.words(&current, [&[], &[]]).unwrap(), passed);
+            match options.words(&early, [&[], &[]]) {
+                Ok(words) => assert!(early_takes_it && words == passed, "{limit}: {words:?}"),
+                Err(error) => assert!(
+                    !early_takes_it
+                        && error
+                            .to_string()
+                            .contains("reasoning_budget has an unsupported value"),
+                    "{limit}: {error}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn thinking_and_its_limit_are_refused_beside_the_same_option_in_extra_arguments() {
+        let catalog = llama_catalog(HELP);
+        let choice = thinking(serde_json::json!({"reasoning": "on"}));
+        let limit = thinking(serde_json::json!({"reasoning_budget": 20}));
+        let kwargs = r#"{"a":1,"enable_thinking":true}"#;
+        let lists = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for (options, key, extra) in [
+            (&choice, "reasoning", lists(&["--reasoning", "on"])),
+            (&choice, "reasoning", lists(&["-rea", "off"])),
+            (&choice, "reasoning", lists(&["--reasoning=off"])),
+            (&choice, "reasoning", lists(&["-rea=off"])),
+            (
+                &choice,
+                "reasoning",
+                lists(&["--chat-template-kwargs", kwargs]),
+            ),
+            (
+                &choice,
+                "reasoning",
+                lists(&["--temp", "1", "--chat_template_kwargs", kwargs]),
+            ),
+            (
+                &limit,
+                "reasoning_budget",
+                lists(&["--reasoning-budget", "5"]),
+            ),
+            (
+                &limit,
+                "reasoning_budget",
+                lists(&["--reasoning_budget", "5"]),
+            ),
+            (&limit, "reasoning_budget", lists(&["--reasoning-budget=5"])),
+        ] {
+            for (lists, source) in [
+                ([extra.as_slice(), &[][..]], "Settings"),
+                ([&[][..], extra.as_slice()], "this launch"),
+            ] {
+                let error = options.words(&catalog, lists).unwrap_err().to_string();
+                assert!(
+                    error.contains(&format!("Advanced option {key} "))
+                        && error.contains(&format!("in Extra arguments in {source}")),
+                    "{extra:?}: {error}"
+                );
+            }
+        }
+        // Each stands beside the other's option, their neighbours, and a value that only looks like one.
+        let neighbours = [
+            &["--reasoning-effort", "low", "--reasoning-format", "none"][..],
+            &["--reasoning-budget-message", "Time is up."],
+            &["--chat-template-kwargs", r#"{"a":1}"#],
+            &["--alias", "--reasoning"],
+            &["--alias", kwargs],
+        ];
+        for extra in neighbours {
+            for options in [&choice, &limit] {
+                assert!(
+                    options.words(&catalog, [&lists(extra), &[]]).is_ok(),
+                    "{extra:?}"
+                );
+            }
+        }
+        for (options, extra) in [
+            (&limit, lists(&["-rea", "off"])),
+            (&limit, lists(&["--chat-template-kwargs", kwargs])),
+            (&choice, lists(&["--reasoning-budget", "5"])),
+        ] {
+            assert!(options.words(&catalog, [&extra, &[]]).is_ok(), "{extra:?}");
+        }
     }
 
     #[test]

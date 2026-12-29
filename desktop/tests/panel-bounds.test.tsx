@@ -1,17 +1,21 @@
 // @vitest-environment jsdom
 // The server panel's bounded parts, as rendered: one notice slot above the tabs, Fit check's
-// one-at-a-time notices and decisions, the paged lists of a decision panel, and the whole text of
-// a cut text on keyboard focus. jsdom lays nothing out, so these check structure and reach, not
+// one-at-a-time notices and decisions, the paged lists of a decision panel, Basics' and Generation's
+// one-line rows and texts, and the whole text of a cut text on keyboard focus. jsdom lays nothing out, so these check structure and reach, not
 // pixel fit; the fit is measured in a browser against Home's TOP_ROW_MIN.
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ControlGroup, Decision, DecisionAction, ExtensionValues, StopReason } from "../src/api/tauri";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, type AdvancedOptions, type ControlGroup, type Decision, type DecisionAction, type ExtensionValues, type LaunchCheck, type ServerConfig, type StopReason } from "../src/api/tauri";
+import { GenerationFields } from "../src/components/AdvancedOptionsFields";
 import { DecisionPanel, RestartPreview, StopReasonPanel } from "../src/components/DecisionPanel";
 import { ExtensionControlsView } from "../src/components/ExtensionControls";
-import { CONTROLS_PANEL, defaultSavedNotice, NOTICE_RANK, TopCardView, type Notice } from "../src/components/home/TopCard";
+import { CONTROLS_PANEL, defaultSavedNotice, NOTICE_RANK, TopCardContainer, TopCardView, type Notice } from "../src/components/home/TopCard";
 import { FullText } from "../src/components/ui/FullText";
+import type { CheckQueue } from "../src/lib/checkQueue";
+import type { TopCard } from "../src/lib/homeModel";
 import type { RowView } from "../src/lib/rowState";
+import { useAppStore } from "../src/store/appStore";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null) }));
@@ -392,4 +396,193 @@ it("keeps the launch policy controls shown while an edit in them takes the card'
   await render(shownCard(refusal()));
   expect(controlsShown()).toBe(true);
   expect(document.activeElement?.id).toBe("ctl");
+});
+
+/** Everything on a tab that is neither a field row nor a text held to one line, by its text ("<tag>"
+ *  without one). A row counts as one line, as index.css lays it out, except a box that takes a
+ *  line of its own below the control (data-field-block): what is in it is looked at too. */
+const others = (el: Element): string[] => {
+  if (el.matches(".sr-only, [data-full-text].truncate")) return [];
+  if (el.matches("[data-field-row]")) return [...el.querySelectorAll("[data-field-block]")].flatMap(others);
+  const ownText = [...el.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent!.trim() !== "");
+  return ownText || el.children.length === 0 ? [el.textContent!.trim() || `<${el.localName}>`] : [...el.children].flatMap(others);
+};
+
+describe("Basics in its worst state", () => {
+  // Each field row is one line, and every text beside, over or under the rows is one line too, so
+  // the tab's height does not follow what a launch policy or a saved value says. Measured in a
+  // browser at the panel's narrowest, where every row is a line of its own, that leaves room for one
+  // row more than llama.cpp's seven, in windows 696 and 978 px high; a second needs a new measurement.
+  // MLX has three rows and room for two more.
+  const MOST_ROWS = { llamacpp: 8, mlx: 5 };
+  /** Longer than any line of the panel holds. */
+  const long = (field: string) => `${field}: ${"the policy explains why it does not accept this value. ".repeat(8).trim()}`;
+  const FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args", "advanced/model_alias"];
+  const config: ServerConfig = { model_path: "/m/a", host: "0.0.0.0", port: 8080, ctx_size: 4096, n_gpu_layers: 9, threads: 8, extra_args: "--alias 'a b'", advanced: { model_alias: "short" }, extensions: {} };
+  const RESPLIT = "Start reads this saved value differently now. It passes: [--alias] [a b] Split at whitespace alone, as ion used to, they were: [--alias] ['a] [b'] Edit them if the old words are what you meant.";
+
+  let spies: { mockRestore(): void }[] = [];
+  beforeEach(() => {
+    useAppStore.setState(useAppStore.getInitialState(), true);
+    // Every text counts as cut short: jsdom lays nothing out.
+    spies = [
+      vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(300),
+      vi.spyOn(api, "listControls").mockResolvedValue([]),
+      vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue({ model_alias: [] }),
+      vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({}),
+      vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: { now: ["--alias", "a b"], before: ["--alias", "'a", "b'"] } }),
+    ];
+  });
+  afterEach(async () => {
+    await act(async () => { useAppStore.setState(useAppStore.getInitialState(), true); });
+    for (const spy of spies) spy.mockRestore();
+  });
+
+  /** Renders Basics with every field marked; `transient` draws the marks as notes, not as errors. */
+  async function renderBasics(engine: "llamacpp" | "mlx", running: boolean, transient = false): Promise<HTMLElement> {
+    const check: LaunchCheck = { ...refusal({ transient }), findings: FIELDS.map((field) => ({ ...finding(0), field, text: long(field) })) };
+    const queue: CheckQueue = {
+      setConfigs() {}, setRevision() {}, revision: () => "r1", recheck() {}, hold() {}, idle: async () => {},
+      answer: (id) => (id === "top" ? { check, error: null, revision: "r1", transientSince: transient ? Date.now() : null, checkedAt: 1 } : null),
+      pending: () => false, subscribe: () => () => {}, stop() {},
+    };
+    const card: TopCard = running
+      ? { kind: "running", owner: "managed", rowId: "setup:p1", config, setupName: "Long context" }
+      : { kind: "config", rowId: "setup:p1", config, label: "Selected", setupName: "Long context" };
+    useAppStore.setState({ platform: { os: engine === "mlx" ? "macos" : "windows", engine } });
+    if (running) useAppStore.setState({ server: { id: 3, phase: "ready", pid: 42, stop_error: null, config } });
+    await render(<TopCardContainer card={card} queue={queue} signIn={null} signInConfig={null} tab="basics"
+      onConfigChange={() => {}} onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    return container.querySelector<HTMLElement>('[data-tab="basics"]')!;
+  }
+
+  /** Those others, all ion's own words, so their height is known and was measured. */
+  const KNOWN = {
+    llamacpp: ["Connection · needs restart", "This host can listen beyond this computer. Starting requires confirmation and an engine API key.", "llama.cpp options · needs restart"],
+    mlx: ["Connection · needs restart", "MLX can serve only on this computer. Choose a loopback host such as 127.0.0.1.",
+      "Local access: Chat clients on this Mac can connect to MLX. Connections from other computers are not supported because MLX has no incoming API-key authentication. Hugging Face tokens authorize model downloads; they do not protect this server.",
+      "MLX options · needs restart"],
+  };
+
+  it.each([
+    ["llamacpp", false, false], ["llamacpp", false, true], ["llamacpp", true, false],
+    ["mlx", false, false], ["mlx", false, true], ["mlx", true, false],
+  ] as const)("holds every row and text to one line (%s, running: %s, notes: %s)", async (engine, running, transient) => {
+    const basics = await renderBasics(engine, running, transient);
+    // The state is the worst one: every mark this engine has a place for, the warning and the host's.
+    const shown = engine === "mlx" ? ["model_path", "host", "port", "extra_args"] : FIELDS;
+    for (const field of shown) expect(basics.textContent).toContain(long(field));
+    expect(basics.textContent).toContain("Start reads this saved value differently now.");
+    expect(basics.querySelector("[role=note]")).not.toBeNull();
+
+    expect(others(basics)).toEqual(KNOWN[engine]);
+    const controls = all<HTMLElement>("input,select,textarea", basics);
+    expect(controls.filter((control) => !control.closest("[data-field-row]")).map((control) => control.id)).toEqual([]);
+    const rows = all("[data-field-row]", basics);
+    expect(rows.slice(0, 3).map((row) => row.querySelector("label")!.textContent)).toEqual(["Host", "Port", engine === "mlx" ? "Extra arguments" : "Model name"]);
+    expect(rows.length).toBeLessThanOrEqual(MOST_ROWS[engine]);
+  });
+
+  it.each([[false, "an error"], [true, "a note"]] as const)("draws the marks of Host, Port and Model name alike (notes: %s), as %s", async (transient) => {
+    const basics = await renderBasics("llamacpp", false, transient);
+    for (const [field, id] of [["host", "top-card-host"], ["port", "top-card-port"], ["advanced/model_alias", "advanced-model_alias"]]) {
+      const input = basics.querySelector<HTMLInputElement>(`#${id}`)!;
+      const message = [...input.parentElement!.children].find((el) => el !== input && el.textContent === long(field))!;
+      // An error takes the place of the override source (index.css); a note stands beside it.
+      expect([field, input.getAttribute("aria-invalid"), message.hasAttribute("data-field-alert")]).toEqual([field, String(!transient), !transient]);
+      expect(message.className).toContain(transient ? "text-zinc-400" : "text-rose-400");
+      expect([field, input.className.includes("border-rose-500/50")]).toEqual([field, !transient]);
+      // Beside a note the value and the note get more of the line; otherwise the rows line up with those below.
+      expect([field, input.parentElement!.className.includes("flex-[3_1_0%]")]).toEqual([field, transient]);
+    }
+  });
+
+  it("gives the Host value a line of its own, and its whole text as a tooltip", async () => {
+    const basics = await renderBasics("llamacpp", false, true);
+    const input = basics.querySelector<HTMLInputElement>("#top-card-host")!;
+    // jsdom has no widths: with the wider control beside a note (above), this is what gives the value
+    // its room, which a browser run measures.
+    expect(input.closest("[data-field-row]")!.parentElement!.className).not.toContain("grid-cols");
+    expect(input.title).toBe("0.0.0.0");
+  });
+
+  it("does not let Host or Port be edited while the card is locked", async () => {
+    const basics = await renderBasics("llamacpp", false);
+    const disabled = () => ["host", "port"].map((field) => basics.querySelector<HTMLInputElement>(`#top-card-${field}`)!.disabled);
+    expect(disabled()).toEqual([false, false]);
+    await act(async () => { useAppStore.setState({ serverBusy: true }); });
+    expect(disabled()).toEqual([true, true]);
+  });
+
+  it.each(["llamacpp", "mlx"] as const)("shows each held text whole on keyboard focus, and reads a field's with its field (%s)", async (engine) => {
+    const basics = await renderBasics(engine, false);
+    const held = all<HTMLElement>("[data-full-text]", basics);
+    const note = "Blank fields use the defaults from Settings. Saved with setups.";
+    for (const text of [long("model_path"), long("host"), long("port"), RESPLIT, ...(engine === "mlx" ? [] : [note])]) {
+      const box = held.find((el) => el.title === text)!;
+      expect([text, box?.tabIndex]).toEqual([text, 0]);
+      await act(async () => { box.focus(); });
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(text);
+      await act(async () => { box.blur(); });
+    }
+    for (const field of ["host", "port"]) {
+      const input = basics.querySelector(`#top-card-${field}`)!;
+      const described = input.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!);
+      expect(described.map((el) => el.textContent)).toEqual(expect.arrayContaining([long(field), "Override source: this launch"]));
+      // Only the text's own tooltip: a second one on the box around it would lie over it.
+      expect(described.map((el) => el.title)).not.toContain(long(field));
+      expect(input.closest("[data-field-row]")!.querySelector(`button[aria-label^="Help: "]`)).not.toBeNull();
+    }
+  });
+});
+
+describe("Generation in its worst state", () => {
+  // As on Basics, each field row is one line. Measured in a browser with the panel at its narrowest,
+  // where every row is a line of its own, llama.cpp's twelve leave room for three more in a window
+  // 696 px high and in one 978 px high; a fourth needs a new measurement.
+  const MOST_ROWS = 15;
+  const KEYS = [
+    "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty", "seed", "max_tokens", "stop_strings",
+  ];
+  const long = "The engine explains this option at length. ".repeat(12).trim();
+  const values: AdvancedOptions = {
+    temperature: 1, top_p: 0.5, top_k: 5, min_p: 0.1, repeat_penalty: 1.1, presence_penalty: 0.1, frequency_penalty: 0.1,
+    seed: 1, max_tokens: 100, stop_strings: ["a", "b", "c"], reasoning: "off", reasoning_budget: 20,
+  };
+  const NOTE = "Unused with Off, unless a model thinks anyway.";
+
+  afterEach(() => { vi.restoreAllMocks(); });
+  async function renderGeneration(limit: number, unsupported: string[] = []): Promise<HTMLElement> {
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(300);
+    const keys = [...KEYS, "reasoning", "reasoning_budget"].filter((key) => !unsupported.includes(key));
+    vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue(Object.fromEntries(keys.map((key) => [key, []])));
+    vi.spyOn(api, "getAdvancedDetails").mockResolvedValue(Object.fromEntries(keys.map((key) => [key, { description: long, server_default: long, source: "engine_default", needs_restart: true }])));
+    await render(<GenerationFields llama value={{ ...values, reasoning_budget: limit }} onChange={() => {}} onValidity={() => {}} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    return container;
+  }
+
+  it.each([["a note beside the limit", 20], ["an error there", -2]] as const)("holds every row to one line (%s)", async (_, limit) => {
+    const tab = await renderGeneration(limit, ["min_p"]);
+    const rows = all("[data-field-row]", tab);
+    expect(rows.slice(-2).map((row) => row.querySelector("label")!.textContent)).toEqual(["Thinking", "Thinking limit (tokens)"]);
+    expect(rows.length).toBeLessThanOrEqual(MOST_ROWS);
+    expect(all("input,select,textarea", tab).filter((control) => !control.closest("[data-field-row]"))).toEqual([]);
+    expect(others(tab)).toEqual([
+      "This setup contains options the current engine cannot use. Clear unsupported overrides",
+      "Generation · needs restartServer defaults; clients can supply their own in each request.",
+    ]);
+  });
+
+  it("holds the note beside the limit to its line, gives it room, and shows it whole on keyboard focus", async () => {
+    const tab = await renderGeneration(20);
+    const input = tab.querySelector<HTMLInputElement>("#advanced-reasoning_budget")!;
+    const note = all<HTMLElement>("[data-full-text]", tab).find((el) => el.title === NOTE)!;
+    expect(note.tabIndex).toBe(0);
+    expect(input.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent)).toContain(NOTE);
+    expect(input.parentElement!.className).toContain("flex-[3_1_0%]");
+    await act(async () => { note.focus(); });
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(NOTE);
+  });
 });

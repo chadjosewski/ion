@@ -19,9 +19,11 @@ pub(crate) mod launch;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 // only MLX's resolve splits its Extra arguments
 pub(crate) mod mlx_options;
+pub(crate) mod model_name;
 pub(crate) mod moe;
 pub mod option_grammar;
 pub(crate) mod origins;
+pub(crate) mod thinking;
 
 #[cfg(not(target_os = "macos"))]
 pub mod llamacpp;

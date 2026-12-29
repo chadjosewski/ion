@@ -9,7 +9,7 @@ export const QUOTING_HINT =
 
 /** A placeholder that shows both kinds of quoting. */
 export const EXTRA_ARGS_EXAMPLE =
-  `e.g. --alias "Llama 3.3 70B" --chat-template-kwargs '{"enable_thinking":false}'`;
+  `e.g. --chat-template-file "my template.jinja" --chat-template-kwargs '{"reasoning_effort":"low"}'`;
 
 /** The backend's answer for this input, or null while a check is pending. */
 function useExtraArgsCheck(text: string) {
@@ -49,11 +49,9 @@ interface Props {
   /** Leave the quoting hint out because the caller shows it elsewhere, such as in a help tip.
    *  A problem with the arguments still shows. */
   hideHint?: boolean;
-  /** Hold each message to two lines (one in a short window), and a resplit warning to one, with the
-   *  whole text on focus: for a page that does not scroll. */
+  /** Hold each message to two lines (one in a short window), with the whole text on focus: for a
+   *  field on a page that does not scroll, outside a FieldRow, which cuts its messages short itself. */
   clamp?: boolean;
-  /** Hold only the resplit warning to its line: for a field whose row already cuts its messages short. */
-  clampResplit?: boolean;
 }
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
@@ -62,7 +60,7 @@ interface Props {
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false, clampResplit = clamp }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
@@ -107,49 +105,34 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
       {validationError && <div data-field-alert className="mt-1 short:mt-0.5 text-[10px] text-orange-400" role="status">{held(`Argument validation unavailable. ${validationError}`)}</div>}
       {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 short:mt-0.5 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{held(mark)}</div>}
       {resplit && (
-        <ResplitWarning subject="this saved value" resplit={resplit} clamp={clampResplit} hint={joined && !hideHint ? QUOTING_HINT : null} />
+        <ResplitWarning subject="this saved value" resplit={resplit} hint={joined && !hideHint ? QUOTING_HINT : null} />
       )}
     </>
   );
 }
 
-/** Both splits of a value Start reads otherwise than ion used to. `clamp`: the whole warning held to
- *  one line, the chips inline, its whole text (each word bracketed) on focus, with `hint` after it. */
-function ResplitWarning({ subject, resplit, clamp, hint }: { subject: string; resplit: Resplit; clamp: boolean; hint: string | null }) {
+/** Both splits of a value Start reads otherwise than ion used to. The whole warning is held to one
+ *  line, as no page it shows on scrolls: the chips inline, its whole text (each word bracketed) on
+ *  focus, with `hint` after it. */
+function ResplitWarning({ subject, resplit, hint }: { subject: string; resplit: Resplit; hint: string | null }) {
   const lead = `Start reads ${subject} differently now. It passes:`;
   const middle = "Split at whitespace alone, as ion used to, they were:";
   const close = "Edit them if the old words are what you meant.";
-  const box = "text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5 short:px-2 short:py-0.5 short:mt-0.5";
-  if (clamp) {
-    const bracketed = (words: string[]) => words.map((word) => `[${word}]`).join(" ");
-    return (
-      <div data-field-block className={box}>
-        <FullText lines={1} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}${hint ? ` ${hint}` : ""}`}>
-          {lead} <Words words={resplit.now} inline /> {middle} <Words words={resplit.before} inline /> {close}{hint && ` ${hint}`}
-        </FullText>
-      </div>
-    );
-  }
+  const bracketed = (words: string[]) => words.map((word) => `[${word}]`).join(" ");
   return (
-    <div data-field-block className={`${box} space-y-1`}>
-      <div>{lead}</div>
-      <Words words={resplit.now} />
-      <div>{middle}</div>
-      <Words words={resplit.before} />
-      <div>{close}</div>
+    <div data-field-block className="min-w-0 text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded px-2 py-0.5 mt-0.5">
+      <FullText lines={1} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}${hint ? ` ${hint}` : ""}`}>
+        {lead} <Words words={resplit.now} /> {middle} <Words words={resplit.before} /> {close}{hint && ` ${hint}`}
+      </FullText>
     </div>
   );
 }
 
 /** One chip per argument, so spaces inside a word show. */
-function Words({ words, inline = false }: { words: string[]; inline?: boolean }) {
-  const chips = words.map((word, i) => (
-    <span
-      key={i}
-      className={`mono whitespace-pre px-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-300${inline ? " mr-1" : ""}`}
-    >
+function Words({ words }: { words: string[] }) {
+  return words.map((word, i) => (
+    <span key={i} className="mono whitespace-pre px-1 mr-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-300">
       {word}
     </span>
   ));
-  return inline ? <>{chips}</> : <div className="flex flex-wrap gap-1">{chips}</div>;
 }

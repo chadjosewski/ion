@@ -78,7 +78,7 @@ const text = () => container.textContent ?? "";
 const markOf = (id: string) => document.getElementById(`${id}-message`)?.textContent ?? null;
 const panelNames = () => [...container.querySelectorAll<HTMLOptionElement>('select[aria-label="Panel shown"] option')].map((o) => o.textContent?.replace(/^Panel \d+ of \d+: /, ""));
 /** What the Host field says of where its value comes from. */
-const hostSource = () => [...field("top-card-host").parentElement!.querySelectorAll("p")].map((p) => p.textContent).find((t) => t?.startsWith("Override source: "))?.slice("Override source: ".length);
+const hostSource = () => [...field("top-card-host").closest("[data-field-row]")!.querySelectorAll("p")].map((p) => p.textContent).find((t) => t?.startsWith("Override source: "))?.slice("Override source: ".length);
 
 type CardProps = Parameters<typeof TopCardContainer>[0];
 /** Renders the top card; rendering it again with other props is Home passing it other ones. */

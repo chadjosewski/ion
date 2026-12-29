@@ -134,6 +134,12 @@ export interface AdvancedOptions {
   cache_ram_mib?: number;
   context_checkpoints?: number;
   stop_strings?: string[];
+  /** The model name clients see; blank or absent, they see the model file's path. */
+  model_alias?: string;
+  /** Whether the model thinks before it answers; absent, the engine decides. */
+  reasoning?: string;
+  /** The most tokens it may think for; -1 is no limit. */
+  reasoning_budget?: number;
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */

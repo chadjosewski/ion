@@ -269,6 +269,8 @@ it("keeps the log's limit and height while Home is hidden under another page", a
 });
 
 it("builds the Runtime tab out of reach, without asking the engine for its options", async () => {
+  // MLX's Basics needs none; llama.cpp's reads them for Model name.
+  vi.mocked(api.getPlatformInfo).mockResolvedValue({ os: "macos", engine: "mlx" });
   const capabilities = vi.spyOn(api, "getAdvancedCapabilities");
   await act(async () => root.render(<App />));
   await flush();

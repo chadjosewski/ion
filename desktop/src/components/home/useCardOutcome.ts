@@ -50,7 +50,8 @@ export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
   // Whether the store still holds it for the row shown: choosing a third row on the way back has ended
   // that, and a refusal shows only with the configuration it is of.
   const held = kept.rowId === cardRow && (kept.error !== null || (kept.refusal !== null && word?.from.key === currentKey));
-  // Said until the user has been back on its row and left it, or saves, starts or stops anything. Its
+  // Said until the user has been back on its row and left it, or saves, starts or stops anything. One
+  // first said on its own row is also said on the row chosen next. Its
   // row, once back, shows it itself or, when that is no longer held, has it said there too.
   const passOn = (ownShows: boolean) => setWord((w) => (w === null || w.kept !== ownShows ? w : onOwn ? { ...w, back: true, kept: ownShows && held } : w.back ? null : w));
   useEffect(() => passOn(true), [cardRow, rowId]);

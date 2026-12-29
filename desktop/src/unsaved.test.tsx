@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, events, type LocalModel, type Preset, type ServerConfig } from "./api/tauri";
-import { unsavedChanges } from "./lib/unsaved";
+import { fieldPlace, unsavedChanges } from "./lib/unsaved";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
 
@@ -17,6 +17,19 @@ const config: ServerConfig = {
 it("names each changed field by its label, in tab order, and nothing for an equal configuration", () => {
   expect(unsavedChanges(config, { ...config, advanced: { temperature: 0.2 }, ctx_size: 4096 })).toEqual(["Context size", "Temperature"]);
   expect(unsavedChanges(config, { ...config })).toEqual([]);
+});
+
+it("names the model name with Basics' fields, where its row is", () => {
+  expect(unsavedChanges(config, { ...config, port: 9090, ctx_size: 4096, advanced: { batch_size: 64, model_alias: "short" } }))
+    .toEqual(["Port", "Model name", "Context size", "Batch size"]);
+  expect(unsavedChanges(config, { ...config, advanced: { model_alias: " " } })).toEqual([]);
+  expect(fieldPlace("advanced-model_alias")).toEqual({ tab: "basics", label: "Model name" });
+});
+
+it("names the thinking options after Generation's other fields, a limit of 0 too", () => {
+  expect(unsavedChanges(config, { ...config, advanced: { reasoning_budget: 0, reasoning: "off", seed: 1 } }))
+    .toEqual(["Seed", "Thinking", "Thinking limit (tokens)"]);
+  expect(fieldPlace("advanced-reasoning_budget")).toEqual({ tab: "generation", label: "Thinking limit (tokens)" });
 });
 
 it("counts a value set and then cleared again as no change", () => {

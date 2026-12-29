@@ -80,7 +80,7 @@ async function type(id: string, value: string) {
   await wait(450);
 }
 const rowButton = (id: string) => container.querySelector<HTMLButtonElement>(`[data-row-id="${id}"] button[aria-pressed]`)!;
-const extraArgs = () => container.querySelector<HTMLInputElement>('input[placeholder^="e.g. --alias"]')!;
+const extraArgs = () => container.querySelector<HTMLInputElement>('input[placeholder^="e.g. --chat-template-file"]')!;
 async function typeExtraArgs(value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(extraArgs(), value);

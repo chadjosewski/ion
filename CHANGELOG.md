@@ -8,6 +8,11 @@ All notable changes to ion are recorded here. The format follows
 
 ### Added
 
+- **Model name** on Basics in Home's server panel (llama.cpp): the name clients
+  see for the model. Left blank, they see the model file's path, as before.
+- **Thinking** and **Thinking limit (tokens)** on Generation (llama.cpp): turn a
+  model's thinking on or off, and limit how long it thinks. Left blank, nothing
+  changes.
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
@@ -15,6 +20,11 @@ All notable changes to ion are recorded here. The format follows
 - How to use Claude Code and Codex CLI with a server ion starts, with the
   settings that worked and their limits; llama.cpp only. See
   [Claude Code and Codex CLI with a local model](docs/configuration.md#claude-code-and-codex-cli-with-a-local-model).
+
+### Changed
+
+- In Home's server panel, Host and Port on Basics are laid out like the fields
+  below them: one line each, with a help button.
 
 ### Fixed
 
@@ -30,10 +40,18 @@ All notable changes to ion are recorded here. The format follows
 - The panel also says what did not happen when you choose another row and then come
   back before the answer: a start or save, or a change by a decision action, of an
   edit that you dropped on the way, and a start of the previous configuration that
-  needs your confirmation. Before, nothing was said.
+  needs your confirmation. Before, nothing was said, or a Settings conflict was
+  asked about a configuration the action was not made for.
 - **Set as auto-start default** in a row's menu, chosen while ion is still saving,
   now says that the default was not set. Before, nothing happened and nothing was
   said.
+- Basics no longer cuts off its last fields. A launch policy's long message
+  about the model, Host or Port, or the warning that Start reads a saved Extra
+  arguments value differently, could push them out of the server panel. Each now
+  takes one line; point at it, or move to it with the Tab key, to read all of it.
+- A server whose model name looks like an option, such as `--alias -m`, no
+  longer hides its model file from the check that keeps a model in use from
+  being deleted.
 
 ### Security
 
