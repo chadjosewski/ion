@@ -186,7 +186,8 @@ at the next sign-in until you confirm once:
 
 A later change of the preset, of Settings, of a `LLAMA_ARG_*` variable, of
 `config.ini` or of the file that `--mcp-servers-config` names needs a new answer
-when it allows more than you confirmed. **Install**, **Re-bind to default** and
+when it allows more than you confirmed; any change of the host or of the MCP
+servers' file or JSON does too. **Install**, **Re-bind to default** and
 **Set as auto-start default** need the answer too; the last one asks for it.
 
 When the launcher cannot read the file that `--mcp-servers-config` names, or a

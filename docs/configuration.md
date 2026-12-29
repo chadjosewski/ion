@@ -390,7 +390,7 @@ them. For llama-server (the list is that of b12110):
 | `--tools-runtime` | Where the tools run when a request names no place: a container or another computer. It keeps no request from naming another. Asked only while a tool is on. |
 | `--mcp-servers-config`, `--mcp-servers-json` | Starts the programs named there, for the model and every client to use. |
 | `--ui-mcp-proxy` (`--webui-mcp-proxy`) | Every client can reach other servers through this computer. |
-| `--connect`, `--connect-code` | Opens the server to other computers over the internet, to whoever has the code: yours, or one that llama-server makes at each start and writes to its log. |
+| `--connect`, `--connect-code` | Opens the server to other computers over the internet, to whoever has the code: yours, or one that llama-server makes at each start. llama-server writes either to its log. `--connect-code` is asked about only together with `--connect`. |
 | `--media-path`, `--path` | Every client can have the pictures, sound and video in that folder read, or read its files. |
 | `--slot-save-path` | Every client can write files into that folder. |
 
@@ -409,23 +409,28 @@ counts as turned on, so ion asks.
 configuration** and saving a setup ask in the server panel, on the line where
 ion asks about network access. It names the options; point at it, or move to it
 with the Tab key, to read each one's value, where it is set and what it allows.
-The value of `--mcp-servers-json` and the code of `--connect-code` are never
-shown or logged. When the setup also listens beyond this computer, the one
+ion shows the value of `--mcp-servers-json` and the code of `--connect-code`
+neither in the question nor in the launch arguments, and does not write them to
+its own log. With `--connect`, llama-server itself writes the code to its output,
+so it is in the server log and in `autostart.log`. When the setup also listens beyond this computer, the one
 question covers both. What a launch policy extension adds is known only after
 your answer, so it can take a second question, which names everything again. A
-running server is not stopped before you answer; only
-when a launch policy extension adds an option, and its check gives no answer in
-time, can the question come after the stop. ion then offers the stopped
+running server is not stopped before you answer. Only when the check before the
+stop gives no answer in time, or something changes between it and the start, can
+the question come after the stop. ion then offers the stopped
 server's configuration again.
 
 **How long the answer holds.** It is saved with the setup. ion asks again when
 the setup would allow more than you confirmed: another option, another tool,
-another folder, file or place where the tools run, another code, or another
-host. This is so too when the change is in Settings, a variable or `config.ini`,
+another folder, file or place where the tools run, another code, another host, or
+any change of the MCP servers' file or JSON. This is so too when the change is in Settings, a variable or `config.ini`,
 which every setup shares: each setup then needs its own answer. A changed port
-or temperature, or an option taken away, does not ask again. A start with
-changes you did not save asks each time, and leaves the setup with an answer for
-its saved options only.
+or temperature, or an option taken away, does not ask again, except
+`--tools-runtime` and `--connect-code`: without them the tools run on this
+computer, or llama-server makes a code of its own. A start whose unsaved changes
+turn on something you have not confirmed asks each time; the setup then keeps the
+answer only for its saved options and for what a launch policy extension added. A
+start without a saved setup keeps no answer, so it asks each time.
 
 ion reads the file that `--mcp-servers-config` names, and asks again when its
 contents changed. A start fails with a message when ion cannot read that file or
@@ -445,8 +450,8 @@ without the answer; see [Windows
 autostart](windows-autostart.md#setups-that-need-an-answer-first).
 **Set as auto-start default** asks first.
 
-ion does not ask about options that only make the engine itself load or fetch
-something: a model or projector from a URL or Hugging Face, a chat template
+ion does not ask about options that only make the engine itself load, fetch or
+write something: a model or projector from a URL or Hugging Face, a chat template
 file, a log file or a grammar file. The model and clients cannot use those.
 
 ## Web pages that may read the answers

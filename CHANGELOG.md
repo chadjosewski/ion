@@ -86,12 +86,13 @@ All notable changes to ion are recorded here. The format follows
   `--media-path`, `--path` and `--slot-save-path`, and mlx-lm's
   `--trust-remote-code`. Before, Extra arguments, a variable or a `config.ini`
   turned them on without a word. The answer is saved with the setup and asked for
-  again when the setup would allow more. See
+  again when the setup would allow more, or when its host or its MCP servers
+  change. See
   [Options that act on this computer](docs/configuration.md#options-that-act-on-this-computer).
 - **What to do after the update:** each setup you already have with such an
   option needs your confirmation once. Until then it is **not started at
-  sign-in**; **Settings → Auto-start on login** names it. Choose it on Home, press
-  **Start server** and confirm. See
+  sign-in**; **Settings → Auto-start on login** names the setup auto-start uses
+  when it needs one. Choose it on Home, press **Start server** and confirm. See
   [Setups that need an answer first](docs/windows-autostart.md#setups-that-need-an-answer-first).
 - **Settings → Server defaults** says beside **Extra arguments** when they turn
   such an option on for every setup.

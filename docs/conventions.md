@@ -40,7 +40,7 @@ Preserve unrelated local changes.
   every start and save (`engine/risky_options.rs` lists them, `option_guard.rs`
   asks). The final command is what counts, with launch policy extensions'
   additions. Read a new engine release's options for more of this kind, and add
-  them to that list. Values that can hold keys are neither shown nor logged.
+  them to that list. ion's question, launch record and log never hold a value that can hold keys.
 - A download never writes to a model file's own name. Bytes go to
   `<name>.part`, count only once their content is checked
   (`commands/models/checked.rs`), and move into place in one rename or, when

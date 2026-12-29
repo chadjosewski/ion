@@ -37,8 +37,8 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   `--agent`, `--mcp-servers-config`, `--connect`, `--trust-remote-code` on MLX
   and others) need an explicit confirmation, recorded on the setup for what it
   allows and for its address, on every path as above. ion asks again when a
-  launch would allow more. See [Options that act on this
-  computer](docs/configuration.md#options-that-act-on-this-computer).
+  launch would allow more, or when the host or the MCP servers changed. See
+  [Options that act on this computer](docs/configuration.md#options-that-act-on-this-computer).
 - Other web pages cannot read the engine's answers. Both engines answer any
   page by default; ion names the server's own address as the only one, with
   `--cors-origins` for llama-server and `--allowed-origins` for MLX, on every
@@ -104,13 +104,15 @@ components and their licenses.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **Options you confirmed.** A server with tools, MCP servers or a shared folder
-  does what the option allows for everyone who can reach it and has the key, and
-  a text the model reads can make it use a tool. A request can also send a tool
+  does what the option allows for everyone who can reach it and has the key (with
+  `--path`, the folder's start page needs no key), and a text the model reads can
+  make it use a tool. A request can also send a tool
   to a running container or to a computer that your SSH keys open. ion does not
   limit, watch or record any of that. It notices a changed
   `--mcp-servers-config` file, not a changed program the file names, nor an
-  option of this kind that is newer than its list (llama-server b12110). With `--connect`, llama-server prints the code others
-  connect with, and it is then in `autostart.log` and the server log.
+  option of this kind that is newer than its list (llama-server b12110). With
+  `--connect`, llama-server prints the code others connect with, and it is then
+  in `autostart.log` and the server log.
 - **What a model repository holds.** ion fetches GGUF and MLX files from one
   commit and checks them against the hashes Hugging Face lists. That detects
   wrong bytes, not a repository that itself holds a harmful file. A file listed
