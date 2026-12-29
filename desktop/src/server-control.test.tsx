@@ -926,6 +926,16 @@ describe("what Home gave the panel at the click is what hears of its end", () =>
     }
   });
 
+  it("and a start that was made clears the selection, which asks about no unsaved changes as Back does", async () => {
+    await offer();
+    await show({ onBack: () => did.push("back") });
+    for (const label of [PREVIOUS, START]) {
+      did = [];
+      await press(label);
+      expect(calls()).toEqual(["clear log", "start", "saved", "cleared", "servers"]);
+    }
+  });
+
   it("of a refused Start, which is older than that queue's next answer", async () => {
     const answer = deferred<Answer>();
     start.mockReturnValueOnce(answer.promise);
