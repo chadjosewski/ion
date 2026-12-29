@@ -208,7 +208,7 @@ impl InferenceEngine for Mlx {
                 groups.push(group(provenance, words, None));
             }
         }
-        Ok(Resolved {
+        let mut resolved = Resolved {
             preset: crate::commands::presets::recorded_preset(root, config),
             engine: Self::KIND,
             program: venv_python,
@@ -224,7 +224,9 @@ impl InferenceEngine for Mlx {
             grammar: None,
             rule: ProposalRule::Mlx,
             settings_extensions: settings.extensions.clone(),
-        })
+        };
+        super::mlx_options::stop_downloads(&mut resolved, |name| std::env::var_os(name));
+        Ok(resolved)
     }
 
     /// MLX models are directories with a config.json and at least one
@@ -336,6 +338,54 @@ mod tests {
         );
         assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
         assert!(resolve_venv_dir(None, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn every_launch_starts_the_engine_without_downloads() {
+        use crate::engine::launch::{assemble, ResolveMode};
+        let fixture = TempDir::new("mlx-no-downloads");
+        let root = crate::paths::root_tests::fixed(fixture.path());
+        let model = fixture.path().join("model");
+        let venv = fixture.path().join("venv");
+        let config_dir = root.config_dir().unwrap();
+        for dir in [&model, &venv.join("bin"), &config_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for file in ["model/config.json", "model/model.safetensors"] {
+            fs::write(fixture.path().join(file), "{}").unwrap();
+        }
+        fs::write(venv.join("bin/python"), "fixture only").unwrap();
+        fs::write(
+            config_dir.join("paths.json"),
+            serde_json::json!({
+                "models_dir": fixture.path(), "venv_path": venv, "llama_server_path": null,
+                "presets_path": config_dir.join("presets.json"),
+                "settings_path": config_dir.join("settings.json"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(config_dir.join("settings.json"), "{}").unwrap();
+        // Extra arguments that name the pages spare the fixture an mlx-lm.
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": &model, "host": "127.0.0.1", "port": 9001,
+            "extra_args": "--allowed-origins * --draft-model owner/repo"
+        }))
+        .unwrap();
+        for mode in [ResolveMode::Start, ResolveMode::Check] {
+            let options = ResolveOptions {
+                mode,
+                want_grammar: false,
+                root: root.clone(),
+                deadline: None,
+            };
+            let resolved = Mlx::resolve_launch(&config, options).unwrap();
+            assert!(!resolved.notes.is_empty());
+            let command = assemble(&resolved).command;
+            let env: Vec<_> = command.as_std().get_envs().collect();
+            assert!(env.contains(&("HF_HUB_OFFLINE".as_ref(), Some("1".as_ref()))));
+            assert!(env.contains(&("MLXLM_USE_MODELSCOPE".as_ref(), None)));
+        }
     }
 
     #[test]
