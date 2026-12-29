@@ -123,7 +123,7 @@ Each setup:
 | `created_at` | number | Seconds since 1970 (UTC). |
 | `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
-| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, **Model name** from **Basics**, and the [picture file](#picture-file), which has no field on the screen yet; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)), and `mmproj` `--mmproj` (see [Picture file](#picture-file)). |
+| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** and **Picture file** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)), and `mmproj` `--mmproj` (see [Picture file](#picture-file)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
 
@@ -248,8 +248,9 @@ models; nothing was measured on a graphics card.
 ## Picture file
 
 llama.cpp only. A model that can look at pictures comes as two files: the model
-and a smaller one, the multimodal projector, often named `mmproj-….gguf`. A
-setup names the second one in its `advanced` options in `presets.json`:
+and a smaller one, the multimodal projector, often named `mmproj-….gguf`.
+**Picture file** on Basics, in Home's server panel, chooses the second one for a
+setup. It is saved in the setup's `advanced` options in `presets.json`:
 
 ```json
 "advanced": { "mmproj": "D:\\models\\SmolVLM\\mmproj-SmolVLM-256M-Instruct-Q8_0.gguf" }
@@ -259,11 +260,24 @@ ion then starts llama-server with `--mmproj` and that file, and clients can send
 pictures in `/v1/chat/completions`. The behaviour below was tested with
 llama.cpp b12110.
 
-- The key is absent by default, and ion never adds it. A setup without it starts
+- The key is absent by default, and ion never adds it by itself. A setup without it starts
   as before, also when a projector lies beside the model.
-- It must be the full path. ion has no field for it on the screen yet. A saved
-  value is kept when the setup is edited and saved, and is named **Picture
-  file** among the unsaved changes.
+- The list has the files ion found near the model that may belong to it, with
+  **(best guess)** at the likeliest one by its name, its place and its precision,
+  when ion can tell. **None** is the default. **Path** beside it takes the full path of
+  any other file, and **List** goes back.
+- A saved file that is gone or refused stays in the field until another one,
+  **None** or **Reset** is chosen. The reason shows beside it once a check or a
+  start has refused the file.
+- The field shows when the engine build has `--mmproj`, or when a file is saved.
+- **Vision**, or a small picture where the list is narrow, marks each model on
+  Home for which ion found such a file. It says that the file is there, not that
+  the two work together or how well the model sees.
+- When a preset names a picture file, Doctor has a line **Picture files** under
+  Models. It judges each of those files as a start would, together with the
+  Extra arguments and the engine's options, and names the presets whose file is
+  missing or refused, with the reason. A file that cannot be read within ten
+  seconds, for example on a network drive that does not answer, is named too.
 - Before a start, at Check and at sign-in, ion reads the start of the file and
   refuses one that is missing, cannot be read, is not a GGUF file, is cut off, or
   is a model instead of a projector. It also refuses a projector whose width is

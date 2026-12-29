@@ -984,6 +984,26 @@ impl AdvancedOptions {
     }
 }
 
+/// Why this engine build refuses the picture file `file` beside the Extra
+/// arguments `extras` (Settings' and the setup's), in the start's words. None
+/// too when those arguments are refused by themselves, and for a path that is
+/// no full one, which `picture_file::refusal_of_setup` names.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn picture_file_refusal(
+    file: &str,
+    catalog: &Catalog,
+    extras: [&[String]; 2],
+) -> Option<String> {
+    super::picture_file::check(file).ok()?;
+    AdvancedOptions::default().words(catalog, extras).ok()?;
+    let options = AdvancedOptions {
+        mmproj: Some(file.into()),
+        ..Default::default()
+    };
+    let refused = options.words(catalog, extras).err()?;
+    Some(refused.to_string())
+}
+
 pub(crate) fn validate_saved(
     root: &crate::paths::DataRoot,
     config: &crate::commands::server::ServerConfig,
@@ -2374,6 +2394,35 @@ mod tests {
         let old = llama_catalog("--port PORT  port\n");
         let error = options.words(&old, [&[], &[]]).unwrap_err().to_string();
         assert!(error.contains("mmproj is unavailable"), "{error}");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn doctor_hears_a_starts_words_on_the_picture_file_and_not_on_the_arguments_alone() {
+        let catalog = llama_catalog(HELP);
+        let path = std::env::temp_dir().join("mmproj.gguf");
+        let file = path.to_str().unwrap();
+        let lists = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let twice = lists(&["--mmproj", "/m/p.gguf"]);
+        let says = |file: &str, catalog: &Catalog, extra: &[String]| {
+            picture_file_refusal(file, catalog, [&[], extra])
+        };
+        assert_eq!(says(file, &catalog, &[]), None);
+        let text = says(file, &catalog, &twice).unwrap();
+        assert!(
+            text.contains("mmproj also appears in Extra arguments"),
+            "{text}"
+        );
+        let old = llama_catalog("--port PORT  port\n");
+        let text = says(file, &old, &[]).unwrap();
+        assert!(text.contains("mmproj is unavailable"), "{text}");
+        // Refused without a picture file as well.
+        let alone = lists(&["--split-mode", "tensor", "--flash-attn", "off"]);
+        assert!(AdvancedOptions::default()
+            .words(&catalog, [&[], &alone])
+            .is_err());
+        assert_eq!(says(file, &catalog, &alone), None);
+        assert_eq!(says("mmproj.gguf", &catalog, &[]), None);
     }
 
     #[test]
