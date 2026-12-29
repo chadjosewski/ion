@@ -101,8 +101,10 @@ components and their licenses.
 - **A llama.cpp `config.ini` that another user of the PC wrote.** On Windows
   llama-server also reads `%PROGRAMDATA%\llama.cpp\config.ini`, which any user
   of the PC can create. A line there can give the server a second API key beside
-  ion's, or replace the limit on web pages. ion's log names the file, not what
-  it sets.
+  ion's, or replace the limit on web pages. ion does not warn about either.
+  llama-server names the file (`using config file`), but not what it sets, in the
+  first lines of its output: in the server log on Home, or in `autostart.log`
+  after a start at sign-in.
 - **Addresses that a request with a picture names.** With a picture file,
   llama-server fetches an `http` or `https` address that a request names, from
   this computer, so also from your own network or from this computer itself. It
