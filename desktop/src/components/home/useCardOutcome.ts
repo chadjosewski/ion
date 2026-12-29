@@ -3,13 +3,13 @@ import type { TopCard } from "../../lib/homeModel";
 import { NO_START_OUTCOME, serverEnded, useAppStore, type StartOutcome } from "../../store/appStore";
 
 /** What did not happen on a row that the card no longer showed when the answer came, said on whichever
- *  row shows. `from`: the card it was asked on. `kept`: that card shows it itself. `stopOf`: the
- *  server whose failed stop it tells of. */
+ *  row shows. `from`: the card it was asked on, with the configuration `key` then. `kept`: that card
+ *  shows it itself. `stopOf`: the server whose failed stop it tells of. */
 interface LateWord {
   id: "late" | "not-saved" | "not-started";
   label: string;
   text: string;
-  from: { cardRow: string; rowId: string | null };
+  from: { cardRow: string; rowId: string | null; key: string };
   kept: boolean;
   back: boolean;
   stopOf: number | null;
@@ -24,11 +24,12 @@ interface LateWord {
  *  from, so a handler that kept it knows the row of its click, whatever shows once it has waited: an
  *  answer that comes on another row is kept for its own, takes nothing from the row shown, and what
  *  did not happen is said there too, under the name of its row (`lateWord`). */
-export function useCardOutcome({ card, cardRow, rowId, name }: {
+export function useCardOutcome({ card, cardRow, rowId, currentKey, name }: {
   card: TopCard;
   cardRow: string;
-  /** The row whose configuration the card edits, of `useConfigDraft`. */
+  /** The row whose configuration the card edits, and the `stableKey` of that, of `useConfigDraft`. */
   rowId: string | null;
+  currentKey: string;
   /** What the user knows the row by. */
   name: string;
 }) {
@@ -36,7 +37,7 @@ export function useCardOutcome({ card, cardRow, rowId, name }: {
   const patchOutcome = useAppStore((s) => s.patchStartOutcome);
   const server = useAppStore((s) => s.server);
   const serverBusy = useAppStore((s) => s.serverBusy);
-  const here = { cardRow, rowId, startable: card.kind === "config" };
+  const here = { cardRow, rowId, key: currentKey, startable: card.kind === "config" };
   const shown = useRef(here);
   shown.current = here;
 
@@ -44,8 +45,12 @@ export function useCardOutcome({ card, cardRow, rowId, name }: {
   // A configuration that turns into the running server's card stays the same row, but not the same card.
   const sameCard = (a: LateWord["from"], b: LateWord["from"]) => a.cardRow === b.cardRow && (a.rowId === b.rowId || a.rowId === null || b.rowId === null);
   const onOwn = word !== null && (word.kept ? sameCard(word.from, here) : word.from.rowId === rowId);
-  // Said until the user has been back on its row and left it, or saves, starts or stops anything.
-  const passOn = (kept: boolean) => setWord((w) => (w === null || w.kept !== kept ? w : onOwn ? { ...w, back: true } : w.back ? null : w));
+  // Whether the store still holds it for the row shown: choosing a third row on the way back has ended
+  // that, and a refusal shows only with the configuration it is of.
+  const held = kept.rowId === cardRow && (kept.error !== null || (kept.refusal !== null && word?.from.key === currentKey));
+  // Said until the user has been back on its row and left it, or saves, starts or stops anything. Its
+  // row, once back, shows it itself or, when that is no longer held, has it said there too.
+  const passOn = (ownShows: boolean) => setWord((w) => (w === null || w.kept !== ownShows ? w : onOwn ? { ...w, back: true, kept: ownShows && held } : w.back ? null : w));
   useEffect(() => passOn(true), [cardRow, rowId]);
   useEffect(() => passOn(false), [rowId]);
   useEffect(() => { if (serverBusy) setWord(null); }, [serverBusy]);
@@ -75,7 +80,7 @@ export function useCardOutcome({ card, cardRow, rowId, name }: {
     const other = told ? held.rowId !== null && held.rowId !== cardRow : held.late !== undefined && held.late !== rowId;
     if (taken) { if (patch.previous) patchOutcome({ previous: patch.previous }); }
     else patchOutcome({ ...(other ? { error: null, refusal: null } : {}), rowId: cardRow, ...(told && rowId !== null ? { late: rowId } : {}), ...patch });
-    if (told && says !== null) tell("late", "Another row", `${name}: ${says}`, { kept: !taken, stopOf: patch.stopOf ?? null });
+    if (told && says !== null) tell("late", "Earlier action", `${name}: ${says}`, { kept: !taken, stopOf: patch.stopOf ?? null });
   };
   const setError = (text: string | null) => { if (text === null) patchOutcome({ error: null }); else report({ error: text }); };
 

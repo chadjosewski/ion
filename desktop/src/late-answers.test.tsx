@@ -314,15 +314,46 @@ describe("a refusal", () => {
 });
 
 describe("a failure", () => {
-  it("of a save is said on the row shown, under its row's name, until that row shows it", async () => {
+  const THIRD = rowCard("model:/m/b.gguf", null, before);
+  it("of a save is said on the row shown, under its row's name, until its own row has shown it as its error", async () => {
     await late<Written>(update, SAVE, SECOND, (at) => at.reject("disk full"));
     expect([notice("error"), notice("late")]).toEqual([null, "coding: disk full"]);
-    await choose(rowCard("model:/m/b.gguf", null, before));
-    expect(notice("late")).toBe("coding: disk full");
     await choose(FIRST);
-    expect(notice("late")).toBeNull();
+    expect([notice("error"), notice("late")]).toEqual(["disk full", null]);
     await choose(SECOND);
-    expect(notice("late")).toBeNull();
+    expect(await notices()).not.toContain("disk full");
+  });
+
+  const kinds: [string, (at: ReturnType<typeof deferred<Written>>) => void, string][] = [
+    ["a failure", (at) => at.reject("disk full"), "coding: disk full"],
+    ["a refusal", (at) => at.resolve(refused(tooLarge)), 'coding: "coding" was not saved: Not enough memory.'],
+  ];
+  for (const [kind, answer, text] of kinds) {
+    it(`of a save, ${kind}, is said on its own row too when choosing a third row has ended its error, and ends there`, async () => {
+      await late<Written>(update, SAVE, SECOND, answer);
+      await choose(THIRD);
+      expect(notice("late")).toBe(text);
+      await choose(FIRST);
+      expect(await notices()).toBe(text);
+      await choose(SECOND);
+      expect(await notices()).toBe("");
+    });
+  }
+
+  it("shown as its own row's refusal is not said again there once an edit has ended that", async () => {
+    await late<Written>(update, SAVE, SECOND, (at) => at.resolve(refused(tooLarge)));
+    await choose(FIRST);
+    expect(notice("save-refused")).toBe("Not saved: Not enough memory.");
+    await settle(() => store().patchStartOutcome({ refusal: null }));
+    expect(await notices()).toBe("");
+  });
+
+  it("is said on its own row when that no longer holds the configuration that was refused", async () => {
+    const edited = rowCard("setup:p1", "coding", { ...cfg, ctx_size: 2048 });
+    await late<Written>(update, SAVE, SECOND, (at) => at.resolve(refused(tooLarge)), edited);
+    await choose(FIRST);
+    expect(notice("save-refused")).toBeNull();
+    expect(notice("late")).toBe('coding: "coding" was not saved: Not enough memory.');
   });
 
   it("shows once on its own row, as its error", async () => {
@@ -736,6 +767,23 @@ describe("in Home, a row chosen while a start is made", () => {
       expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
     });
   }
+
+  it("and another one after it still end with the failed start said on its own row", async () => {
+    const at = deferred<Answer>();
+    start.mockReturnValueOnce(at.promise);
+    await opened();
+    await press(START);
+    await vi.waitFor(async () => { await wait(0); expect(start).toHaveBeenCalledTimes(1); }, 5000);
+    await pick(B);
+    await settle(() => at.reject("the engine did not start"));
+    for (const row of [B, "model:/m/a.gguf", A]) {
+      if (row !== B) await pick(row);
+      expect(chosen()).toBe(row);
+      expect(notice("late")).toBe("coding: the engine did not start");
+    }
+    await pick(B);
+    expect(notice("late")).toBeNull();
+  });
 
   it("gives way to a server that no Start here made", async () => {
     await opened();

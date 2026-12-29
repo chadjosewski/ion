@@ -1140,7 +1140,7 @@ export function TopCardContainer(props: {
   const cardRow = card.kind === "config" ? card.rowId : card.kind;
   // What the user knows the row by, where another row's card speaks of it.
   const rowName = setupName ?? (cardConfig ? fileName(cardConfig.model_path) : "The running server");
-  const outcome = useCardOutcome({ card, cardRow, rowId, name: rowName });
+  const outcome = useCardOutcome({ card, cardRow, rowId, currentKey, name: rowName });
   const { kept, patchOutcome, error, refusal, setError, lateWord } = outcome;
   const chat = useRunningChat(server.id);
   const copyKey = useCopyKey(setError);
