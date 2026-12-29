@@ -288,9 +288,9 @@ llama.cpp b12110.
   (`--fit`). ion itself neither measures it nor says that a setup fits. With a
   launch policy extension that checks the fit, that answer is the extension's,
   and only it can say whether the picture file is counted.
-- A projector with `mmproj` in its name is not listed as a model, so ion offers
-  no delete for it. One with another name is listed; its delete names the setups
-  that use it and waits while a server uses it. Deleting a model leaves the
+- A complete projector with `mmproj` in its name is not listed as a model, so ion
+  offers no delete for it. One with another name is listed; its delete names the
+  setups that use it and waits while a server uses it. Deleting a model leaves the
   projectors in its folder.
 
 Pictures come from whoever can use the server. ion checks none of them; the
@@ -314,9 +314,9 @@ step.
   `mmproj` and ends in `.gguf`, and when ion would find it for this model. The
   text below adds up what is still to download and how long that takes at
   100 Mbit/s.
-- ion preselects the file that is already there, else the likeliest by name,
-  folder and precision. When nothing says that a file belongs to the model, none
-  is preselected. **No picture file** downloads the model alone.
+- ion preselects a file that is already there, whole or partly, unless its name
+  points to another model; else the likeliest by name, folder and precision. When
+  nothing says that a file belongs to the model, none is preselected. **No picture file** downloads the model alone.
 - The picture file comes from the same version of the repository and is checked
   like the model's files. It is fetched last: when it fails or is cancelled, the
   model is complete, and the message names the missing file. Start the same
@@ -325,7 +325,10 @@ step.
   file that is there.
 - A file of that name that ion did not download, or that was changed since, is
   never replaced: it cannot be chosen, or the download stops there and says so.
-  An older version ion downloaded itself is replaced, and the list says so.
+  An older version ion downloaded itself is replaced; the list says so when ion
+  can tell before the download.
+- When only picture files match a quant, nothing is downloaded, and ion says so.
+  A blank quant filter downloads every file of such a repository.
 - When the installed model has a newer version, **Only the picture file** leaves
   the model as it is.
 - Downloading changes no setup. Pictures stay off until a setup names the file.

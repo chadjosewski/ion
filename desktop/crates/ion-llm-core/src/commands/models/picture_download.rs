@@ -103,6 +103,14 @@ pub(super) fn take_out<'a>(
     Some(pictures)
 }
 
+/// What to say when `take_out` finds no model.
+pub(super) fn no_model_message(repo_id: &str, quant: &str) -> String {
+    format!(
+        "Only picture files match {quant} in {repo_id}, and a picture file alone is no \
+         model. Choose a quant of the model, or clear the quant filter to download every file."
+    )
+}
+
 /// The picture files a download can offer, as they would be fetched.
 pub(super) struct Pictures<'a> {
     files: Vec<PlannedFile<'a>>,

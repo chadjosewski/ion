@@ -1688,7 +1688,7 @@ async fn do_download(
     let choice = env.picture.filter(|_| !env.whole_folder && quant.is_some());
     let pictures = match (choice, quant) {
         (Some(_), Some(q)) => picture_download::take_out(&tree, &mut selected)
-            .ok_or_else(|| IonError::not_found(no_match_message(&tree, repo_id, q)))?,
+            .ok_or_else(|| IonError::not_found(picture_download::no_model_message(repo_id, q)))?,
         _ => Vec::new(),
     };
     let mut files = planned_files(&selected, &target, repo_id)?;

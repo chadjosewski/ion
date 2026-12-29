@@ -655,7 +655,7 @@ async fn a_picture_file_with_the_quants_tag_is_offered_and_not_taken_for_a_weigh
     hub.remove(OTHER);
     let outcome = download(&hub, &home, &sink, "Q8_0", Some(&PictureChoice::Ask)).await;
     let error = outcome.unwrap_err().to_string();
-    assert!(error.contains("No .gguf files matching Q8_0"), "{error}");
+    assert!(error.contains("Only picture files match Q8_0"), "{error}");
     assert!(hub.take_fetched().is_empty());
 }
 
