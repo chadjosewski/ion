@@ -1698,7 +1698,7 @@ export function TopCardContainer(props: {
   const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
 
   const basics = current === null ? null : (
-    <div className="space-y-3 short:space-y-1">
+    <div className="space-y-2 short:space-y-1">
       {canSetDefault && (
         <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving || (presetId === null && !canSave)} className={SECONDARY_BUTTON}>
           Set as auto-start default

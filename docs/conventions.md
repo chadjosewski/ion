@@ -162,11 +162,19 @@ Preserve unrelated local changes.
   and Port included, is a `FieldRow`. A launch policy's mark on the model path,
   Host or Port, the warning that Start reads a saved Extra arguments value
   differently, and the note under the options are each held to one line with
-  `FullText`, so a longer text never makes the tab higher. In its worst
-  state, at 1100 × 696 with the panel at its narrowest, the tab leaves room for
-  two more rows (60 px; a row takes 25). `tests/panel-bounds.test.tsx` fails when
-  a text can take a second line, a field leaves its row, or more than two rows
-  are added; measure in a browser before raising that number.
+  `FullText`, so a longer text never makes the tab higher. Host and Port never
+  share a line, and beside a mark that is a note they get more of theirs, so
+  any IPv4 address stays readable at the panel's narrowest. In its worst state
+  with the panel at its narrowest, the tab leaves room for two more rows: 60 px
+  at 1100 × 696, where a row takes 25, and 79 px at 1100 × 978, where it takes
+  34. The second is why Basics' gaps, the warning that a host is reachable from
+  other computers and the Extra arguments warning are tighter from 978 px up
+  than the usual look there, the two warnings in Settings > Server defaults too.
+  Measure at both sizes: at 978 px the panel gets less than `TOP_ROW_TALL`
+  while the status bar shows an error. `tests/panel-bounds.test.tsx` fails when
+  Basics shows anything that is not a field row, a text held to one line or one
+  of the few fixed texts it lists, or more than two rows are added; measure in
+  a browser before changing that list or that number.
 - **Layout primitives** (`src/components/ui/`):
   - `Splitter`: two panes with a draggable divider and a minimum size for
     each; the position is remembered and a double-click resets it; pane B
