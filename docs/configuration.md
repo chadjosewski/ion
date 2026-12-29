@@ -123,7 +123,7 @@ Each setup:
 | `created_at` | number | Seconds since 1970 (UTC). |
 | `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
 | `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
-| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)). |
+| `advanced` | object, optional | Typed llama.cpp options from the **Runtime** and **Generation** tabs of Home's server panel, and **Model name** from **Basics**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`, `model_alias` `--alias` (see [Model name](#model-name)), `reasoning` `--reasoning` and `reasoning_budget` `--reasoning-budget` (see [Thinking](#thinking)), `spec_type` `--spec-type` (only `ngram-mod`; see [Repeated text](#repeated-text)). |
 | `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
 | `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
 
@@ -186,6 +186,48 @@ llama.cpp b12110.
 - With `--no-jinja` in Extra arguments, neither field does anything.
 - Each field shows when the engine build lists its option, or when a value is
   saved.
+
+## Repeated text
+
+llama.cpp only. **Repeated text** on **Runtime** can speed up answers that
+repeat text of the conversation, such as code copied with one change. On starts
+the engine with `--spec-type ngram-mod`: it guesses the next words from text it
+has already seen, earlier requests included, and the model checks the guesses
+together. It needs no second model file. Blank changes nothing. Everything below
+was tried with llama.cpp b12110 on a CPU that also did other work, with small
+models; nothing was measured on a graphics card.
+
+| Answer, in tokens per second | Without | With On |
+| --- | --- | --- |
+| Code repeated with one change | 15 to 28 | 28 to 80 |
+| Ordinary text, one request at a time | 9 to 30 | 11 to 18 |
+| Ordinary text, while other requests repeated text | 14 to 16 | 7 to 11 |
+
+- For an ordinary answer the engine made no guess, so there was nothing to gain.
+- It can also make an answer slower: with four parallel slots, the ordinary
+  answers lost speed in every round while the repeating ones gained.
+- The text of an answer can change, even with a fixed seed and a temperature
+  of 0. Many answers stayed the same, but some differed from the one without
+  it, and a question asked again on the same server was answered differently.
+- It takes more memory: about 50 MiB with one slot and 160 MiB with four, for a
+  model with 1 billion parameters.
+- It worked with parallel slots, `--context-shift` and a picture file.
+- The engine can start and serve without it, for example with an embedding
+  model. While a server started with On runs, **Observed request values** on
+  **Live** says what the engine reports: on, that it runs without it, or not
+  known when it does not answer.
+- Each parallel slot needs room for 65 tokens in one batch. With less, b12110
+  stops in the middle of an answer, so ion refuses to start: raise **Batch
+  size** or lower **Parallel slots**. The default Batch size, 2048, is enough
+  for 31 slots. ion counts automatic slots as four, and does not see a batch
+  size or a number of slots that a llama.cpp `config.ini` sets.
+- The engine adds up what is set in several places instead of using one. So
+  `--spec-type` or `--spec-default` in Extra arguments is refused beside On. A
+  start on this computer is also refused when the environment variable
+  `LLAMA_ARG_SPEC_TYPE` or a llama.cpp `config.ini` sets one. With the field
+  blank, all of these work as before.
+- The field shows when the engine build lists `ngram-mod` and its own options
+  (b9200 does, b8600 does not, by their source), or when a value is saved.
 
 ## Extra arguments
 
