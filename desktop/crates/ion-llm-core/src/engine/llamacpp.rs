@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::launch::{
-    flatten, inherited_env, llama_config_candidates, router_child_notes, ArgGroup, EnvChange,
-    KeyPlan, ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
+    flatten, inherited_env, llama_config_files, router_child_notes, ArgGroup, EnvChange, KeyPlan,
+    ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
 };
 use super::option_grammar::{definition, OptionGrammar};
 use super::{origins, InferenceEngine, Readiness};
@@ -1285,14 +1285,7 @@ impl InferenceEngine for LlamaCpp {
             .then(|| add_metrics(&mut groups, grammar.as_deref()))
             .flatten();
         let mut inherited = inherited_env(Self::KIND, env::vars_os());
-        let config_files: Vec<(PathBuf, bool)> =
-            llama_config_candidates(cfg!(windows), |name| env::var_os(name))
-                .into_iter()
-                .map(|path| {
-                    let present = path.is_file();
-                    (path, present)
-                })
-                .collect();
+        let config_files = llama_config_files();
         let pages_warning = limit_pages(
             &mut groups,
             config.port,

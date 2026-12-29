@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Decision, ExtensionValues};
+use crate::option_guard::{self, Admission, Asked, OptionsAnswer, OptionsConfirmation};
 use crate::paths::DataRoot;
 use crate::{IonError, IonResult};
 
@@ -35,6 +36,14 @@ pub struct Preset {
     /// Prevent a hand-edited host from inheriting confirmation for another bind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonloopback_confirmed_host: Option<String>,
+    /// The answer for options that let a model or a client act on this
+    /// computer; None when there is none, or none this version can read.
+    #[serde(
+        default,
+        deserialize_with = "crate::option_guard::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub options_confirmed: Option<OptionsAnswer>,
     /// Launch policy extension values, keyed by extension id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: ExtensionValues,
@@ -70,8 +79,9 @@ pub enum PresetConfirmation {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum PresetWriteResult {
-    Saved(Preset),
+    Saved(Box<Preset>),
     Confirmation(PresetConfirmation),
+    Options(OptionsConfirmation),
     Refused(PresetRefusal),
 }
 
@@ -84,6 +94,26 @@ pub enum PresetRefusal {
 
 fn confirm_result() -> PresetWriteResult {
     PresetWriteResult::Confirmation(PresetConfirmation::ConfirmNonloopback)
+}
+
+/// What a save of `config` has to ask first, if anything: about its network
+/// access, about its options, which `answer` may have confirmed, or both.
+fn save_question(
+    root: &DataRoot,
+    config: &ServerConfig,
+    confirmed: bool,
+    answer: Option<&OptionsAnswer>,
+    asked: &Asked,
+) -> IonResult<Option<PresetWriteResult>> {
+    Ok(
+        match option_guard::admission(root, config, confirmed, answer, asked)? {
+            Admission::Allowed(_) => None,
+            Admission::ConfirmNonloopback => Some(confirm_result()),
+            Admission::ConfirmOptions(question) => Some(PresetWriteResult::Options(
+                OptionsConfirmation::ConfirmOptions(question),
+            )),
+        },
+    )
 }
 
 fn record_confirmation(preset: &mut Preset, confirmed: bool) {
@@ -101,12 +131,12 @@ fn create_preset_at(
     location: impl FnOnce() -> IonResult<(PathBuf, bool)>,
     mut preset: Preset,
     confirmed: bool,
+    asked: &Asked,
     gate: impl FnOnce(&crate::commands::server::ServerConfig) -> IonResult<Option<Decision>>,
 ) -> IonResult<PresetWriteResult> {
-    if crate::net::validate_launch(root, &preset.server_config(), confirmed)?
-        == crate::net::GuardDecision::ConfirmNonloopback
-    {
-        return Ok(confirm_result());
+    let config = preset.server_config();
+    if let Some(question) = save_question(root, &config, confirmed, None, asked)? {
+        return Ok(question);
     }
     if let Some(decision) = gate(&preset.server_config())? {
         return Ok(PresetWriteResult::Refused(PresetRefusal::Refused {
@@ -114,32 +144,46 @@ fn create_preset_at(
         }));
     }
     record_confirmation(&mut preset, confirmed);
+    let needs = option_guard::needs_of(root, &config).unwrap_or_default();
+    preset.options_confirmed =
+        option_guard::saved_answer(None, &Default::default(), &config.host, &needs);
     mutate_store(root, location, |store| {
         store.presets.push(preset.clone());
         // First preset created becomes default automatically.
         if store.default_id.is_none() {
             store.default_id = Some(preset.id.clone());
         }
-        Ok(PresetWriteResult::Saved(preset))
+        Ok(PresetWriteResult::Saved(Box::new(preset)))
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn update_preset_at(
     root: &DataRoot,
-    location: impl FnOnce() -> IonResult<(PathBuf, bool)>,
+    location: impl Fn() -> IonResult<(PathBuf, bool)>,
     id: String,
     name: String,
     config: crate::commands::server::ServerConfig,
     extensions: Option<ExtensionValues>,
     confirmed: bool,
+    asked: &Asked,
     gate: impl FnOnce(&crate::commands::server::ServerConfig) -> IonResult<Option<Decision>>,
 ) -> IonResult<PresetWriteResult> {
-    if crate::net::validate_launch(root, &config, confirmed)?
-        == crate::net::GuardDecision::ConfirmNonloopback
-    {
-        return Ok(confirm_result());
+    // A setup that is gone, or a file that cannot be read, fails below.
+    let before = location()
+        .and_then(|(path, allow_missing)| load_store_at(&path, allow_missing))
+        .ok()
+        .and_then(|store| store.presets.into_iter().find(|p| p.id == id));
+    let answer = before.as_ref().and_then(|p| p.options_confirmed.as_ref());
+    if let Some(question) = save_question(root, &config, confirmed, answer, asked)? {
+        return Ok(question);
     }
+    let needs_of = |config: &ServerConfig| option_guard::needs_of(root, config).unwrap_or_default();
+    let needs = needs_of(&config);
+    let replaced = before
+        .as_ref()
+        .map(|before| needs_of(&before.server_config()))
+        .unwrap_or_default();
     let mut checked = config.clone();
     if let Some(values) = &extensions {
         checked.extensions = values.clone();
@@ -168,7 +212,10 @@ fn update_preset_at(
             p.extensions = extensions;
         }
         record_confirmation(p, confirmed);
-        Ok(PresetWriteResult::Saved(p.clone()))
+        let answer = p.options_confirmed.take();
+        p.options_confirmed =
+            option_guard::saved_answer(answer.as_ref(), &replaced, &p.host, &needs);
+        Ok(PresetWriteResult::Saved(Box::new(p.clone())))
     })
 }
 
@@ -520,6 +567,48 @@ fn without_api_key(extra: Option<String>) -> Option<String> {
     Some(kept.join(" ")).filter(|kept| !kept.is_empty())
 }
 
+/// Keeps the answer given at a confirmed start of the setup `id`, which
+/// turned on `launched`, with that setup (`option_guard::started_answer`).
+pub(crate) fn record_started_options(
+    root: &DataRoot,
+    id: &str,
+    started: &ServerConfig,
+    launched: &crate::engine::risky_options::Needs,
+) -> IonResult<()> {
+    record_started_options_at(root, || store_location(root), id, started, launched)
+}
+
+fn record_started_options_at(
+    root: &DataRoot,
+    location: impl Fn() -> IonResult<(PathBuf, bool)>,
+    id: &str,
+    started: &ServerConfig,
+    launched: &crate::engine::risky_options::Needs,
+) -> IonResult<()> {
+    let (path, allow_missing) = location()?;
+    let store = load_store_at(&path, allow_missing)?;
+    // A setup deleted meanwhile keeps no answer.
+    let Some(preset) = store.presets.iter().find(|preset| preset.id == id) else {
+        return Ok(());
+    };
+    let needs_of = |config: &ServerConfig| option_guard::needs_of(root, config).unwrap_or_default();
+    let saved = needs_of(&preset.server_config());
+    let started_needs = needs_of(started);
+    let answer =
+        option_guard::started_answer(preset, &started.host, launched, &started_needs, &saved);
+    let (Some(answer), host) = (answer, &preset.host) else {
+        return Ok(());
+    };
+    mutate_store(root, location, |store| {
+        if let Some(preset) = store.presets.iter_mut().find(|p| p.id == id) {
+            if &preset.host == host {
+                preset.options_confirmed = Some(answer);
+            }
+        }
+        Ok(())
+    })
+}
+
 fn new_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -603,6 +692,7 @@ pub async fn create_preset(
             extra_args: non_empty(extra_args),
             nonloopback_confirmed_at: None,
             nonloopback_confirmed_host: None,
+            options_confirmed: None,
             extensions: extensions.unwrap_or_default(),
             other: Default::default(),
         };
@@ -611,6 +701,7 @@ pub async fn create_preset(
             || store_location(&root),
             preset,
             confirmed.unwrap_or(false),
+            &state.asked,
             |config| crate::commands::server::save_gate(&handle, &ext, &root, config),
         )
     })
@@ -662,6 +753,7 @@ pub async fn update_preset(
             config,
             extensions,
             confirmed.unwrap_or(false),
+            &state.asked,
             |config| crate::commands::server::save_gate(&handle, &ext, &root, config),
         )
     })
@@ -713,6 +805,16 @@ pub struct DefaultPresetSaved {
     pub rebound: bool,
     /// Why an installed auto-start is not bound to the new default.
     pub note: Option<String>,
+}
+
+/// What `set_default_preset` answers: the default was saved, or the setup
+/// turns on options nobody has confirmed, so auto-start could not start it.
+/// Then nothing is written; saving the setup asks and keeps the answer.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum DefaultPresetResult {
+    Saved(DefaultPresetSaved),
+    Options(OptionsConfirmation),
 }
 
 /// `installed` is true when auto-start is installed for a different preset, so a
@@ -768,8 +870,38 @@ fn rebind_gate(bound: IonResult<Option<String>>, new_id: &str) -> RebindGate {
 pub async fn set_default_preset(
     state: crate::state::AppState,
     id: Option<String>,
-) -> IonResult<DefaultPresetSaved> {
+) -> IonResult<DefaultPresetResult> {
     let _binding = removal::AUTOSTART_PRESET.lock().await;
+    if let Some(id) = id.clone() {
+        let root = state.data_root.clone();
+        let question = tokio::task::spawn_blocking(move || {
+            let store = list_presets_recovering_sync(&root)?;
+            let Some(preset) = store.presets.iter().find(|preset| preset.id == id) else {
+                return Err(preset_not_found(&id));
+            };
+            let needs = option_guard::unanswered(&root, preset)?;
+            Ok(needs.map(|needs| option_guard::question(&preset.server_config(), &needs)))
+        })
+        .await
+        .map_err(|e| {
+            IonError::internal(format!("Default preset check stopped: {e}. Try again."))
+        })??;
+        if let Some(question) = question {
+            return Ok(DefaultPresetResult::Options(
+                OptionsConfirmation::ConfirmOptions(question),
+            ));
+        }
+    }
+    save_default_preset(&state, id)
+        .await
+        .map(DefaultPresetResult::Saved)
+}
+
+/// The caller holds `AUTOSTART_PRESET`.
+async fn save_default_preset(
+    state: &crate::state::AppState,
+    id: Option<String>,
+) -> IonResult<DefaultPresetSaved> {
     let root = state.data_root.clone();
     let preset = tokio::task::spawn_blocking(move || {
         mutate_store(&root, || store_location(&root), |store| {
@@ -813,7 +945,7 @@ pub async fn set_default_preset(
     .await
     .map_err(|e| IonError::internal(format!("Auto-start check stopped: {e}.")))?;
     let outcome = match checked {
-        Ok(()) => crate::commands::settings::rebind_autostart_impl(&state, &preset)
+        Ok(()) => crate::commands::settings::rebind_autostart_impl(state, &preset)
             .await
             .map_err(|e| e.detail()),
         Err(e) => Err(e.detail()),
@@ -899,6 +1031,7 @@ mod tests {
             || store_location(root),
             fixture("127.0.0.1"),
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .unwrap();
@@ -945,6 +1078,7 @@ mod tests {
             fixture("127.0.0.1").server_config(),
             None,
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .err()
@@ -968,13 +1102,138 @@ mod tests {
         assert_eq!(per_model["advanced"], values);
     }
 
+    /// Create and update ask once, write nothing before the answer, and keep it
+    /// with the setup; a changed temperature or port keeps it too.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_setup_with_such_options_is_saved_only_with_the_answer() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("preset-options");
+        let asked = Asked::default();
+        let mut preset = fixture("127.0.0.1");
+        preset.extra_args = Some("--tools get_datetime".into());
+        let stored = || list_presets_readonly(&root).unwrap().presets;
+        let asks = |result: &PresetWriteResult| {
+            let shown = serde_json::to_value(result).unwrap();
+            shown["status"] == "confirm_options"
+        };
+        let create = |confirmed| {
+            let location = || store_location(&root);
+            create_preset_at(&root, location, preset.clone(), confirmed, &asked, |_| {
+                Ok(None)
+            })
+            .unwrap()
+        };
+        assert!(asks(&create(true)), "confirmed before it was asked");
+        assert!(stored().is_empty());
+        assert!(!asks(&create(true)));
+        let answer = stored()[0].options_confirmed.clone().unwrap();
+        assert_eq!(answer.host, "127.0.0.1");
+        assert!(answer.grants.contains("--tools=get_datetime"));
+
+        let update = |extra: &str, host: &str, confirmed| {
+            let mut config = preset.server_config();
+            (config.extra_args, config.host) = (Some(extra.into()), host.into());
+            config.port = 8081;
+            update_preset_at(
+                &root,
+                || store_location(&root),
+                "fixture".into(),
+                "Name".into(),
+                config,
+                None,
+                confirmed,
+                &asked,
+                |_| Ok(None),
+            )
+            .unwrap()
+        };
+        assert!(!asks(&update(
+            "--tools get_datetime --temp 1",
+            "127.0.0.1",
+            false
+        )));
+        assert_eq!(stored()[0].options_confirmed, Some(answer.clone()));
+        let more = "--tools get_datetime,read_file";
+        assert!(asks(&update(more, "127.0.0.1", false)));
+        assert_eq!(stored()[0].options_confirmed, Some(answer));
+        assert!(!asks(&update(more, "127.0.0.1", true)));
+        let grants = stored()[0].options_confirmed.clone().unwrap().grants;
+        assert!(grants.contains("--tools=read_file"));
+        assert!(asks(&update(more, "localhost", false)), "another host");
+        assert!(!asks(&update("", "127.0.0.1", false)));
+        assert_eq!(stored()[0].options_confirmed, None);
+        assert!(asks(&update(more, "127.0.0.1", false)), "no longer kept");
+    }
+
+    /// The default is what auto-start starts, so it needs the answer.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_setup_without_the_answer_does_not_become_the_default() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("default-options");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let root = &state.data_root;
+        let add = |id: &str, extra: &str| {
+            let mut preset = fixture("127.0.0.1");
+            (preset.id, preset.extra_args) = (id.into(), Some(extra.into()));
+            mutate_store(
+                root,
+                || store_location(root),
+                |store| {
+                    store.presets.push(preset);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        };
+        add("plain", "--temp 1");
+        add("tools", "--tools get_datetime");
+        let default = || list_presets_readonly(root).unwrap().default_id;
+        let set = |id: &str| set_default_preset(state.clone(), Some(id.into()));
+        assert!(matches!(
+            set("plain").await.unwrap(),
+            DefaultPresetResult::Saved(_)
+        ));
+        let DefaultPresetResult::Options(OptionsConfirmation::ConfirmOptions(question)) =
+            set("tools").await.unwrap()
+        else {
+            panic!("the default was saved without the answer")
+        };
+        assert_eq!(question.options[0].option, "--tools");
+        assert_eq!(default().as_deref(), Some("plain"));
+        // A confirmed start of the setup gives it.
+        let started = fixture_with(root, "tools").server_config();
+        let needs = option_guard::needs_of(root, &started).unwrap();
+        record_started_options(root, "tools", &started, &needs).unwrap();
+        assert!(fixture_with(root, "plain").options_confirmed.is_none());
+        assert!(matches!(
+            set("tools").await.unwrap(),
+            DefaultPresetResult::Saved(_)
+        ));
+        assert_eq!(default().as_deref(), Some("tools"));
+        // Without a preset of that id there is nothing to keep it with.
+        record_started_options(root, "gone", &started, &needs).unwrap();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn fixture_with(root: &DataRoot, id: &str) -> Preset {
+        let store = list_presets_readonly(root).unwrap();
+        store.presets.into_iter().find(|p| p.id == id).unwrap()
+    }
+
     #[test]
     fn first_remote_create_and_update_do_not_touch_the_store() {
         let dir = TempDir::new("preset-bind-refusal");
         let path = dir.path().join("presets.json");
         let location = || Ok((path.clone(), true));
         let root = crate::paths::root_tests::fixed(dir.path());
-        let result = create_preset_at(&root, location, fixture("0.0.0.0"), false, |_| Ok(None));
+        let result = create_preset_at(
+            &root,
+            location,
+            fixture("0.0.0.0"),
+            false,
+            &Asked::default(),
+            |_| Ok(None),
+        );
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
             serde_json::to_value(result.unwrap()).unwrap(),
@@ -984,7 +1243,15 @@ mod tests {
         assert!(result.is_err());
         assert!(!path.exists());
 
-        create_preset_at(&root, location, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(
+            &root,
+            location,
+            fixture("127.0.0.1"),
+            false,
+            &Asked::default(),
+            |_| Ok(None),
+        )
+        .unwrap();
         let before = fs::read(&path).unwrap();
         let result = update_preset_at(
             &root,
@@ -994,6 +1261,7 @@ mod tests {
             fixture("0.0.0.0").server_config(),
             None,
             false,
+            &Asked::default(),
             |_| Ok(None),
         );
         #[cfg(not(target_os = "macos"))]
@@ -1023,14 +1291,30 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(
-                create_preset_at(&root, loc, fixture("127.0.0.1"), false, block).unwrap()
+                create_preset_at(
+                    &root,
+                    loc,
+                    fixture("127.0.0.1"),
+                    false,
+                    &Asked::default(),
+                    block
+                )
+                .unwrap()
             )
             .unwrap()["status"],
             "refused"
         );
         assert!(!path.exists());
         assert!(matches!(
-            create_preset_at(&root, loc, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap(),
+            create_preset_at(
+                &root,
+                loc,
+                fixture("127.0.0.1"),
+                false,
+                &Asked::default(),
+                |_| Ok(None)
+            )
+            .unwrap(),
             PresetWriteResult::Saved(_)
         ));
         let bytes = fs::read(&path).unwrap();
@@ -1042,6 +1326,7 @@ mod tests {
             fixture("127.0.0.1").server_config(),
             None,
             false,
+            &Asked::default(),
             block,
         )
         .unwrap();
@@ -1066,6 +1351,7 @@ mod tests {
                 fixture("127.0.0.1").server_config(),
                 Some(sent.clone()),
                 false,
+                &Asked::default(),
                 sees_sent
             )
             .unwrap(),
@@ -1098,6 +1384,7 @@ mod tests {
             config.clone(),
             None,
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .unwrap();
@@ -1138,6 +1425,7 @@ mod tests {
             config,
             Some(replaced),
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .unwrap();
@@ -1157,7 +1445,7 @@ mod tests {
     }
 
     /// The store at `path`, created when missing.
-    fn at(path: &Path) -> impl FnOnce() -> IonResult<(PathBuf, bool)> + '_ {
+    fn at(path: &Path) -> impl Fn() -> IonResult<(PathBuf, bool)> + '_ {
         move || Ok((path.to_path_buf(), true))
     }
 
@@ -1209,6 +1497,7 @@ mod tests {
             || Ok((path.clone(), true)),
             fixture("127.0.0.1"),
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .unwrap();
@@ -1238,6 +1527,7 @@ mod tests {
             at(&path),
             fixture("127.0.0.1"),
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .unwrap();
@@ -1494,6 +1784,7 @@ mod tests {
                 at(&path),
                 fixture("127.0.0.1"),
                 false,
+                &Asked::default(),
                 |_| Ok(None),
             )
             .unwrap();
@@ -1566,6 +1857,7 @@ mod tests {
             at(&path),
             fixture("0.0.0.0"),
             false,
+            &Asked::default(),
             |_| Ok(None),
         );
         #[cfg(not(target_os = "macos"))]
@@ -1580,6 +1872,7 @@ mod tests {
             at(&path),
             fixture("127.0.0.1"),
             false,
+            &Asked::default(),
             |_| {
                 Ok(Some(
                     Decision::refuse("Refused by policy: example.").blocking_save(),
@@ -1609,15 +1902,29 @@ mod tests {
             .unwrap();
         // The lock lives in another folder, so `dir` holds only the store.
         let (_locks, root) = crate::paths::root_tests::temp_root("presets-publish-failure-locks");
-        assert!(
-            create_preset_at(&root, at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).is_err()
-        );
+        assert!(create_preset_at(
+            &root,
+            at(&path),
+            fixture("127.0.0.1"),
+            false,
+            &Asked::default(),
+            |_| Ok(None)
+        )
+        .is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         drop(held);
         // The failed publication released the lock.
-        create_preset_at(&root, at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(
+            &root,
+            at(&path),
+            fixture("127.0.0.1"),
+            false,
+            &Asked::default(),
+            |_| Ok(None),
+        )
+        .unwrap();
         assert_eq!(
             load_store_at(&path, false).unwrap().default_id.as_deref(),
             Some("fixture")
@@ -1654,6 +1961,7 @@ mod tests {
                                 advanced: None,
                                 nonloopback_confirmed_at: None,
                                 nonloopback_confirmed_host: None,
+                                options_confirmed: None,
                                 extensions: ExtensionValues::new(),
                                 other: Default::default(),
                             });
@@ -1706,7 +2014,15 @@ mod tests {
             let mut preset = fixture("127.0.0.1");
             preset.id = format!("c{writer}-{n}");
             preset.name = preset.id.clone();
-            create_preset_at(&root, || store_location(&root), preset, false, |_| Ok(None)).unwrap();
+            create_preset_at(
+                &root,
+                || store_location(&root),
+                preset,
+                false,
+                &Asked::default(),
+                |_| Ok(None),
+            )
+            .unwrap();
         }
         let waits = crate::paths::store_lock::WAITS.load(std::sync::atomic::Ordering::Relaxed);
         fs::write(dir.join(format!("waits-{writer}")), waits.to_string()).unwrap();
@@ -1806,6 +2122,7 @@ mod tests {
                     || store_location(&root),
                     fixture("127.0.0.1"),
                     false,
+                    &Asked::default(),
                     |_| Ok(None),
                 )
                 .map(|_| ())
@@ -1856,6 +2173,7 @@ mod tests {
             at(&path),
             fixture("127.0.0.1"),
             false,
+            &Asked::default(),
             |_| Ok(None),
         )
         .unwrap();

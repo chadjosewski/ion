@@ -836,6 +836,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             recovery: false,
             failed_exit_code: failed_run(info).filter(|_| installed),
             problem,
+            unconfirmed_options: Vec::new(),
         }
     }
 
@@ -1006,6 +1007,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                     recovery: false,
                     failed_exit_code: None,
                     problem: None,
+                    unconfirmed_options: Vec::new(),
                 }
             }
         };

@@ -4,6 +4,7 @@
 //! for a launch and returns the `Admitted` token that
 //! `process::spawn_engine` takes.
 
+use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -29,8 +30,10 @@ use crate::engine::launch::{
     assemble, assemble_with, AppliedProposal, PreparedLaunch, ProposalError, Resolved,
     NO_OPTION_LIST,
 };
+use crate::engine::risky_options::Needs;
 use crate::logging::RefusalStage;
 use crate::net::validate_prepared_command;
+use crate::option_guard::{needs_of_launch, unreadable};
 use crate::IonError;
 
 // Only the tests name these; they reach them through `use super::*`.
@@ -536,6 +539,8 @@ pub(crate) struct Request {
     pub(crate) config: ServerConfig,
     pub(crate) purpose: Purpose,
     pub(crate) replacing: Option<ReplacedServer>,
+    /// What the user confirmed for this start (`option_guard`).
+    pub(crate) confirmed: BTreeSet<String>,
 }
 
 /// How an admission ended.
@@ -548,7 +553,11 @@ pub(crate) enum Verdict {
     Refused(Decision),
     /// The final command failed ion's key check.
     Failed(IonError),
-    /// The key check did not finish within `PREPARE_TIMEOUT`.
+    /// The final command turns on options that the request does not confirm.
+    Unconfirmed(Needs),
+    /// ion cannot tell what the final command turns on.
+    Unreadable(IonError),
+    /// These checks did not finish within `PREPARE_TIMEOUT`.
     PrepareTimedOut,
 }
 
@@ -561,9 +570,15 @@ pub(crate) struct Admitted {
     command: Command,
     launch: Arc<LaunchView>,
     decision: Decision,
+    needs: Needs,
 }
 
 impl Admitted {
+    /// What the launch turns on, all of it confirmed.
+    pub(crate) fn needs(&self) -> &Needs {
+        &self.needs
+    }
+
     /// The launch as admission saw it.
     pub(crate) fn launch(&self) -> Arc<LaunchView> {
         Arc::clone(&self.launch)
@@ -608,6 +623,7 @@ impl Admitted {
             command,
             launch: Arc::new(view),
             decision: Decision::admit(),
+            needs: Needs::default(),
             prepared: None,
         }
     }
@@ -638,8 +654,9 @@ pub(crate) async fn admit_by(
 /// not start. In order: a provider that failed registration refuses; this
 /// computer's launch policy refuses a start it does not allow, with
 /// providers or without; the advisors' proposals join the launch, and one
-/// ion cannot apply refuses; the final command passes ion's key check
-/// within `PREPARE_TIMEOUT`; the admission providers decide on the final
+/// ion cannot apply refuses; the final command passes ion's key check and
+/// turns on nothing that is not confirmed (`option_guard`), both within
+/// `PREPARE_TIMEOUT`; the admission providers decide on the final
 /// launch. Providers are waited for until `deadline`, which their views
 /// carry. The stage names the check that refused; it is `Admission` when
 /// nothing was refused.
@@ -683,24 +700,30 @@ async fn admit_after_policy(
     };
     // The key check reads --api-key-file, which may sit on an unreachable
     // share: it runs on a blocking thread, and ion stops waiting in time.
-    let PreparedLaunch {
-        command, grammar, ..
-    } = prepared;
     let config = request.config;
+    let of = Arc::clone(&resolved);
     let checked = tokio::time::timeout(
         PREPARE_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            let checked = validate_prepared_command(&config, &command, grammar.as_deref());
-            (command, checked)
+            let checked =
+                validate_prepared_command(&config, &prepared.command, prepared.grammar.as_deref());
+            let needs = needs_of_launch(&of, &prepared);
+            (prepared.command, checked, needs)
         }),
     )
     .await;
-    let command = match checked {
-        Ok(Ok((command, Ok(())))) => command,
-        Ok(Ok((_, Err(error)))) => return Verdict::Failed(error),
+    let (command, needs) = match checked {
+        Ok(Ok((command, Ok(()), needs))) => (command, needs),
+        Ok(Ok((_, Err(error), _))) => return Verdict::Failed(error),
         // The check ran out of time, or its thread panicked or never ran.
         Ok(Err(_)) | Err(_) => return Verdict::PrepareTimedOut,
     };
+    if let Some(error) = unreadable(&needs) {
+        return Verdict::Unreadable(error);
+    }
+    if !needs.covered(&request.confirmed) {
+        return Verdict::Unconfirmed(needs);
+    }
     let decision = decide(ext, Arc::clone(&launch), deadline).await;
     if decision.is_refusal() {
         return Verdict::Refused(decision);
@@ -709,6 +732,7 @@ async fn admit_after_policy(
         command,
         launch,
         decision,
+        needs,
         prepared: None,
     })
 }
@@ -756,6 +780,8 @@ pub(crate) struct Checked {
     pub(crate) decision: Decision,
     pub(crate) applied: Vec<ShownProposal>,
     pub(crate) record: Option<LaunchRecord>,
+    /// What the launch turns on (`option_guard`), when the check got that far.
+    pub(crate) needs: Option<Needs>,
 }
 
 impl Checked {
@@ -765,6 +791,7 @@ impl Checked {
             decision,
             applied: Vec::new(),
             record: None,
+            needs: None,
         }
     }
 }
@@ -778,9 +805,18 @@ pub(crate) async fn check_detailed_by(
     deadline: Instant,
 ) -> Checked {
     match proposed_launch(ext, &resolved, &request, deadline).await {
-        Ok(Proposed { view, shown, .. }) => {
+        Ok(Proposed {
+            view,
+            shown,
+            prepared,
+        }) => {
             let record = view.record.clone();
+            let needs = tokio::task::spawn_blocking(move || needs_of_launch(&resolved, &prepared));
             Checked {
+                needs: tokio::time::timeout(PREPARE_TIMEOUT, needs)
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
                 decision: decide(ext, view, deadline).await,
                 applied: shown,
                 record: Some(record),
@@ -1050,6 +1086,7 @@ pub(crate) mod tests {
             config: LaunchView::for_test().config,
             purpose: Purpose::Check,
             replacing: None,
+            confirmed: Default::default(),
         };
         check_by(
             &ext(Sees(seen.clone())),
@@ -1466,6 +1503,7 @@ pub(crate) mod tests {
             config: LaunchView::for_test().config,
             purpose: Purpose::Start,
             replacing: None,
+            confirmed: Default::default(),
         };
         let by = || Instant::now() + Duration::from_millis(200);
         for ext in [
@@ -1781,6 +1819,7 @@ pub(crate) mod tests {
             config: LaunchView::for_test().config,
             purpose: Purpose::Check,
             replacing: Some(ReplacedServer::new(3, Some(9), None)),
+            confirmed: Default::default(),
         };
         let d = check_by(
             &ext(Recorder(seen.clone())),
@@ -1808,7 +1847,65 @@ pub(crate) mod tests {
             config: LaunchView::for_test().config,
             purpose: Purpose::Start,
             replacing: None,
+            confirmed: Default::default(),
         }
+    }
+
+    /// An option an extension adds passes the same question as the user's own:
+    /// the admission providers are not asked before the answer.
+    #[tokio::test]
+    async fn an_option_an_extension_adds_does_not_slip_past_the_question() {
+        let decided = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let extensions = Extensions::none()
+            .without_machine_policy()
+            .with_advisor(Arc::new(Advises("example.a", "--media-path", "/pictures")))
+            .with_admission(Arc::new(Counted(decided.clone())));
+        let by = || Instant::now() + Duration::from_secs(5);
+        let mut request = start_request();
+        let resolved = Arc::new(with_grammar());
+        let start = |request| admit_by(&extensions, resolved.clone(), request, by());
+        let Verdict::Unconfirmed(needs) = start(request.clone()).await else {
+            panic!("started without the answer")
+        };
+        assert_eq!(needs.names(), ["--media-path"]);
+        assert_eq!(needs.options[0].place, "a launch policy extension");
+        assert_eq!(decided.load(Ordering::SeqCst), 0);
+        // A check says what a start would ask about.
+        request.purpose = Purpose::Check;
+        let checked = check_detailed_by(&extensions, resolved.clone(), request.clone(), by()).await;
+        assert_eq!(checked.needs.as_ref(), Some(&needs));
+        assert!(!checked.decision.is_refusal());
+        request.purpose = Purpose::Start;
+        request.confirmed = needs.grants.clone();
+        let Verdict::Admitted(admitted) = start(request).await else {
+            panic!("the answer was not taken")
+        };
+        assert_eq!(admitted.needs(), &needs);
+    }
+
+    /// A file the launch depends on that ion cannot read is an error, not a
+    /// question, whatever was confirmed.
+    #[tokio::test]
+    async fn a_launch_ion_cannot_judge_does_not_start() {
+        let mut resolved = with_grammar();
+        let missing = std::env::temp_dir()
+            .join("ion-no-such-folder")
+            .join("mcp.json");
+        resolved.groups[2].words = vec![
+            "--mcp-servers-config".into(),
+            missing.to_string_lossy().into_owned(),
+        ];
+        let verdict = admit_by(
+            &Extensions::none().without_machine_policy(),
+            Arc::new(resolved),
+            start_request(),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+        let Verdict::Unreadable(error) = verdict else {
+            panic!("expected an error")
+        };
+        assert!(error.detail().contains("--mcp-servers-config"), "{error}");
     }
 
     /// An advisor and admission provider at a surface version that previews

@@ -44,6 +44,7 @@ fn request(purpose: Purpose, per_slot: i32, context: Option<i32>) -> Request {
         config,
         purpose,
         replacing: None,
+        confirmed: Default::default(),
     }
 }
 

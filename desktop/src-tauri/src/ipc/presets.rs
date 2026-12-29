@@ -94,6 +94,6 @@ pub async fn delete_preset(
 pub async fn set_default_preset(
     state: State<'_, AppState>,
     id: Option<String>,
-) -> IonResult<presets::DefaultPresetSaved> {
+) -> IonResult<presets::DefaultPresetResult> {
     presets::set_default_preset(state.inner().clone(), id).await
 }

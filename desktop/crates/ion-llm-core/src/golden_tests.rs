@@ -496,11 +496,49 @@ fn check_launch_admitted_and_watched() {
         decision: Decision::admit_watched("Example watched admission."),
         applied: vec![],
         launch: None,
+        question: None,
     };
     check(
         &check_result,
         golden!("check-launch.admit-watched.json"),
         golden!("check-launch.admit-watched.min.json"),
+    );
+}
+
+fn options_question() -> crate::option_guard::OptionsQuestion {
+    crate::option_guard::OptionsQuestion {
+        network: true,
+        host: "0.0.0.0".into(),
+        options: vec![crate::engine::risky_options::TurnedOn {
+            option: "--tools".into(),
+            value: Some("get_info".into()),
+            place: "Extra arguments in Settings".into(),
+            allows: "Example sentence.".into(),
+        }],
+    }
+}
+
+#[test]
+fn start_status_confirm_options() {
+    check(
+        &StartStatus::ConfirmOptions(options_question()),
+        golden!("start-status.confirm-options.json"),
+        golden!("start-status.confirm-options.min.json"),
+    );
+}
+
+#[test]
+fn check_launch_with_a_question() {
+    let check_result = LaunchCheck {
+        decision: Decision::admit(),
+        applied: vec![],
+        launch: None,
+        question: Some(options_question()),
+    };
+    check(
+        &check_result,
+        golden!("check-launch.question.json"),
+        golden!("check-launch.question.min.json"),
     );
 }
 

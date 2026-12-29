@@ -23,6 +23,10 @@ const EXIT_POLICY_STOP: i32 = 7;
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 const PREPARE_FAILURE: &str = "Could not prepare the engine launch.";
 const REFUSED: &str = "Launch refused.";
+const OPTIONS_REFUSED: &str =
+    "The preset turns on options that let a model or a client act on this computer, and nobody has confirmed them for it. Open ion, choose the preset on Home, press Start and confirm.";
+const OPTIONS_UNREADABLE: &str =
+    "Could not read a file that says what the preset's options turn on: the one --mcp-servers-config names, or llama.cpp's config.ini.";
 const PICTURE_FILE_REFUSED: &str =
     "The preset's picture file cannot be used. Run Check on the preset in ion to see which file and why.";
 
@@ -568,10 +572,12 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         }
     };
     let config = preset.server_config();
+    let confirmed =
+        crate::option_guard::confirmed_on(preset.options_confirmed.as_ref(), &config.host);
     let guard_config = config.clone();
     let guard_root = root.clone();
     if let Some(code) = binding_step(stop, Duration::from_secs(10), move || {
-        crate::net::validate_preset_for_autostart(&guard_root, &preset, &guard_config)
+        crate::net::validate_preset_binding(&guard_root, &preset, &guard_config)
     })
     .await
     {
@@ -660,6 +666,7 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         config,
         purpose: Purpose::Start,
         replacing: None,
+        confirmed,
     };
     let mut first = true;
     // The check that refused the latest attempt, for the refusal record.
@@ -724,6 +731,17 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         Some(Verdict::Failed(_)) => {
             launch_refused(RefusalStage::KeyCheck, None);
             return 4;
+        }
+        Some(Verdict::Unconfirmed(_)) => {
+            launcher_event(Level::WARN, OPTIONS_REFUSED);
+            launch_refused(RefusalStage::Options, None);
+            return 4;
+        }
+        // A file on a drive that is not there yet: a failure, which recovery
+        // tries again, and no refusal.
+        Some(Verdict::Unreadable(_)) => {
+            launcher_event(Level::ERROR, OPTIONS_UNREADABLE);
+            return 1;
         }
         Some(Verdict::PrepareTimedOut) => {
             launcher_event(Level::ERROR, PREPARE_FAILURE);
@@ -1268,6 +1286,66 @@ mod tests {
         assert!(!format!("{:?}", test_events(dir.path())).contains("mmproj"));
     }
 
+    /// Nobody can be asked at sign-in: a preset whose options nobody confirmed
+    /// is refused, and ion's log names no value. A file ion cannot read is a
+    /// failure, which recovery tries again.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn unconfirmed_options_are_refused_at_sign_in_without_their_values_in_the_log() {
+        let dir = TempDir::new("launcher-options-refused");
+        let (root, config) = files_to_wait_for(&dir, None);
+        let engine = dir.path().join("llama-server.exe");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let help = include_str!("engine/fixtures/llama-server-help-b12110.txt");
+        crate::engine::llamacpp::as_probed(&engine, help);
+        let _logs = test_logs(dir.path());
+        let engine_log = dir.path().join("autostart.log");
+        let log = File::create(&engine_log).unwrap();
+        let missing = dir.path().join("absent").join("mcp-canary.json");
+        let missing = format!("--mcp-servers-config '{}'", missing.display());
+        for (extra, line, code) in [
+            (
+                r#"--mcp-servers-json '{"key":"canary"}'"#,
+                OPTIONS_REFUSED,
+                4,
+            ),
+            (missing.as_str(), OPTIONS_UNREADABLE, 1),
+        ] {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|taken| taken.local_addr())
+                .unwrap()
+                .port();
+            let store = serde_json::json!({
+                "default_id": null,
+                "presets": [{
+                    "id": "fixture", "name": "Fixture", "model_path": config.model_path,
+                    "host": "127.0.0.1", "port": port, "created_at": 0, "extra_args": extra,
+                }],
+            });
+            let presets = root.config_dir().unwrap().join("presets.json");
+            fs::write(presets, store.to_string()).unwrap();
+            let (_tx, mut stop) = tokio::sync::watch::channel(false);
+            let ext = Extensions::none().without_machine_policy();
+            assert_eq!(
+                serve(&root, "fixture".into(), &log, &mut stop, &ext).await,
+                code
+            );
+            let said = messages(dir.path());
+            assert!(said.iter().any(|message| message == line), "{said:?}");
+        }
+        assert_eq!(fs::read_to_string(&engine_log).unwrap(), "");
+        let events = format!("{:?}", test_events(dir.path()));
+        assert!(
+            events.contains("\"options\"") || events.contains("options"),
+            "{events}"
+        );
+        assert!(!events.contains("canary"), "{events}");
+    }
+
     fn args(items: &[&str]) -> Mode {
         parse_args(items.iter().map(OsString::from))
     }
@@ -1608,6 +1686,7 @@ mod tests {
                     config: LaunchView::for_test().config,
                     purpose: Purpose::Start,
                     replacing: None,
+                    confirmed: Default::default(),
                 };
                 let (ext, stages) = (&ext, &stages);
                 async move {
@@ -2019,6 +2098,7 @@ mod tests {
                 config,
                 purpose: crate::launch_policy::Purpose::Start,
                 replacing: None,
+                confirmed: Default::default(),
             };
             let deadline = tokio::time::Instant::now() + crate::launch_policy::PROVIDER_TIMEOUT;
             let Verdict::Failed(error) = crate::launch_policy::pipeline::admit_by(

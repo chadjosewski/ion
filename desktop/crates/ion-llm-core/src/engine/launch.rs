@@ -184,6 +184,9 @@ pub(crate) struct PreparedLaunch {
     /// The program's option grammar from `Resolved`, for checking the
     /// command's arguments (`net::validate_prepared_command`).
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
+    /// The arguments with each word's source and its secrets, for
+    /// `option_guard`; without the engine key.
+    pub(crate) words: Vec<(Provenance, String)>,
     /// For each proposal `assemble_with` applied, in order, the ion-default
     /// words it replaced, redacted as the record shows them; empty for a
     /// proposal that replaced nothing, and for `assemble`.
@@ -312,6 +315,16 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
         command,
         record,
         grammar: resolved.grammar.clone(),
+        words: resolved
+            .groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .words
+                    .iter()
+                    .map(|word| (group.provenance, word.clone()))
+            })
+            .collect(),
         replaced: Vec::new(),
     }
 }
@@ -890,6 +903,18 @@ pub(crate) fn llama_config_candidates(
             .chain(user.map(config))
             .collect()
     }
+}
+
+/// `llama_config_candidates` of this process, each with whether it is there.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn llama_config_files() -> Vec<(PathBuf, bool)> {
+    llama_config_candidates(cfg!(windows), |name| std::env::var_os(name))
+        .into_iter()
+        .map(|path| {
+            let present = path.is_file();
+            (path, present)
+        })
+        .collect()
 }
 
 /// A server-log note for each router-child variable that is set; ion

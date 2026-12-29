@@ -33,6 +33,8 @@ pub mod logging;
 pub mod model_context;
 #[doc(hidden)]
 pub mod net;
+/// The question before a launch that lets a model or a client act on this computer.
+pub mod option_guard;
 #[doc(hidden)]
 pub mod paths;
 #[doc(hidden)]

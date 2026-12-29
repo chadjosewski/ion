@@ -313,7 +313,7 @@ impl LlamaOptions {
 /// The most ion reads of a config.ini or of mlx-lm's server source.
 const READ_LIMIT: u64 = 4 * 1024 * 1024;
 
-fn read_bounded(path: &Path) -> Option<String> {
+pub(super) fn read_bounded(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?

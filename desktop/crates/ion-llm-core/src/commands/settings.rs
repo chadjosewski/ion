@@ -491,6 +491,10 @@ pub struct AutostartStatus {
     pub failed_exit_code: Option<i32>,
     /// Scheduled task: why auto-start needs the user; `installed` is false then.
     pub problem: Option<AutostartProblem>,
+    /// The bound preset's options that nobody has confirmed, so the next
+    /// sign-in start is refused. Filled in by the auto-start commands.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_options: Vec<String>,
 }
 
 /// A scheduled task that does not fit ion's record. ion changes neither.
@@ -2435,6 +2439,10 @@ pub struct ExtraArgsCheck {
     /// Set when Start splits it into other words than at whitespace alone,
     /// as ion split extra arguments before quotes counted.
     pub resplit: Option<Resplit>,
+    /// The options among them with which a model or a client can act on this
+    /// computer (`option_guard`), so ion asks before a start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allows: Vec<String>,
 }
 
 /// The words of a value that splits otherwise since quotes count.
@@ -2452,7 +2460,10 @@ pub struct Resplit {
 /// honoured (bare JSON) is flagged before a launch fails, and a saved one
 /// that splits otherwise now is pointed out.
 pub fn check_extra_args(value: String) -> ExtraArgsCheck {
-    extra_args_check(&value)
+    ExtraArgsCheck {
+        allows: crate::option_guard::turned_on_by(&value),
+        ..extra_args_check(&value)
+    }
 }
 
 /// How a start reads the allowed web pages in Settings (`check_web_pages`).
@@ -2486,11 +2497,12 @@ fn extra_args_check(value: &str) -> ExtraArgsCheck {
     match extra_args_words(value) {
         Err(why) => ExtraArgsCheck {
             problem: Some(why),
-            resplit: None,
+            ..Default::default()
         },
         Ok(_) => ExtraArgsCheck {
             problem: None,
             resplit: resplit(value).map(|(now, before)| Resplit { now, before }),
+            allows: Vec::new(),
         },
     }
 }
@@ -2500,7 +2512,7 @@ fn extra_args_check(value: &str) -> ExtraArgsCheck {
 fn extra_args_check(value: &str) -> ExtraArgsCheck {
     ExtraArgsCheck {
         problem: crate::engine::mlx_options::words(value).err(),
-        resplit: None,
+        ..Default::default()
     }
 }
 
@@ -2562,10 +2574,26 @@ fn recovery_for(root: &DataRoot, installed: bool) -> bool {
 async fn with_recovery(root: &DataRoot, mut status: AutostartStatus) -> AutostartStatus {
     let root = root.clone();
     let installed = status.installed;
-    status.recovery = blocking(move || Ok(recovery_for(&root, installed)))
-        .await
-        .unwrap_or(false);
+    let bound = status.bound_preset_id.clone().filter(|_| installed);
+    (status.recovery, status.unconfirmed_options) = blocking(move || {
+        let options = bound.map(|id| unconfirmed_options(&root, &id));
+        Ok((recovery_for(&root, installed), options.unwrap_or_default()))
+    })
+    .await
+    .unwrap_or_default();
     status
+}
+
+/// The options of the setup `id` without the answer; empty also when ion
+/// cannot tell.
+fn unconfirmed_options(root: &DataRoot, id: &str) -> Vec<String> {
+    let preset = presets::list_presets_readonly(root)
+        .ok()
+        .and_then(|store| store.presets.into_iter().find(|preset| preset.id == id));
+    preset
+        .and_then(|preset| crate::option_guard::unanswered(root, &preset).ok()?)
+        .map(|needs| needs.names())
+        .unwrap_or_default()
 }
 
 /// `outcome` with `recovery` filled in on the status it carries.
@@ -3238,6 +3266,7 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         recovery: false,
         failed_exit_code: None,
         problem: None,
+        unconfirmed_options: Vec::new(),
     })
 }
 
@@ -3398,6 +3427,30 @@ pub(crate) mod serving {
 
 #[cfg(test)]
 mod tests {
+    /// The auto-start status names what the bound setup still needs confirmed.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_status_names_the_bound_setups_unconfirmed_options() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("status-options");
+        let store = |answer: serde_json::Value| {
+            let store = serde_json::json!({ "default_id": null, "presets": [{
+                "id": "a", "name": "A", "model_path": "x", "host": "127.0.0.1", "port": 8080,
+                "created_at": 0, "extra_args": "--tools get_datetime", "options_confirmed": answer,
+            }]});
+            std::fs::create_dir_all(root.config_dir().unwrap()).unwrap();
+            let path = root.config_dir().unwrap().join("presets.json");
+            std::fs::write(path, store.to_string()).unwrap();
+        };
+        store(serde_json::Value::Null);
+        assert_eq!(super::unconfirmed_options(&root, "a"), ["--tools"]);
+        assert!(super::unconfirmed_options(&root, "gone").is_empty());
+        store(serde_json::json!({
+            "confirmed_at": "2026-01-02T03:04:05Z", "host": "127.0.0.1",
+            "grants": ["--tools=get_datetime", "--tools-runtime="],
+        }));
+        assert!(super::unconfirmed_options(&root, "a").is_empty());
+    }
+
     #[test]
     fn a_refused_install_carries_its_decision() {
         let autostart = super::AutostartStatus {
@@ -3415,6 +3468,7 @@ mod tests {
             recovery: false,
             failed_exit_code: None,
             problem: None,
+            unconfirmed_options: Vec::new(),
         };
         let v = serde_json::to_value(super::refused_install(
             crate::launch_policy::Decision::refuse("No."),

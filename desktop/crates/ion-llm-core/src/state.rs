@@ -420,6 +420,8 @@ pub struct AppStateInner {
     pub(crate) data_root: DataRoot,
     /// The Settings copies this state served, which a save is compared with.
     pub(crate) settings_bases: std::sync::Mutex<crate::commands::settings::SettingsBases>,
+    /// The option questions asked last, which `confirmed` answers.
+    pub(crate) asked: crate::option_guard::Asked,
 }
 
 impl std::ops::Deref for AppState {
@@ -452,6 +454,7 @@ impl AppState {
             log_window_size: std::sync::Mutex::new(None),
             data_root,
             settings_bases: Default::default(),
+            asked: Default::default(),
         }))
     }
 

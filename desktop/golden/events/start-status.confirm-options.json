@@ -1,0 +1,13 @@
+{
+  "status": "confirm_options",
+  "network": true,
+  "host": "0.0.0.0",
+  "options": [
+    {
+      "option": "--tools",
+      "value": "get_info",
+      "place": "Extra arguments in Settings",
+      "allows": "Example sentence."
+    }
+  ]
+}

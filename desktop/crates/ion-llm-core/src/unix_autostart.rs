@@ -699,6 +699,7 @@ mod runtime {
                 .and_then(|native| launchd_last_exit(&native.details))
                 .and_then(crate::launcher::failed_exit_code),
             problem: None,
+            unconfirmed_options: Vec::new(),
         })
     }
 

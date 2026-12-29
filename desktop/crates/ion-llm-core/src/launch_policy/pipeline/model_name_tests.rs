@@ -17,6 +17,7 @@ fn request(purpose: Purpose, name: Option<&str>) -> Request {
         config,
         purpose,
         replacing: None,
+        confirmed: Default::default(),
     }
 }
 

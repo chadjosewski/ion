@@ -2419,6 +2419,7 @@ mod tests {
             recovery: false,
             failed_exit_code: None,
             problem: None,
+            unconfirmed_options: Vec::new(),
         }
     }
 
