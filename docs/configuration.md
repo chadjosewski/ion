@@ -274,8 +274,10 @@ llama.cpp b12110.
   Home for which ion found such a file. It says that the file is there, not that
   the two work together or how well the model sees.
 - When a preset names a picture file, Doctor has a line **Picture files** under
-  Models. It reads each of those files as a start would, and names the presets
-  whose file is missing or refused, with the reason.
+  Models. It judges each of those files as a start would, together with the
+  Extra arguments and the engine's options, and names the presets whose file is
+  missing or refused, with the reason. A file that cannot be read within ten
+  seconds, for example on a network drive that does not answer, is named too.
 - Before a start, at Check and at sign-in, ion reads the start of the file and
   refuses one that is missing, cannot be read, is not a GGUF file, is cut off, or
   is a model instead of a projector. It also refuses a projector whose width is

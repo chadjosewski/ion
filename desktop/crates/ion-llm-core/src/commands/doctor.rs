@@ -984,10 +984,16 @@ fn check_models(root: &DataRoot, app_settings: Option<&settings::Settings>) -> V
     // A presets file that cannot be read has its own line in Storage.
     #[cfg(not(target_os = "macos"))]
     if let Ok(store) = presets::list_presets_readonly(root) {
+        // An engine without a readable option list has its own line.
+        let options = |settings: &settings::Settings| {
+            let engine = resolve_server(root, settings).ok()?;
+            crate::engine::llamacpp::advanced_catalog(&engine.path).ok()
+        };
         let around = crate::engine::picture_file::Surroundings::read();
         checks.extend(picture_files_check(
             &store.presets,
             app_settings,
+            options,
             PICTURE_FILES_TIMEOUT,
             move |file, model, words| {
                 crate::engine::picture_file::refusal_of_setup(file, model, words, &around)
@@ -1009,12 +1015,13 @@ const PICTURE_FILES_TIMEOUT: Duration = Duration::from_secs(10);
 /// The picture files that `presets` name; None when none does. It says what
 /// the check before a start would refuse; that check runs for one preset at a
 /// time, on Home and at sign-in. `look` judges a file for a model beside Extra
-/// arguments (`refusal_of_setup`); each file gets a thread, so that one on a
+/// arguments (`refusal_of_setup`), and `options` reads the engine's; each file gets a thread, so that one on a
 /// dead drive holds up neither the others nor, past `limit`, the report.
 #[cfg(not(target_os = "macos"))]
 fn picture_files_check(
     presets: &[presets::Preset],
     settings: Option<&settings::Settings>,
+    options: impl FnOnce(&settings::Settings) -> Option<crate::engine::advanced::Catalog>,
     limit: Duration,
     look: impl Fn(&str, &str, Option<&[String]>) -> Option<String> + Send + Sync + 'static,
 ) -> Option<CheckResult> {
@@ -1023,6 +1030,12 @@ fn picture_files_check(
         crate::engine::llamacpp::parse_extra_args(text.unwrap_or(""), "Extra arguments").ok()
     };
     let shared = settings.and_then(|settings| words(settings.extra_args.as_deref()));
+    let names_one =
+        |preset: &presets::Preset| preset.advanced.as_ref().is_some_and(|o| o.mmproj.is_some());
+    // The engine is asked for its options only for a preset that needs them.
+    let catalog = settings
+        .filter(|_| presets.iter().any(names_one))
+        .and_then(options);
     let look = std::sync::Arc::new(look);
     let mut asked = Vec::new();
     for preset in presets {
@@ -1031,12 +1044,16 @@ fn picture_files_check(
             continue;
         };
         let extra = shared.as_ref().zip(words(preset.extra_args.as_deref()));
+        let refused = catalog.as_ref().zip(extra.as_ref());
+        let refused = refused.and_then(|(catalog, (shared, own))| {
+            crate::engine::advanced::picture_file_refusal(file, catalog, [shared, own])
+        });
         let extra = extra.map(|(shared, own)| [shared.as_slice(), &own].concat());
         let (answer, answered) = mpsc::channel();
         let (look, path, model) = (look.clone(), file.to_string(), preset.model_path.clone());
         std::thread::spawn(move || {
             // Nobody listens any more once the time is up.
-            let _ = answer.send(look(&path, &model, extra.as_deref()));
+            let _ = answer.send(refused.or_else(|| look(&path, &model, extra.as_deref())));
         });
         asked.push((&preset.name, file, answered));
     }
@@ -2206,7 +2223,14 @@ mod tests {
             let look = move |file: &str, model: &str, words: Option<&[String]>| {
                 crate::engine::picture_file::refusal_of_setup(file, model, words, &quiet)
             };
-            picture_files_check(presets, settings.as_ref(), Duration::from_secs(30), look)
+            let options = |_: &settings::Settings| {
+                let help = include_str!("../engine/fixtures/llama-server-help-master.txt");
+                let grammar = crate::engine::option_grammar::OptionGrammar::from_help(help)?;
+                let grammar = std::sync::Arc::new(grammar);
+                Some(crate::engine::advanced::Catalog::llama(help, grammar))
+            };
+            let limit = Duration::from_secs(30);
+            picture_files_check(presets, settings.as_ref(), options, limit, look)
         };
         // No row without a preset that names one, whatever lies in the folder.
         assert!(row(&[], Some("")).is_none());
@@ -2264,6 +2288,34 @@ mod tests {
             assert_eq!(row(&presets, settings).unwrap().status, CheckStatus::Pass);
         }
 
+        // A second source in Extra arguments is refused like at a start, which
+        // knows an option from another one's value.
+        let g = |extra: &str| [preset("g", Some(&good), extra)];
+        for (presets, settings, source) in [
+            (g("--mmproj=/m/p.gguf"), "", "this launch"),
+            (g("--no_mmproj"), "", "this launch"),
+            (g(""), "--mmproj-url https://h.invalid/x", "Settings"),
+        ] {
+            let found = row(&presets, Some(settings)).unwrap();
+            assert_eq!(found.status, CheckStatus::Warn);
+            let says =
+                format!("“g”: Advanced option mmproj also appears in Extra arguments in {source}.");
+            assert!(found.detail.starts_with(&says), "{}", found.detail);
+        }
+        for extra in ["--alias --mmproj", "--no-mmproj-offload", "--port 1"] {
+            assert_eq!(
+                row(&g(extra), Some("")).unwrap().status,
+                CheckStatus::Pass,
+                "{extra}"
+            );
+        }
+        let relative = row(&[preset("r", Some("mmproj.gguf"), "")], Some("")).unwrap();
+        assert!(
+            relative.detail.contains("It is \"mmproj.gguf\"."),
+            "{}",
+            relative.detail
+        );
+
         // Many presets do not make a text no tooltip can hold.
         let many: Vec<_> = (0..5)
             .map(|n| preset(&format!("p{n}"), Some(&gone), ""))
@@ -2303,7 +2355,8 @@ mod tests {
             preset("c", "/good"),
             preset("d", "/dead"),
         ];
-        let found = picture_files_check(&presets, None, Duration::from_secs(2), look).unwrap();
+        let found =
+            picture_files_check(&presets, None, |_| None, Duration::from_secs(2), look).unwrap();
         assert_eq!(found.status, CheckStatus::Warn);
         assert_eq!(
             found.detail,
@@ -2327,7 +2380,12 @@ mod tests {
         fs::write(config.join("paths.json"), paths.to_string()).unwrap();
         let ids = |presets: serde_json::Value| {
             fs::write(&store, presets.to_string()).unwrap();
-            let rows = check_models(&root, Some(&Default::default()));
+            // No engine there, so none of this computer's is asked for its options.
+            let settings = settings::Settings {
+                llama_server_path: Some(temp.path().join("none").to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let rows = check_models(&root, Some(&settings));
             rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
         };
         let preset = |advanced| {
