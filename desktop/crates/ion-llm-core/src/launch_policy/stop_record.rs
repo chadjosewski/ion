@@ -136,6 +136,10 @@ pub(crate) fn latch(record: Result<Option<PolicyStop>, String>, fingerprint: &st
 /// An ion-default group is hashed as the Settings group it is, so recording
 /// which Settings values hold ion's defaults, keeping one or restoring one
 /// at the same value leaves the fingerprint, and any recorded stop, as it was.
+/// ion's limit on the web pages that may read the answers, with the pages
+/// Settings names, is left out: a stop recorded before ion passed it, while the
+/// engine's `--help` could not be read, or before a page was allowed still
+/// stops the launch.
 pub(crate) fn launch_fingerprint(
     record: &super::LaunchRecord,
     preset: &super::ExtensionValues,
@@ -144,6 +148,9 @@ pub(crate) fn launch_fingerprint(
     let mut record = record.clone();
     record.preset = None;
     record.ion_defaults_as_settings();
+    record
+        .args
+        .retain(|group| !crate::engine::origins::is_limit(group.provenance, &group.words));
     super::fingerprint(&(&record, preset, settings))
 }
 
@@ -221,6 +228,36 @@ mod tests {
             ),
             Latch::Stopped(_)
         ));
+    }
+
+    #[test]
+    fn a_stop_recorded_before_ion_limited_the_web_pages_still_applies() {
+        use crate::launch_policy::RecordedArgs;
+        let none = ExtensionValues::new();
+        let fingerprint = |args: &[(Provenance, &[&str])]| {
+            let args = args
+                .iter()
+                .map(|(provenance, words)| {
+                    RecordedArgs::new(*provenance, words.iter().map(|w| w.to_string()).collect())
+                })
+                .collect();
+            let record = LaunchRecord {
+                args,
+                ..Default::default()
+            };
+            launch_fingerprint(&record, &none, &none)
+        };
+        let port: (Provenance, &[&str]) = (Provenance::Ion, &["--port", "8080"]);
+        let before = fingerprint(&[port]);
+        for option in ["--cors-origins", "--allowed-origins"] {
+            let words = &[option, "http://127.0.0.1:8080"][..];
+            for provenance in [Provenance::Ion, Provenance::Settings] {
+                assert_eq!(fingerprint(&[port, (provenance, words)]), before);
+            }
+            // The user's own choice is part of the launch, as every argument is.
+            let own = fingerprint(&[port, (Provenance::ExtraArgsSettings, words)]);
+            assert_ne!(own, before);
+        }
     }
 
     #[test]

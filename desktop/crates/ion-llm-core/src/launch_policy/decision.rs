@@ -980,6 +980,14 @@ mod tests {
             )
             .validate()
             .is_ok());
+        // No action allows a web page to read the answers.
+        for field in ["allowed_web_pages", "settings/allowed_web_pages"] {
+            let action = Action::new("a").set(field, json!("https://a.example"));
+            assert!(Decision::refuse("x")
+                .with_action(action)
+                .validate()
+                .is_err());
+        }
         // A finding may mark a Settings field, as its field documentation says.
         for field in [
             "settings/ctx_size",

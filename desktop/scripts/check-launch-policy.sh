@@ -657,6 +657,11 @@ try:
                         require("--threads" in words and "--ctx-size" in words,
                                 f"the version-{version} proposal for an unset option was not applied: {words}")
                         require(case.logged("Engine launch arguments."), "projected launch arguments missing")
+                        # The stand-in engine cannot limit web pages: it starts, and the log says so.
+                        require("--cors-origins" not in words and "--allowed-origins" not in words
+                                and any(event["level"] == "WARN" and "web page" in event["message"]
+                                        for event in case.events()),
+                                f"an engine that cannot limit web pages started without the warning: {words}")
                         case.stop(child)
                         case.engine_gone()
                         require(not case.record.exists(), "an admitted proposal wrote a stop record")

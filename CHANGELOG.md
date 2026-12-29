@@ -6,6 +6,38 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Other web pages can no longer read a server's answers. Both engines let any
+  page open in your browser read them unless told otherwise, and MLX has no API
+  key that would stop one. ion now names the server's own address as the only
+  one (`--allowed-origins` for MLX, `--cors-origins` for llama-server) whenever
+  it starts a server, at sign-in too. **Open chat** works as before, and so does
+  a client that calls the server at `127.0.0.1` or `localhost` and sends no
+  `Origin`, as command-line clients do. These must be allowed once, and the
+  server started again:
+  - A chat client that runs in the browser from another address, also from
+    another port on this computer. Name its address, for example
+    `http://localhost:3000`, in the new **Settings → Server defaults → Allowed
+    web pages**.
+  - A desktop app or an extension that sends an `Origin` of its own, such as
+    `app://…` or `tauri://localhost`. Settings takes only `http` and `https`
+    addresses, so give the engine's option in Extra arguments.
+  - With llama-server b12311 and later, a client whose requests arrive on a
+    loopback address (`127.0.0.1`) under another name, such as the computer's
+    own name or that of a reverse proxy. In Settings, name the address the
+    client opens, for example `http://<that name>:8080`, or
+    `https://<that name>` for a proxy with HTTPS on its usual port.
+
+  A llama-server before b12963, so also the recommended b12110, takes only one
+  address: with more, none of the pages can read the answers. While
+  llama-server's tools or MCP servers are on, ion does not pass on the addresses
+  in Settings; only the engine's option in Extra arguments then allows a page.
+  If you already give that option, nothing changes. An mlx-lm before 0.31.2 or a
+  llama-server before b10010 does not have it; it starts as before, and the log
+  says that web pages are not limited. See
+  [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
+
 ## [0.3.0] - 2026-12-28
 
 This release makes downloads, deletes, server starts and auto-start more
