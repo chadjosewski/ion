@@ -37,7 +37,8 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   `--cors-origins` for llama-server and `--allowed-origins` for MLX, on every
   path that starts a server. A browser then withholds the answers from every
   other page, on this computer or elsewhere. Pages you name in **Settings →
-  Server defaults → Allowed web pages** may read the answers. A choice of your
+  Server defaults → Allowed web pages** may read the answers, but not while
+  llama-server's tools or MCP servers are on. A choice of your
   own in Extra arguments, a llama.cpp `config.ini` or `LLAMA_ARG_CORS_ORIGINS`
   replaces ion's (see [Web pages that may read the
   answers](docs/configuration.md#web-pages-that-may-read-the-answers)). An

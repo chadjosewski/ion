@@ -199,10 +199,12 @@ When an extension has stopped the auto-start server, changing the pages does not
 end that stop, as changing another argument would: use **Acknowledge stop** in
 **Settings → Auto-start on login**.
 
-llama-server limits itself to pages of this computer when its server tools or
-MCP servers are on (`--tools`, `--mcp-servers-config`) and nothing names the
-pages. ion's limit is the narrower one. An address you name in Settings is
-allowed then too, so name only pages you trust with those tools.
+llama-server limits itself to pages of this computer when its server tools, MCP
+servers or MCP proxy are on (`--tools`, `--agent`, `--mcp-servers-config`,
+`--mcp-servers-json`, `--ui-mcp-proxy`) and nothing names the pages. ion does
+not widen that: it then names only the server's own address, not the ones in
+Settings, and the log says so. To allow a page all the same, one you trust with
+those tools, give `--cors-origins` in Extra arguments.
 
 llama-server b12311 and later also refuse a request from a page that is not
 allowed, instead of only withholding the answer.

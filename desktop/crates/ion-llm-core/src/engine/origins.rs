@@ -56,8 +56,43 @@ pub(crate) fn several_warning(build: Option<u32>) -> Option<&'static str> {
     build.is_none_or(|build| build < 12963).then_some("warning: Settings allows several web pages, and a llama-server before b12963 then lets none of them read its answers. Allow one there, or use a newer llama-server.")
 }
 
-/// The variable llama-server also reads its option from.
-const LLAMA_VARIABLE: &str = "LLAMA_ARG_CORS_ORIGINS";
+/// The warning when `TOOLS` are on and Settings names pages, which are then
+/// not passed on.
+pub(crate) const TOOLS_WARNING: &str = "warning: llama-server's tools, MCP servers or MCP proxy are on, so ion does not pass on the allowed web pages in Settings, and no other web page may read the server's answers. To allow one all the same, give --cors-origins in Extra arguments.";
+
+/// llama-server options with one meaning for ion: their names, and the
+/// variables they are also read from.
+pub(crate) struct LlamaOptions {
+    names: &'static [&'static str],
+    variables: &'static [&'static str],
+}
+
+/// The option for the pages it answers.
+pub(crate) const PAGES: LlamaOptions = LlamaOptions {
+    names: &[LLAMA.name],
+    variables: &["LLAMA_ARG_CORS_ORIGINS"],
+};
+
+/// The options with which llama-server allows only pages of this computer
+/// unless `PAGES` are given (b13111; b12110 not yet for the MCP proxy).
+pub(crate) const TOOLS: LlamaOptions = LlamaOptions {
+    names: &[
+        "--tools",
+        "-ag",
+        "--agent",
+        "--mcp-servers-config",
+        "--mcp-servers-json",
+        "--ui-mcp-proxy",
+        "--webui-mcp-proxy",
+    ],
+    variables: &[
+        "LLAMA_ARG_TOOLS",
+        "LLAMA_ARG_AGENT",
+        "LLAMA_ARG_MCP_SERVERS_CONFIG",
+        "LLAMA_ARG_MCP_SERVERS_JSON",
+        "LLAMA_ARG_UI_MCP_PROXY",
+    ],
+};
 
 /// What the launch record says about ion's own value.
 const OWN_NOTE: &str = "other web pages cannot read the answers";
@@ -192,15 +227,20 @@ pub(crate) fn limit(
     warning
 }
 
-/// Whether `words` set `option`, also as `option=value`. `arity` gives how
-/// many values an option takes, so a value that spells the option is none.
-fn sets(words: &[String], option: &OriginsOption, arity: impl Fn(&str) -> Option<u8>) -> bool {
+/// Whether Settings names a page, usable or not.
+pub(crate) fn names_pages(named: Option<&str>) -> bool {
+    !addresses(named.unwrap_or_default()).is_ok_and(|pages| pages.is_empty())
+}
+
+/// Whether `words` set an option of `names`, also as `option=value`. `arity`
+/// gives how many values an option takes, so a value that spells one is none.
+fn sets(words: &[String], names: &[&str], arity: impl Fn(&str) -> Option<u8>) -> bool {
     let mut index = 0;
     while let Some(word) = words.get(index) {
         let (name, inline) = word
             .split_once('=')
             .map_or((word.as_str(), false), |(name, _)| (name, true));
-        if as_read(name) == option.name {
+        if names.contains(&as_read(name).as_str()) {
             return true;
         }
         index += 1;
@@ -213,24 +253,61 @@ fn sets(words: &[String], option: &OriginsOption, arity: impl Fn(&str) -> Option
 
 /// Whether MLX's Extra arguments set the pages.
 pub(crate) fn mlx_sets(words: &[String]) -> bool {
-    sets(words, &MLX, super::mlx_options::arity)
+    sets(words, &[MLX.name], super::mlx_options::arity)
 }
 
-/// Whether llama-server gets the pages from its arguments, read with its
-/// option `grammar` when there is one, or from the `inherited` variables.
-pub(crate) fn llama_sets(
-    words: &[String],
-    grammar: Option<&OptionGrammar>,
-    inherited: &[(String, String)],
-) -> bool {
-    // Windows variable names ignore case.
-    let named = |name: &str| {
-        name == LLAMA_VARIABLE || (cfg!(windows) && name.eq_ignore_ascii_case(LLAMA_VARIABLE))
-    };
-    inherited.iter().any(|(name, _)| named(name))
-        || sets(words, &LLAMA, |word| {
-            grammar?.lookup(word).map(|spec| spec.arity)
-        })
+impl LlamaOptions {
+    /// Whether llama-server gets one of these options from its arguments, read
+    /// with its option `grammar` when there is one, or from the `inherited`
+    /// variables.
+    pub(crate) fn given(
+        &self,
+        words: &[String],
+        grammar: Option<&OptionGrammar>,
+        inherited: &[(String, String)],
+    ) -> bool {
+        // Windows variable names ignore case.
+        let named = |name: &str| {
+            self.variables.iter().any(|variable| {
+                name == *variable || (cfg!(windows) && name.eq_ignore_ascii_case(variable))
+            })
+        };
+        inherited.iter().any(|(name, _)| named(name))
+            || sets(words, self.names, |word| {
+                grammar?.lookup(word).map(|spec| spec.arity)
+            })
+    }
+
+    /// Whether one of the llama.cpp config files that are there (`true`) sets
+    /// one of these options, which the command line would override.
+    pub(crate) fn in_config(&self, files: &[(PathBuf, bool)]) -> bool {
+        files
+            .iter()
+            .filter(|(_, present)| *present)
+            .any(|(path, _)| read_bounded(path).is_some_and(|text| self.in_ini(&text)))
+    }
+
+    /// llama-server applies a config.ini's lines before the first section and
+    /// those of `[default]` and `[*]`, each named by option or by variable.
+    fn in_ini(&self, text: &str) -> bool {
+        let sets = |key: &str| {
+            let is = |name: &&str| name.trim_start_matches('-') == key;
+            self.variables.contains(&key) || self.names.iter().any(is)
+        };
+        let mut applies = true;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(section) = line.strip_prefix('[') {
+                let name = section.split(']').next().unwrap_or_default().trim();
+                applies = matches!(name, "default" | "*");
+            } else if let Some((key, _)) = line.split_once('=') {
+                if applies && sets(key.trim()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 /// The most ion reads of a config.ini or of mlx-lm's server source.
@@ -244,31 +321,6 @@ fn read_bounded(path: &Path) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// Whether the llama.cpp config.ini at `path` sets the pages, which the
-/// command line would override.
-pub(crate) fn config_file_sets(path: &Path) -> bool {
-    read_bounded(path).is_some_and(|text| ini_sets(&text))
-}
-
-/// llama-server applies a config.ini's lines before the first section and
-/// those of `[default]` and `[*]`, each named by option or by variable.
-fn ini_sets(text: &str) -> bool {
-    let mut applies = true;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(section) = line.strip_prefix('[') {
-            let name = section.split(']').next().unwrap_or_default().trim();
-            applies = matches!(name, "default" | "*");
-        } else if let Some((key, _)) = line.split_once('=') {
-            let key = key.trim();
-            if applies && (key == LLAMA_VARIABLE || Some(key) == LLAMA.name.strip_prefix("--")) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// mlx-lm's server module in the environment of `python`, unless several
@@ -545,7 +597,7 @@ mod tests {
     #[test]
     fn the_users_own_llama_choice_is_found_in_every_form_but_not_in_a_value() {
         let grammar = master();
-        let set = |values: &[&str]| llama_sets(&words(values), Some(&grammar), &[]);
+        let set = |values: &[&str]| PAGES.given(&words(values), Some(&grammar), &[]);
         for values in [
             &["--cors-origins", "*"][..],
             &["--cors_origins", "http://localhost:3000"],
@@ -558,28 +610,19 @@ mod tests {
             &[][..],
             &["--alias", "--cors-origins"],
             &["--cors-headers", "*", "--no-cors-credentials"],
-            // Tools narrow the pages to `localhost`, never further than ion does.
             &["--tools", "all"],
         ] {
             assert!(!set(values), "{values:?}");
         }
         // Without an option list each word may be the option.
-        assert!(llama_sets(&words(&["--cors-origins", "*"]), None, &[]));
+        assert!(PAGES.given(&words(&["--cors-origins", "*"]), None, &[]));
         let variable = |name: &str| [(name.to_string(), String::new())];
-        assert!(llama_sets(
-            &[],
-            Some(&grammar),
-            &variable("LLAMA_ARG_CORS_ORIGINS")
-        ));
+        assert!(PAGES.given(&[], Some(&grammar), &variable("LLAMA_ARG_CORS_ORIGINS")));
         assert_eq!(
-            llama_sets(&[], Some(&grammar), &variable("llama_arg_cors_origins")),
+            PAGES.given(&[], Some(&grammar), &variable("llama_arg_cors_origins")),
             cfg!(windows)
         );
-        assert!(!llama_sets(
-            &[],
-            Some(&grammar),
-            &variable("LLAMA_ARG_CORS_HEADERS")
-        ));
+        assert!(!PAGES.given(&[], Some(&grammar), &variable("LLAMA_ARG_CORS_HEADERS")));
     }
 
     #[test]
@@ -601,7 +644,7 @@ mod tests {
             "; note\n[default]\r\ncors-origins=http://localhost:3000\r\n",
             "[*]\nLLAMA_ARG_CORS_ORIGINS = *",
         ] {
-            assert!(ini_sets(text), "{text}");
+            assert!(PAGES.in_ini(text), "{text}");
         }
         for text in [
             "",
@@ -610,13 +653,56 @@ mod tests {
             "[some-model]\ncors-origins = *",
             "cors-headers = *",
         ] {
-            assert!(!ini_sets(text), "{text}");
+            assert!(!PAGES.in_ini(text), "{text}");
         }
         let dir = TempDir::new("origins-ini");
         let file = dir.path().join("config.ini");
-        assert!(!config_file_sets(&file));
+        let there = |there| [(file.clone(), there)];
+        assert!(!PAGES.in_config(&there(true)));
         std::fs::write(&file, "cors-origins = *").unwrap();
-        assert!(config_file_sets(&file));
+        assert!(PAGES.in_config(&there(true)));
+        assert!(!PAGES.in_config(&there(false)));
+    }
+
+    #[test]
+    fn the_options_that_limit_llama_server_to_this_computer_are_found_in_every_form() {
+        let grammar = master();
+        let on = |values: &[&str]| TOOLS.given(&words(values), Some(&grammar), &[]);
+        for values in [
+            &["--tools", "all"][..],
+            &["--jinja", "-ag"],
+            &["--agent"],
+            &["--mcp-servers-config", "servers.json"],
+            &["--mcp_servers_json", "{}"],
+            &["--ui-mcp-proxy"],
+            &["--webui-mcp-proxy"],
+        ] {
+            assert!(on(values), "{values:?}");
+        }
+        for values in [
+            &[][..],
+            &["--alias", "--tools"],
+            &["--no-agent"],
+            &["--no-ui-mcp-proxy", "--tools-runtime", "docker:x"],
+        ] {
+            assert!(!on(values), "{values:?}");
+        }
+        // Every variable is one the grammar gives for one of the options.
+        for variable in TOOLS.variables {
+            let inherited = [(variable.to_string(), "1".to_string())];
+            assert!(TOOLS.given(&[], None, &inherited));
+            assert!(!PAGES.given(&[], None, &inherited));
+            assert!(TOOLS.in_ini(&format!("{variable} = 1")));
+            let read_by = |name: &&str| {
+                let spec = grammar.lookup(name).unwrap();
+                spec.env.as_deref() == Some(*variable)
+            };
+            assert!(TOOLS.names.iter().any(|name| read_by(&name)), "{variable}");
+        }
+        for text in ["tools = all", "ag = 1", "[*]\nmcp-servers-json = {}"] {
+            assert!(TOOLS.in_ini(text) && !PAGES.in_ini(text), "{text}");
+        }
+        assert!(!TOOLS.in_ini("tools-runtime = docker:x"));
     }
 
     #[test]

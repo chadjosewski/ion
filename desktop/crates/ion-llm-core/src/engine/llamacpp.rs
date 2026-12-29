@@ -576,8 +576,10 @@ fn server_groups(
 
 /// Keeps web pages other than those Settings names (`named`) from reading the
 /// answers of the launch in `groups`, unless its arguments, a variable or a
-/// config.ini of llama.cpp already set the pages (`origins::limit`). Returns
-/// the warning for the log when ion cannot, or when this llama-server cannot
+/// config.ini of llama.cpp already set the pages (`origins::limit`). With
+/// tools or MCP servers on, which llama-server itself keeps to pages of this
+/// computer, not even the named ones are allowed. Returns the warning for the
+/// log when ion cannot limit them, or when it or this llama-server does not
 /// take the pages named. It reads `bin`'s `--help` (`probed`) also when the launch
 /// itself reads none, so the limit does not depend on Recommended flags.
 fn limit_pages(
@@ -588,20 +590,24 @@ fn limit_pages(
     config_files: &[(PathBuf, bool)],
     named: Option<&str>,
 ) -> Option<&'static str> {
-    if config_files
-        .iter()
-        .any(|(path, present)| *present && origins::config_file_sets(path))
-    {
+    if origins::PAGES.in_config(config_files) {
         return None;
     }
     let grammar = probed(bin).grammar;
-    if origins::llama_sets(&flatten(groups), grammar.as_deref(), inherited) {
+    let given = |options: &origins::LlamaOptions| {
+        options.given(&flatten(groups), grammar.as_deref(), inherited)
+    };
+    if given(&origins::PAGES) {
         return None;
     }
+    let left_out = origins::names_pages(named)
+        && (given(&origins::TOOLS) || origins::TOOLS.in_config(config_files));
+    let named = named.filter(|_| !left_out);
     let takes = grammar.map(|grammar| grammar.lookup(origins::LLAMA.name).is_some());
     // Only for several pages does the build matter, so only then is it read.
     let several = || origins::several_warning(blocking(|| super::devices::engine_build(bin)).ok());
     origins::limit(groups, &origins::LLAMA, takes, port, named, several)
+        .or(left_out.then_some(origins::TOOLS_WARNING))
 }
 
 /// The words of `server_groups`.
@@ -2239,6 +2245,16 @@ mod tests {
             (vec!["https://chat.example".to_string()], None)
         );
         assert_eq!(resolve_with(page, true, None, Some(option)), theirs);
+        // llama-server keeps its tools to pages of this computer, and ion does
+        // not widen that by what Settings names.
+        for pages in [page, Some("http://a http://b")] {
+            let (set, warning) = resolve_with(pages, true, None, Some("--tools all"));
+            assert_eq!(set, ["http://127.0.0.1:9001"]);
+            assert_eq!(warning, Some(origins::TOOLS_WARNING));
+            assert_eq!(*note.borrow(), "other web pages cannot read the answers");
+        }
+        let both = Some("--tools all --cors-origins http://localhost:3000");
+        assert_eq!(resolve_with(page, true, None, both), theirs);
         // The fixture tells no build, so several pages come with a warning,
         // and the record does not say that they can read the answers.
         let (pages, warning) = resolve_with(Some("http://a http://b"), true, None, None);
@@ -2267,6 +2283,14 @@ mod tests {
             Some(include_str!("fixtures/llama-server-help-master.txt")),
         );
         let ini = files.path().join("config.ini");
+        // With a page named, the value passed and the warning.
+        let named = |inherited: &[(String, String)], present: bool| {
+            let mut groups = Vec::new();
+            let files = [(ini.clone(), present)];
+            let page = Some("http://localhost:3000");
+            let warning = limit_pages(&mut groups, 8080, &bin, inherited, &files, page);
+            (groups[0].words[1].clone(), warning)
+        };
         let added = |inherited: &[(String, String)], present: bool| {
             let mut groups = plain_launch_groups(&server_config(None), &Settings::default());
             let before = groups.len();
@@ -2284,6 +2308,15 @@ mod tests {
         assert_eq!(added(&[], false), 1);
         let variable = ("LLAMA_ARG_CORS_ORIGINS".to_string(), "*".to_string());
         assert_eq!(added(&[variable], false), 0);
+        // Tools switched on there keep the pages in Settings out as well.
+        fs::write(&ini, "tools = all\n").unwrap();
+        let page = ("http://localhost:3000".to_string(), None);
+        let own = "http://127.0.0.1:8080".to_string();
+        let kept_out = (own, Some(origins::TOOLS_WARNING));
+        assert_eq!(named(&[], false), page);
+        assert_eq!(named(&[], true), kept_out);
+        let variable = ("LLAMA_ARG_TOOLS".to_string(), "all".to_string());
+        assert_eq!(named(&[variable], false), kept_out);
     }
 
     #[test]
