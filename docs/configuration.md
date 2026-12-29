@@ -348,7 +348,10 @@ Mac, and a request can name another model than the one you started.
 ion looks for them wherever the engine does: Extra arguments in Settings and of
 the setup, the `LLAMA_ARG_*` variables, a llama.cpp `config.ini`, and what a
 launch policy extension adds. An option that is switched off again, such as
-`--agent` followed by `--no-agent`, is not asked about.
+`--agent` followed by `--no-agent`, is not asked about, also when one is in
+Settings and the other in the setup. To tell an option from the value of the one
+before it, ion reads the engine's `--help`. When that fails, whatever is unclear
+counts as turned on, so ion asks.
 
 **The question.** **Start server**, **Switch to this**, **Start the previous
 configuration** and saving a setup ask in the server panel, on the line where

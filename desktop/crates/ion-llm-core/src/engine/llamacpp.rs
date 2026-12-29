@@ -961,6 +961,13 @@ pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog
     Ok(probe.catalog)
 }
 
+/// `bin`'s option list, read from its `--help` as for a launch (`probed`),
+/// whatever the switches in Settings say. It can run the engine, so call it
+/// on a blocking thread.
+pub(crate) fn option_list(bin: &Path) -> Option<Arc<OptionGrammar>> {
+    probed(bin).grammar
+}
+
 fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_grammar: bool) -> Probe {
     if !(settings.launch_reads_help(&config.host) || want_grammar) {
         return Probe::default();
@@ -1563,6 +1570,20 @@ pub(crate) fn as_probed(bin: &Path, help: &str) {
     let known = (meta.modified().ok(), meta.len(), probe, None);
     let cache = FLAG_CACHE.get_or_init(Default::default);
     cache.lock().unwrap().insert(bin.to_path_buf(), known);
+}
+
+/// An engine file in `dir` that offers b12110's options and cannot run.
+#[cfg(test)]
+pub(crate) fn plant_b12110(dir: &Path) -> PathBuf {
+    let bin = dir.join("llama-server.exe");
+    fs::write(&bin, b"fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    as_probed(&bin, include_str!("fixtures/llama-server-help-b12110.txt"));
+    bin
 }
 
 #[cfg(test)]

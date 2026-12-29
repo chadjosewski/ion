@@ -8,7 +8,8 @@
 //! more asks again.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,7 +17,8 @@ use sha2::{Digest, Sha256};
 use crate::commands::presets::Preset;
 use crate::commands::server::ServerConfig;
 use crate::engine::launch::{PreparedLaunch, Resolved};
-use crate::engine::risky_options::{llama_needs, mlx_needs, Needs, TurnedOn};
+use crate::engine::option_grammar::OptionGrammar;
+use crate::engine::risky_options::{llama_needs, mlx_needs, names_any, Needs, TurnedOn};
 use crate::launch_policy::Provenance;
 use crate::paths::DataRoot;
 use crate::{IonError, IonResult};
@@ -123,9 +125,35 @@ pub(crate) fn confirmed_on(answer: Option<&OptionsAnswer>, host: &str) -> BTreeS
         .unwrap_or_default()
 }
 
+/// `llama_needs` with the engine's option `list`, so that everything ion says
+/// before a launch reads the arguments as the launch does. Getting the list
+/// can run the engine's `--help`, so only arguments it matters for ask for it.
+fn llama_needs_with(
+    config_files: &[(PathBuf, bool)],
+    inherited: &[(String, String)],
+    words: &[(Provenance, &str)],
+    list: impl FnOnce() -> Option<Arc<OptionGrammar>>,
+) -> Needs {
+    let list = names_any(words).then(list).flatten();
+    llama_needs(config_files, inherited, words, list.as_deref())
+}
+
+/// The option list of the llama-server that a start runs with `settings`;
+/// None when there is no engine or its `--help` cannot be read.
+#[cfg(not(target_os = "macos"))]
+fn option_list(
+    root: &DataRoot,
+    settings: &crate::commands::settings::Settings,
+) -> Option<Arc<OptionGrammar>> {
+    use crate::engine::llamacpp;
+    let configured = settings.llama_server_path.as_deref();
+    llamacpp::option_list(&llamacpp::find_llama_server(root, configured)?)
+}
+
 /// What `config` turns on by itself: with Settings, the variables and
 /// config.ini, but without what launch policy extensions add. An error means
-/// that its arguments or Settings cannot be read.
+/// that its arguments or Settings cannot be read. It can run the engine's
+/// `--help`, so call it on a blocking thread.
 pub(crate) fn needs_of(root: &DataRoot, config: &ServerConfig) -> IonResult<Needs> {
     let settings = crate::commands::settings::get_settings_sync(root)?;
     #[cfg(target_os = "macos")]
@@ -156,19 +184,22 @@ pub(crate) fn needs_of(root: &DataRoot, config: &ServerConfig) -> IonResult<Need
         )
         .collect();
     #[cfg(target_os = "macos")]
-    return Ok(mlx_needs(&words));
+    let needs = mlx_needs(&words);
     #[cfg(not(target_os = "macos"))]
-    Ok(llama_needs(
+    let needs = llama_needs_with(
         &crate::engine::launch::llama_config_files(),
         &crate::engine::launch::inherited_env("llamacpp", std::env::vars_os()),
         &words,
-        None,
-    ))
+        || option_list(root, &settings),
+    );
+    Ok(needs)
 }
 
 /// What the options in `extra`, the text of Settings' Extra arguments, turn
-/// on by themselves. None that ion can name when the text cannot be read.
-pub(crate) fn turned_on_by(extra: &str) -> Vec<String> {
+/// on by themselves. None that ion can name when the text cannot be read. It
+/// can run the engine's `--help`, as `needs_of` can.
+#[cfg_attr(target_os = "macos", allow(unused_variables))] // MLX has no option list
+pub(crate) fn turned_on_by(root: &DataRoot, extra: &str) -> Vec<String> {
     #[cfg(target_os = "macos")]
     let words = crate::engine::mlx_options::words(extra);
     #[cfg(not(target_os = "macos"))]
@@ -178,15 +209,20 @@ pub(crate) fn turned_on_by(extra: &str) -> Vec<String> {
         .iter()
         .map(|word| (Provenance::ExtraArgsSettings, word.as_str()))
         .collect();
-    if cfg!(target_os = "macos") {
-        mlx_needs(&words).names()
-    } else {
-        llama_needs(&[], &[], &words, None).names()
-    }
+    #[cfg(target_os = "macos")]
+    let needs = mlx_needs(&words);
+    #[cfg(not(target_os = "macos"))]
+    let needs = llama_needs_with(&[], &[], &words, || {
+        let settings = crate::commands::settings::get_settings_sync(root).ok()?;
+        option_list(root, &settings)
+    });
+    needs.names()
 }
 
 /// What the launch ion is about to start turns on, launch policy extensions
-/// included. It reads files, so call it on a blocking thread.
+/// included. A launch that carries no option list of its own (Recommended
+/// flags off) is read with the engine's all the same, as `needs_of` reads it.
+/// It reads files, so call it on a blocking thread.
 pub(crate) fn needs_of_launch(resolved: &Resolved, prepared: &PreparedLaunch) -> Needs {
     let words: Vec<(Provenance, &str)> = prepared
         .words
@@ -196,12 +232,13 @@ pub(crate) fn needs_of_launch(resolved: &Resolved, prepared: &PreparedLaunch) ->
     if resolved.engine == "mlx" {
         return mlx_needs(&words);
     }
-    llama_needs(
-        &resolved.config_files,
-        &resolved.inherited,
-        &words,
-        resolved.grammar.as_deref(),
-    )
+    #[cfg(target_os = "macos")]
+    let engines = || None; // no llama-server runs here
+    #[cfg(not(target_os = "macos"))]
+    let engines = || crate::engine::llamacpp::option_list(&resolved.program);
+    llama_needs_with(&resolved.config_files, &resolved.inherited, &words, || {
+        resolved.grammar.clone().or_else(engines)
+    })
 }
 
 /// Why ion cannot tell what a launch allows.

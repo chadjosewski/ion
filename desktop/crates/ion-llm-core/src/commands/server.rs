@@ -541,11 +541,12 @@ pub async fn start_server(
     let preset_id = select_preset(&mut config, preset_id);
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
-    // Nor may one that turns on options nobody confirmed (`option_guard`).
+    // Nor may one that turns on options nobody confirmed (`option_guard`),
+    // which can take the engine's --help to tell, hence the longer time.
     let confirmed = confirmed.unwrap_or(false);
     let guard_config = config.clone();
     let guard_state = state.clone();
-    let decision = tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || {
+    let decision = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
         let root = &guard_state.data_root;
         let kept = option_guard::kept_with(root, guard_config.preset_id.as_deref());
         option_guard::admission(root, &guard_config, confirmed, kept.as_ref(), &guard_state.asked)
@@ -1113,7 +1114,7 @@ pub(crate) async fn check_launch_in(
         let confirmed = option_guard::confirmed_on(kept.as_ref(), &config.host);
         Ok((!needs.covered(&confirmed)).then(|| option_guard::question(&config, &needs)))
     });
-    match tokio::time::timeout(BIND_GUARD_TIMEOUT, asks).await {
+    match tokio::time::timeout(PREPARE_TIMEOUT, asks).await {
         Ok(Ok(Ok(question))) => Ok(LaunchCheck {
             question,
             ..checked.into()
@@ -4327,7 +4328,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_check_carries_the_question_until_the_setup_has_the_answer() {
-        let (_root_dir, root) = crate::paths::root_tests::temp_root("check-options");
+        let (root_dir, root) = crate::paths::root_tests::temp_root("check-options");
         let _no_forks = FORKS.write().await;
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         let slot = Mutex::new(ServerSlot::default());
@@ -4371,6 +4372,12 @@ mod tests {
         assert!(check("--tools all").await.question.is_some());
         let unreadable = check("--mcp-servers-config /ion-llm-test/no-such.json").await;
         assert!(unreadable.decision.is_refusal() && unreadable.question.is_none());
+        // What Settings turn on and the setup switches off again asks nothing.
+        let engine = crate::engine::llamacpp::plant_b12110(root_dir.path());
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": "--agent" });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        assert_eq!(check("--metrics --no-agent").await.question, None);
+        assert!(check("--metrics").await.question.is_some());
     }
 
     struct Counts(Arc<std::sync::atomic::AtomicUsize>);

@@ -2459,11 +2459,14 @@ pub struct Resplit {
 /// typed and what was saved, so a value that worked before quotes were
 /// honoured (bare JSON) is flagged before a launch fails, and a saved one
 /// that splits otherwise now is pointed out.
-pub fn check_extra_args(value: String) -> ExtraArgsCheck {
-    ExtraArgsCheck {
-        allows: crate::option_guard::turned_on_by(&value),
-        ..extra_args_check(&value)
-    }
+pub async fn check_extra_args(state: AppState, value: String) -> IonResult<ExtraArgsCheck> {
+    blocking(move || {
+        Ok(ExtraArgsCheck {
+            allows: crate::option_guard::turned_on_by(&state.data_root, &value),
+            ..extra_args_check(&value)
+        })
+    })
+    .await
 }
 
 /// How a start reads the allowed web pages in Settings (`check_web_pages`).
@@ -3449,6 +3452,40 @@ mod tests {
             "grants": ["--tools=get_datetime", "--tools-runtime="],
         }));
         assert!(super::unconfirmed_options(&root, "a").is_empty());
+    }
+
+    /// An option that the setup switches off again needs no answer, and the
+    /// note beside Settings' own text reads it the same way.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn the_status_names_no_option_that_the_setup_switches_off() {
+        let (dir, root) = crate::paths::root_tests::temp_root("status-off");
+        let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+        let config_dir = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let store = serde_json::json!({ "default_id": null, "presets": [{
+            "id": "a", "name": "A", "model_path": "x", "host": "127.0.0.1", "port": 8080,
+            "created_at": 0, "extra_args": "--metrics --no-agent",
+        }]});
+        std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": "--agent" });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        assert!(super::unconfirmed_options(&root, "a").is_empty());
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        for (text, allows) in [
+            ("--agent --metrics", &["--agent"][..]),
+            ("--agent --metrics --no-agent", &[]),
+        ] {
+            let check = super::check_extra_args(state.clone(), text.into()).await;
+            let check = check.unwrap();
+            assert_eq!(
+                (check.problem, &*check.allows),
+                (
+                    None,
+                    &*allows.iter().map(|a| a.to_string()).collect::<Vec<_>>()
+                )
+            );
+        }
     }
 
     #[test]

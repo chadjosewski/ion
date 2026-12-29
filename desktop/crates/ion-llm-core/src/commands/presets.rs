@@ -1212,6 +1212,24 @@ mod tests {
         assert_eq!(default().as_deref(), Some("tools"));
         // Without a preset of that id there is nothing to keep it with.
         record_started_options(root, "gone", &started, &needs).unwrap();
+        // What Settings turn on and the setup switches off again needs none.
+        let dir = crate::commands::models::test_dirs::TempDir::new("default-off");
+        let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": "--agent" });
+        fs::write(
+            root.config_dir().unwrap().join("settings.json"),
+            settings.to_string(),
+        )
+        .unwrap();
+        add("off", "--metrics --no-agent");
+        assert!(matches!(
+            set("off").await.unwrap(),
+            DefaultPresetResult::Saved(_)
+        ));
+        assert!(matches!(
+            set("plain").await.unwrap(),
+            DefaultPresetResult::Options(_)
+        ));
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -645,6 +645,18 @@ fn file_hash(path: &Path) -> Result<String, &'static str> {
     Ok(hash(&bytes))
 }
 
+/// Whether `words` hold the name of a listed option. Without one the binary's
+/// option list changes nothing of what they turn on.
+pub(crate) fn names_any(words: &[(Provenance, &str)]) -> bool {
+    words.iter().any(|(_, word)| {
+        let name = as_read(word.split('=').next().unwrap_or_default());
+        let name = name.as_str();
+        let listed =
+            |option: &RiskyOption| option.names.contains(&name) || option.off.contains(&name);
+        OPTIONS.iter().any(listed)
+    })
+}
+
 /// What a llama-server launch turns on: its `config_files` that are there
 /// (`true`), the `inherited` variables, then its `words`, each with its
 /// source, read with the binary's option `grammar` when ion has one.
@@ -852,6 +864,21 @@ mod tests {
         );
         let hidden = read(&["--unknown", "--path", "--tools", "all"], None);
         assert!(hidden.grants.contains(EVERY_TOOL));
+    }
+
+    #[test]
+    fn the_option_list_matters_only_beside_a_listed_name() {
+        for words in [
+            &["--tools=x"][..],
+            &["-ag"],
+            &["--no_agent"],
+            &["--metrics", "--no-webui-mcp-proxy"],
+        ] {
+            assert!(names_any(&extra(words)), "{words:?}");
+        }
+        for words in [&[][..], &["--temp", "0.5", "--alias", "tools"]] {
+            assert!(!names_any(&extra(words)), "{words:?}");
+        }
     }
 
     #[test]

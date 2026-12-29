@@ -267,6 +267,92 @@ fn an_answer_ion_cannot_read_counts_as_none_and_costs_no_preset() {
     assert_eq!(again.options_confirmed, Some(kept));
 }
 
+/// Settings that hold `engine` and `extra`, and what else `more` names.
+#[cfg(not(target_os = "macos"))]
+fn save_settings(root: &DataRoot, engine: &std::path::Path, extra: &str, more: serde_json::Value) {
+    let mut settings = json!({ "llama_server_path": engine, "extra_args": extra });
+    let more = more.as_object().unwrap().clone();
+    settings.as_object_mut().unwrap().extend(more);
+    let config_dir = root.config_dir().unwrap();
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+}
+
+/// What ion says before a launch is what it finds in the launch itself, also
+/// when the launch reads no option list of its own: with it, a switch that
+/// stands before `--no-agent` does not hide it.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn what_is_asked_before_a_launch_is_what_the_launch_turns_on() {
+    use crate::engine::launch::{assemble, ResolveMode, ResolveOptions};
+    use crate::engine::{ActiveEngine, InferenceEngine};
+    let (dir, root) = crate::paths::root_tests::temp_root("options-agree");
+    let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+    let model = dir.path().join("model.gguf");
+    std::fs::write(&model, b"fixture").unwrap();
+    let mut config = config("127.0.0.1");
+    config.model_path = model.to_string_lossy().into_owned();
+    for (settings, extra, expected) in [
+        ("--agent", "--metrics --no-agent", &[][..]),
+        ("--agent", "--no-ui --no-agent", &[]),
+        ("--agent --metrics", "--no-agent --path /p", &["--path"]),
+        ("--agent", "--alias --no-agent", &["--agent"]),
+        ("", "--alias --agent", &[]),
+        (
+            "--tools get_datetime",
+            "--metrics --path /p",
+            &["--tools", "--path"],
+        ),
+    ] {
+        for flags in [true, false] {
+            let more = json!({ "recommended_flags": flags, "metrics": false });
+            save_settings(&root, &engine, settings, more);
+            config.extra_args = Some(extra.into());
+            let resolved = ActiveEngine::resolve_launch(
+                &config,
+                ResolveOptions {
+                    mode: ResolveMode::Check,
+                    want_grammar: false,
+                    root: root.clone(),
+                    deadline: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(resolved.grammar.is_some(), flags);
+            let before = needs_of(&root, &config).unwrap();
+            assert_eq!(before.names(), expected, "{settings} {extra}");
+            assert_eq!(before, needs_of_launch(&resolved, &assemble(&resolved)));
+        }
+    }
+    // Without a list ion cannot tell, so the option counts.
+    let unread = dir.path().join("other-engine.exe");
+    std::fs::write(&unread, b"not a program").unwrap();
+    save_settings(&root, &unread, "--agent", json!({}));
+    config.extra_args = Some("--metrics --no-agent".into());
+    assert_eq!(needs_of(&root, &config).unwrap().names(), ["--agent"]);
+}
+
+/// Options that Settings turn on and the setup switches off again are asked
+/// about nowhere.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_setup_that_switches_an_option_of_settings_off_needs_no_answer() {
+    let (dir, root) = crate::paths::root_tests::temp_root("options-off");
+    let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+    save_settings(&root, &engine, "--agent", json!({}));
+    let setup = preset("127.0.0.1", Some("--metrics --no-agent"), None);
+    assert_eq!(unanswered(&root, &setup).unwrap(), None);
+    assert!(validate_for_autostart(&root, &setup).is_ok());
+    let asked = Asked::default();
+    assert_eq!(
+        admission(&root, &setup.server_config(), false, None, &asked).unwrap(),
+        Admission::Allowed(BTreeSet::new())
+    );
+    // The text of Settings alone, as the note beside it reads it.
+    assert_eq!(turned_on_by(&root, "--agent --metrics"), ["--agent"]);
+    assert_eq!(turned_on_by(&root, "--agent --metrics --no-agent"), [""; 0]);
+}
+
 /// Settings' options count for every setup, so a change there asks again.
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -309,6 +395,8 @@ fn a_value_from_settings_that_changes_asks_again_and_stops_auto_start() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn the_note_beside_settings_names_what_its_own_text_turns_on() {
+    let (_dir, root) = crate::paths::root_tests::temp_root("options-note");
+    let turned_on_by = |text| turned_on_by(&root, text);
     assert_eq!(
         turned_on_by("--temp 0.5 --tools 'a,b' --connect"),
         ["--tools", "--connect"]
@@ -339,8 +427,8 @@ fn code_from_a_model_folder_is_asked_about_wherever_it_is_set() {
     let needs = needs_of(&root, &config).unwrap();
     assert_eq!(needs.options[0].place, "Extra arguments of this setup");
     assert_eq!(
-        turned_on_by("--temp 1 --trust-remote-code"),
+        turned_on_by(&root, "--temp 1 --trust-remote-code"),
         ["--trust-remote-code"]
     );
-    assert!(turned_on_by("--temp 1").is_empty());
+    assert!(turned_on_by(&root, "--temp 1").is_empty());
 }
