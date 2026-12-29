@@ -8,8 +8,8 @@ import { unsavedChanges } from "../../lib/unsaved";
  *  `onConfigChange` once no other follows for `CHECK_DELAY_MS`; `editPending` until the card comes
  *  back with it. An edit applies while the card shows the row it was made on, and the configuration
  *  it was made from or the one last passed to `onConfigChange`. `onEdit` runs on each edit, before
- *  it applies. `currentRef` and `rowRef` hold the newest configuration and row, for handlers that
- *  waited on something. */
+ *  it applies. `currentRef` holds the newest configuration, for handlers that waited on
+ *  something. */
 export function useConfigDraft({ cardConfig, cardKey, rowId, onConfigChange, onEdit }: {
   cardConfig: ServerConfig | null;
   /** `stableKey` of `cardConfig`, or "" without one. */
@@ -30,7 +30,15 @@ export function useConfigDraft({ cardConfig, cardKey, rowId, onConfigChange, onE
   rowRef.current = rowId;
   const editTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => { if (edit !== null && !editApplies) setEdit(null); }, [edit, editApplies]);
-  useEffect(() => () => { if (editTimer.current !== null) clearTimeout(editTimer.current); }, []);
+  // An answer can come once the panel is gone: Home is told of no edit by then.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      if (editTimer.current !== null) clearTimeout(editTimer.current);
+    };
+  }, []);
   useEffect(() => {
     if (editTimer.current !== null) clearTimeout(editTimer.current);
     editTimer.current = null;
@@ -39,7 +47,7 @@ export function useConfigDraft({ cardConfig, cardKey, rowId, onConfigChange, onE
   const editConfig = (patch: Partial<ServerConfig>) => {
     const base = currentRef.current;
     const at = rowRef.current;
-    if (base === null || at === null) return;
+    if (base === null || at === null || gone.current) return;
     const next = { ...base, ...patch };
     onEdit();
     setEdit({ rowId: at, from: cardKey, config: next });
@@ -64,7 +72,7 @@ export function useConfigDraft({ cardConfig, cardKey, rowId, onConfigChange, onE
     then();
   };
 
-  return { current, currentKey, editPending, currentRef, rowRef, editConfig, discardDraft };
+  return { current, currentKey, editPending, currentRef, editConfig, discardDraft };
 }
 
 /** The labels of what `current` changes from `saved`, told to `onUnsaved` with their row whenever

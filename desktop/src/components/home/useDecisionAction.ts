@@ -3,13 +3,16 @@ import { api, type DecisionAction, type ServerConfig } from "../../api/tauri";
 import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { applyAction, applyPatches, stableKey } from "../../lib/launchPolicy";
-import { conflictKey, patchConflictKey, settingsConflict, type FieldConflict } from "../../lib/settingsEdits";
-import { useAppStore, type StartOutcome } from "../../store/appStore";
+import { conflictKey, conflictLabel, patchConflictKey, settingsConflict, type FieldConflict } from "../../lib/settingsEdits";
+import { useAppStore } from "../../store/appStore";
+import type { CardOutcome } from "./useCardOutcome";
 
 /** A decision's action on the panel's configuration, and the question it asks when another window or
  *  program changed a Settings field it sets (`settingsConflictState`, whose `open` fields each wait on
- *  `chooseSettingsConflict`). A failure goes to `setError` as it was at the click. */
-export function useDecisionAction({ current, currentKey, currentRef, rowId, editConfig, setError, patchOutcome }: {
+ *  `chooseSettingsConflict`). Once the card shows another row, or the action's row without the
+ *  configuration it was worked out for, the action changes nothing there and asks nothing: what it did
+ *  not do is said as an error of its own row. */
+export function useDecisionAction({ current, currentKey, currentRef, rowId, editConfig, outcome }: {
   /** The panel's configuration, its `stableKey`, and the ref that holds the newest one, all of `useConfigDraft`. */
   current: ServerConfig | null;
   currentKey: string;
@@ -17,9 +20,9 @@ export function useDecisionAction({ current, currentKey, currentRef, rowId, edit
   rowId: string | null;
   /** `useConfigDraft`'s: it edits the newest configuration. */
   editConfig(patch: Partial<ServerConfig>): void;
-  setError(text: string | null): void;
-  patchOutcome(patch: Partial<StartOutcome>): void;
+  outcome: CardOutcome;
 }) {
+  const { setError, patchOutcome, sameRow, sameConfig } = outcome;
   const setServerBusy = useAppStore((s) => s.setServerBusy);
   const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
   // A decision action whose Settings write met another writer's change to a field it sets: the
@@ -54,7 +57,13 @@ export function useDecisionAction({ current, currentKey, currentRef, rowId, edit
       // A failed Settings write must not partially apply the local patches;
       // a newer edit made while saving must not be overwritten either.
       const latest = useAppStore.getState();
-      if (!latest.pathsBusy && latest.pathsRevision === revisionAtStart && currentRef.current !== null
+      if (!sameConfig()) {
+        // The row, back without the edit the action was made from, can hold the change by itself.
+        const holds = (sameRow() ? currentRef.current : null) ?? from;
+        if (stableKey(applyAction(holds, action).config) !== stableKey(holds)) {
+          setError(`Settings hold the change, but this configuration does not: another row was chosen first. Choose "${action.label}" again.`);
+        }
+      } else if (!latest.pathsBusy && latest.pathsRevision === revisionAtStart && currentRef.current !== null
         && stableKey(currentRef.current) === stableKey(from)) {
         editConfig(applied.config);
         patchOutcome({ refusal: null });
@@ -63,7 +72,10 @@ export function useDecisionAction({ current, currentKey, currentRef, rowId, edit
       // Another window or program changed a field this action sets: nothing was written, and
       // each such field asks which value to keep.
       const conflict = settingsConflict(e);
-      if (conflict) setSettingsConflict({ action, open: conflict.conflicts, theirs: [] });
+      if (conflict && sameConfig()) setSettingsConflict({ action, open: conflict.conflicts, theirs: [] });
+      else if (conflict) {
+        setError(`Nothing was changed: another window or program changed ${conflict.conflicts.map(conflictLabel).join(", ")} in Settings. Choose "${action.label}" again.`);
+      }
       else setError(errorText(e, "ion could not apply this change."));
     } finally {
       setServerBusy(false);

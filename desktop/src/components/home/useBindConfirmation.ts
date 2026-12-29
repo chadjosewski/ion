@@ -9,14 +9,18 @@ export type SaveTarget = { kind: "update"; preset?: { id: string; name: string }
   | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
 
 /** A Start, a Start of the previous configuration, or a save (`save`) that waits on the user to
- *  allow network access for `config`, asked at the paths `revision`. */
-type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; save: SaveTarget | null; revision: number };
+ *  allow network access for `config`, asked at the paths `revision` on the row `rowId`. */
+type Confirmation = { action: "start" | "save" | "previous"; rowId: string | null; config: ServerConfig; save: SaveTarget | null; revision: number };
 
 /** The network access question. `current` is the question while it still holds, else null: nothing
  *  may be started or saved as confirmed without it. It holds for the configuration it was asked for
  *  only: the panel's, without an invalid value (`hasInvalid`), or the `previous` one on offer; and
- *  while the paths stay as they were. */
-export function useBindConfirmation({ currentKey, hasInvalid, previous, pathsBusy, pathsRevision }: {
+ *  while the paths stay as they were. The panel's belongs to its row too, whatever configuration
+ *  another row holds, and a Start's to its card in the list: the running server's cannot start it. */
+export function useBindConfirmation({ rowId, startable, currentKey, hasInvalid, previous, pathsBusy, pathsRevision }: {
+  /** The row whose configuration the panel holds, and whether a Start can be made of it there. */
+  rowId: string | null;
+  startable: boolean;
   /** `stableKey` of the panel's configuration. */
   currentKey: string;
   hasInvalid: boolean;
@@ -25,13 +29,21 @@ export function useBindConfirmation({ currentKey, hasInvalid, previous, pathsBus
   pathsRevision: number;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const onItsCard = (c: Confirmation) => c.action === "previous" || (c.rowId === rowId && (c.action === "save" || startable));
   useEffect(() => { setConfirmation(null); }, [currentKey, pathsRevision, pathsBusy]);
-  const current = confirmation && !pathsBusy && confirmation.revision === pathsRevision
+  useEffect(() => { setConfirmation((c) => (c !== null && onItsCard(c) ? c : null)); }, [rowId, startable]);
+  const current = confirmation && onItsCard(confirmation) && !pathsBusy && confirmation.revision === pathsRevision
     && (confirmation.action === "previous"
       ? previous !== null && stableKey(confirmation.config) === stableKey(previous.config)
       : !hasInvalid && stableKey(confirmation.config) === currentKey)
     ? confirmation : null;
-  return { current, ask: (c: Confirmation) => setConfirmation(c), clear: () => setConfirmation(null) };
+  return {
+    current,
+    ask: (c: Omit<Confirmation, "rowId">) => setConfirmation({ ...c, rowId }),
+    clear: () => setConfirmation(null),
+    /** Drops the question of the row this was read on, not one that another row has asked since. */
+    clearOwn: () => setConfirmation((c) => (c !== null && c.action !== "previous" && c.rowId !== rowId ? c : null)),
+  };
 }
 
 /** Tells `onAsking` whether the question waits on a click, whenever that changes, and false once the

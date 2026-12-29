@@ -28,6 +28,24 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
+- In the server panel, an answer that comes after you chose another row stays with
+  the row you clicked. "Auto-Start Default Saved" no longer shows on another row,
+  and when a start or save did not happen, the panel says so and names its row.
+  Before, a failure or a question about network access could go missing. "Not
+  saved" also no longer goes missing while a server is being started or stopped.
+- A row you choose while a server starts stays chosen when that start succeeds.
+- When a decision action's change to Settings ends, or meets a change made
+  elsewhere, after you chose another row, it no longer changes or asks about that
+  row. The panel says what was not done. Only a build with a launch policy
+  extension could meet this.
+- The panel also says what did not happen when you choose another row and then come
+  back before the answer: a start, a save that a launch policy refused, or a change
+  by a decision action, of an edit that you dropped on the way, and a start of the previous configuration that
+  needs your confirmation. Before, nothing was said, or a Settings conflict was
+  asked about a configuration the action was not made for.
+- **Set as auto-start default** in a row's menu, chosen while ion is still saving,
+  now says that the default was not set. Before, nothing happened and nothing was
+  said.
 - Basics no longer cuts off its last fields. A launch policy's long message
   about the model, Host or Port, or the warning that Start reads a saved Extra
   arguments value differently, could push them out of the server panel. Each now
