@@ -2478,21 +2478,23 @@ $state={state}; $enginePids=$null;
             let read = read_identity(own.clone()).unwrap();
             assert!(kept.username == read.username && kept.sid == read.sid);
             let half_a_pair = OsString::from_wide(&[0x61, 0xD800, 0x62]);
-            for (case, username) in [
-                ("this process's own", own),
-                ("mixed case", Some("mIxEd CaSe".into())),
+            for (case, username, accepted) in [
+                ("this process's own", own, true),
+                ("mixed case", Some("mIxEd CaSe".into()), true),
                 (
                     "letters beyond ASCII",
                     Some("J\u{f6}rg \u{5c71}\u{7530} \u{1f600}".into()),
+                    true,
                 ),
                 (
                     "signs a shell or XML reads",
-                    Some("O'Neil & $env:X `n \"q\" <a>".into()),
+                    Some("O'Neil & $x `n \"q\" <a>".into()),
+                    true,
                 ),
-                ("a computer account", Some("FIXTURE$".into())),
-                ("a domain, refused", Some("DOMAIN\\user".into())),
-                ("no valid UTF-16", Some(half_a_pair)),
-                ("not set, refused", None),
+                ("a computer account", Some("FIXTURE$".into()), true),
+                ("a domain", Some("DOMAIN\\user".into()), false),
+                ("no valid UTF-16", Some(half_a_pair), true),
+                ("not set", None, false),
             ] {
                 let mut command = Command::new(&shell);
                 command.args([
@@ -2517,6 +2519,7 @@ $state={state}; $enginePids=$null;
                 let expected = answer
                     .username
                     .filter(|username| task_name(username).is_ok());
+                assert_eq!(expected.is_some(), accepted, "{case}: PowerShell's name");
                 // No value is printed: the first case is the real account.
                 match (read_identity(username), expected) {
                     (Ok(read), Some(expected)) => {
