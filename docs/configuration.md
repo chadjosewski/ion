@@ -199,9 +199,30 @@ llama.cpp only. **Repeated text** on **Runtime** can speed up answers that
 repeat text of the conversation, such as code copied with one change. On starts
 the engine with `--spec-type ngram-mod`: it guesses the next words from text it
 has already seen, earlier requests included, and the model checks the guesses
-together. It needs no second model file. Blank changes nothing. Everything below
-was tried with llama.cpp b12110 on a CPU that also did other work, with small
-models; nothing was measured on a graphics card.
+together. It needs no second model file. Blank changes nothing.
+
+**Leave it off for a server that answers several requests at once**, unless most of
+them repeat text: the other answers can fall to half their speed.
+
+Measured with llama.cpp b12110 on Windows, on one GeForce RTX 5070 Ti (Llama 3.1 8B,
+Q4_K_M) and on two of them (Qwen3 30B A3B, Q4_K_M), in tokens per second:
+
+| Answer | Without | With On |
+| --- | --- | --- |
+| Llama, code repeated with one change | 142 to 144 | 579 to 820 |
+| Llama, ordinary text | 145 | 137 to 145 |
+| Qwen3, code repeated with one change | 202 to 211 | 518 to 731 |
+| Qwen3, ordinary text | 201 to 215 | 212 to 213 |
+| Llama, four requests at once: each of the two that repeat code | 109 to 111 | 355 to 357 |
+| Llama, four requests at once: each of the two ordinary ones | 101 to 103 | 52 to 53 |
+| Llama, four requests at once: all four together | 372 to 381 | 196 to 199 |
+
+The gain differs from run to run: it was larger when the server had already
+answered other questions about the same code. A list copied with a change in every
+line, and code repeated with a comment on each line, gained nothing or next to
+nothing. On took 8 to 42 MiB more memory on the cards.
+
+The rest was tried with small models on a CPU that also did other work:
 
 | Answer, in tokens per second | Without | With On |
 | --- | --- | --- |
@@ -218,7 +239,7 @@ models; nothing was measured on a graphics card.
 - The text of an answer can change, even with a fixed seed and a temperature
   of 0. Many answers stayed the same, but some differed from the one without
   it, and a question asked again on the same server was answered differently.
-- It takes more memory: about 50 MiB with one slot. With four it was 160 MiB
+- On the CPU it took more memory: about 50 MiB with one slot. With four it was 160 MiB
   when two of them repeated text and 220 MiB when all four did. The model had
   1 billion parameters.
 - It worked with parallel slots, `--context-shift` and a picture file.
