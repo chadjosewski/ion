@@ -10,8 +10,9 @@ the Settings page saves, moves and recovers these files.
 Absent keys take their defaults, so an older file loads unchanged. ion keeps
 keys it does not recognize when it saves `settings.json` or `presets.json`,
 except inside a setup's `advanced` and inside `last_used`: an older ion removes
-the options it does not know from there. Copy `presets.json` before you go back
-to an older version.
+the options it does not know from there. v0.3.1 and earlier, for example, remove
+**Model name**, **Thinking**, **Thinking limit**, **Repeated text** and **Picture
+file**. Copy `presets.json` before you go back to an older version.
 
 ## Where files live
 
@@ -422,8 +423,8 @@ engine; no shell runs and nothing is expanded.
 
 Some engine options let a model, or anyone who uses the server, do more than
 get answers: run programs, change or read files, reach other servers, or open
-the server to other computers. ion asks before it starts a server with one of
-them. For llama-server (the list is that of b12110):
+the server to other computers. From v0.4.0, ion asks before it starts a server
+with one of them. For llama-server (the list is that of b12110):
 
 | Option | What it allows |
 | --- | --- |
@@ -529,7 +530,7 @@ sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
 
 A web page open in your browser can send requests to a server on this
 computer. The engine tells the browser which pages may read its answers, and
-both engines name any page by default. ion names only the server's own
+both engines name any page by default. From v0.4.0, ion names only the server's own
 address, `http://127.0.0.1:<port>`, however the server starts: from Home, at
 sign-in, or when ion brings the previous server back. The launch arguments
 show it as ion's, or as Settings' once you name pages there.
