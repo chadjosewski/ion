@@ -13,11 +13,11 @@ more of llama.cpp's options to Home, limits which web pages can read a server's
 answers, and asks before a model or a client may act on this computer. The main
 changes:
 
+- Other web pages can no longer read a server's answers unless you allow them.
 - With llama.cpp, a setup can name its model's picture file, so that clients can
   send pictures. ion offers that file with the download of a model.
 - Also for llama.cpp, Home has fields for the name clients see, for a model's
   thinking, and for faster answers that repeat text.
-- Other web pages can no longer read a server's answers unless you allow them.
 - ion asks before it starts a setup with engine options that let a model or a
   client act on this computer.
 - A monitoring tool can read a llama-server's usage figures, and a guide says how

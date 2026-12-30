@@ -24,7 +24,8 @@ How to use them:
 - Fill every blank. A step that cannot be done is a failure, with a note
   saying why; never leave it empty. One exception: a clean-PC run stopped
   because its first part found a VC++ runtime, developer tools, an earlier ion
-  or Defender not at its normal settings is invalid, not a failure. Record what
+  or Defender not at its normal settings, or because a PC without an NVIDIA GPU
+  cannot run the server in its last part, is invalid, not a failure. Record what
   was found and repeat the run on a clean machine; its row is filled only from
   that run.
 - An alert of Microsoft Defender about ion fails the Windows row it happens in.

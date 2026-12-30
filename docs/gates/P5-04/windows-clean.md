@@ -78,6 +78,10 @@ In a VM, first go back to the checkpoint and check for Defender updates again. O
 PC, go on after part 2. The engine needs the VC++ runtime, so it is installed now;
 part 2 has already shown that ion does without it.
 
+Without an NVIDIA GPU the server runs on the processor, which is slow but enough
+here. If it does not start there for a reason other than Defender, part 3 is
+invalid, not a fail: note the error and repeat part 3 on a PC with an NVIDIA GPU.
+
 | Window | Do | Expect | Seen |
 | --- | --- | --- | --- |
 | Windows | Set up the engine as [docs/install.md](../../install.md#engine) says, with the Visual C++ runtime. Without an NVIDIA GPU, extract `llama-b12110-bin-win-cpu-x64.zip` from the same llama.cpp release into `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\b12110-win-cpu-x64` instead | `llama-server.exe` is directly in that folder; archive used: ______ | |
