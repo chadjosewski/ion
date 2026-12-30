@@ -9,10 +9,11 @@ All notable changes to ion are recorded here. The format follows
 Before going back to v0.3.1, close ion and copy `presets.json`. v0.3.1 starts
 your presets without their Model name, Thinking, Thinking limit, Repeated text
 and Picture file, at sign-in too, and says nothing about it. The first time you
-start a server from Home there, or save or change a preset, it also removes
-these values from every preset and from the options last used with each model.
-And v0.3.1 does not limit which web pages may read a server's answers. On a Mac,
-do not go back further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
+start a server from Home there, save, change or delete a preset, or choose
+another default, it also removes these values from every preset and from the
+options last used with each model. v0.3.1 does not limit which web pages may read
+a server's answers, and it ignores **Usage figures**. On a Mac, do not go back
+further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
 
 ### Added
 
