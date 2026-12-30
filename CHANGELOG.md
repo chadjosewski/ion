@@ -35,6 +35,11 @@ And v0.3.0 does not limit which web pages may read a server's answers.
   projector) when the repository has one for it: with its size, before anything starts, and also later
   for a model that is already there. Downloading it does not turn pictures on.
   See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
+- Deleting the last model of a folder that ion downloaded also offers the picture
+  file ion downloaded there (llama.cpp), with its size. It stays unless you tick
+  it, and the question names the presets, Extra arguments and auto-start that use
+  it. See
+  [Deleting the picture file](docs/configuration.md#deleting-the-picture-file).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
@@ -50,7 +55,8 @@ And v0.3.0 does not limit which web pages may read a server's answers.
 - Once complete, a picture file (multimodal projector) with `mmproj` further in
   its name, such as `Model.mmproj-f16.gguf`, is no longer listed as a model, as
   `mmproj-….gguf` never was: no engine can start it. ion therefore no longer
-  offers to delete it. A quant that only such files match is refused; a blank
+  offers to delete it on its own; one that ion downloaded can go with the last
+  model of its folder. A quant that only such files match is refused; a blank
   quant filter still downloads every file.
 
 ### Fixed

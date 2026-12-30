@@ -55,6 +55,7 @@ import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { asksForRepeatedText, RequestObservations } from "./RequestObservations";
 import { READINESS_TEXT, READINESS_UNKNOWN, StartProgress } from "./StartProgress";
+import type { ModelUses } from "./useDeleteReview";
 import { useAskingReport, useBindConfirmation } from "./useBindConfirmation";
 import { useCardCheck } from "./useCardCheck";
 import { useCardOutcome } from "./useCardOutcome";
@@ -680,15 +681,43 @@ function firstFive(names: string[], total: number): string {
 
 /** A plan's files as the confirmation names them: below the folder they all share, when they do. */
 function planNames(plan: DeletePlan): (files: PlanFile[]) => string[] {
-  const paths = [...plan.remove, ...plan.optional, ...plan.keep].map((f) => f.path);
+  const { files = [], along = [] } = plan.picture ?? {};
+  const paths = [...plan.remove, ...plan.optional, ...files, ...along, ...plan.keep].map((f) => f.path);
   const top = paths[0]?.split("/")[0] ?? "";
   const shared = top !== "" && paths.every((p) => p.startsWith(`${top}/`));
   return (files) => files.map((f) => (shared ? f.path.slice(top.length + 1) : f.path));
 }
 
+/** The picture files a delete offers, each with its size, and what becomes of them: they stay unless
+ *  ticked, or while a server uses them; `ticked` is the decision once it is made (the second step).
+ *  What came with the model shares their fate. What deleting them breaks is said ticked or not. */
+function pictureText(plan: DeletePlan, uses: ModelUses | undefined, ticked: boolean | undefined): string {
+  if (!plan.picture) return "";
+  const { files, along } = plan.picture;
+  const { presets = [], other = [], serving = [] } = uses ?? {};
+  const names = planNames(plan);
+  const verb = (n: number, stem: string, s = "s") => (n === 1 ? `${stem}${s}` : stem);
+  const them = files.length === 1 ? "it" : "them";
+  const noun = files.length === 1 ? "picture file" : "picture files";
+  const which = `${noun} ${names(files).map((name, i) => {
+    const size = filesSize([files[i]]);
+    return size ? `${name} (${size})` : name;
+  }).join(", ")}`;
+  const [stay, go] = [verb(along.length, "stay"), verb(along.length, "go", "es")];
+  const asked = serving.length === 0 && ticked === undefined;
+  const goes = serving.length === 0 && ticked === true;
+  const breaks = [presets.length > 0 && `${counted(presets.length, "preset", "presets")} (${presets.join(", ")})`, ...other].filter(Boolean).join("; ");
+  return [
+    goes ? `Also deletes its ${which}.`
+      : `Its ${which} ${verb(files.length, "stay")}${asked ? " unless ticked" : serving.length > 0 ? `: ${serving.join("; ")}` : ""}.`,
+    along.length > 0 && `${counted(along.length, "file", "files")} that came with the model ${asked ? `${go} or ${stay}` : goes ? go : stay} with ${them}: ${everyName(names(along))}.`,
+    asked && breaks && `Deleting the ${noun} breaks what uses ${them}: ${breaks}.`,
+  ].filter(Boolean).join(" ");
+}
+
 /** What a model's delete removes, offers and keeps, as the confirmation says it. What goes, or may
  *  go, is named in full; what stays is named up to five. */
-function planText(plan: DeletePlan): string {
+function planText(plan: DeletePlan, picture: string): string {
   const names = planNames(plan);
   const sized = (size: string | null) => (size ? ` (${size})` : "");
   const removed = everyName(names(plan.remove));
@@ -705,22 +734,42 @@ function planText(plan: DeletePlan): string {
     link ? `Deletes only the link to a folder: ${removed}.`
       : `Deletes ${counted(plan.remove.length, "file", "files")}${sized(filesSize(plan.remove))}${removed && `: ${removed}`}.`,
     plan.optional.length > 0 && `${counted(plan.optional.length, "file came with it and stays", "files came with it and stay")} unless ticked: ${everyName(names(plan.optional))}.`,
+    picture,
     plan.keep_count > 0 && `Keeps ${kept}${sized(knownSize(plan.keep_bytes, plan.keep_folders + plan.keep_unreadable))} in this folder: ${firstFive(keptNames, plan.keep_count)}.`,
   ].filter(Boolean).join(" ");
 }
 
-/** The confirmation's box that also removes the files that came with the model, unticked until
- *  the user ticks it; null when the plan offers none. The text names those files; the label is
- *  capped so the box and the step's buttons fit the narrowest server panel. */
-function optionalBox(d: DeleteConfirmation): ReactNode {
-  const offered = d.plan?.optional ?? [];
-  if (!d.plan || offered.length === 0) return null;
-  const names = planNames(d.plan)(offered);
+/** The confirmation's boxes, unticked until the user ticks them: one also removes the files that came
+ *  with the model, one the picture files, which are large and so never go with the first. Null when
+ *  the plan offers neither. The text names those files. Beside the step's buttons the narrowest server
+ *  panel has room for one long label, cut short, or for the picture files' with its size, or for two
+ *  short ones. The second step shows the first box only: a tick for the picture files is what it
+ *  asks about. */
+function offerBoxes(d: DeleteConfirmation): ReactNode {
+  if (!d.plan) return null;
+  const { optional } = d.plan;
+  const picture = d.step === "acknowledged" || d.pictureUses?.serving?.length ? [] : d.plan.picture?.files ?? [];
+  if (optional.length === 0 && picture.length === 0) return null;
+  const both = optional.length > 0 && picture.length > 0;
+  const size = filesSize(picture);
+  const pictures = `${picture.length === 1 ? "picture file" : `${picture.length} picture files`}${size ? ` (${size})` : ""}`;
+  const box = (key: string, files: PlanFile[], label: string, short: string, checked: boolean | undefined, onTick: ((on: boolean) => void) | undefined, width: string) => {
+    const names = planNames(d.plan!)(files).join(", ");
+    return (
+      <label key={key} title={names} className={`flex min-w-0 items-center gap-1 text-zinc-300 ${width}`}>
+        <input type="checkbox" checked={checked ?? false} onChange={(e) => onTick?.(e.currentTarget.checked)}
+          aria-label={both ? label : undefined} aria-description={names} className="shrink-0 accent-sky-500" />
+        <span className="truncate">{both ? short : label}</span>
+      </label>
+    );
+  };
   return (
-    <label key="optional" title={names.join(", ")} className="flex min-w-0 max-w-48 items-center gap-1 text-zinc-300">
-      <input type="checkbox" checked={d.includeOptional ?? false} onChange={(e) => d.onIncludeOptional?.(e.currentTarget.checked)} className="shrink-0 accent-sky-500" />
-      <span className="truncate">{`Also remove ${counted(offered.length, "file", "files")} that came with this model`}</span>
-    </label>
+    <>
+      {both && <span key="also" aria-hidden className="text-zinc-300">Also:</span>}
+      {optional.length > 0 && box("optional", optional, `Also remove ${counted(optional.length, "file", "files")} that came with this model`, counted(optional.length, "file", "files"),
+        d.includeOptional, d.onIncludeOptional, "max-w-48")}
+      {picture.length > 0 && box("picture", picture, `Also remove ${pictures}`, pictures, d.includePicture, d.onIncludePicture, "whitespace-nowrap")}
+    </>
   );
 }
 
@@ -729,9 +778,10 @@ function optionalBox(d: DeleteConfirmation): ReactNode {
  *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
  *  acknowledges); then what it breaks, with the delete button, whose label names the break, and
  *  Cancel where Continue… was. That button is a new one, disabled for a moment as it appears, so one
- *  gesture never answers both steps; focus that was on Continue… goes to Cancel. A preset that
- *  auto-start starts asks a second time too: what auto-start does instead. A model's confirmation
- *  shown again says why first: what it reviews changed, or earlier work kept the delete from running. */
+ *  gesture never answers both steps; focus that was on Continue… goes to Cancel. A ticked picture file
+ *  counts with what uses it. A preset that auto-start starts asks a second time too: what auto-start
+ *  does instead. A model's confirmation shown again says why first: what it reviews changed, or
+ *  earlier work kept the delete from running. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
   const cancel = <button key="cancel" type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
@@ -743,9 +793,12 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const question = d.kind === "preset" ? `Delete ${d.name}?`
     : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name}${d.size ? ` (${d.size})` : ""} from ${d.folder}?`;
   // A model's delete says which files go and which stay, and offers the ones it may not take alone.
-  const files = d.plan ? ` ${planText(d.plan)}` : "";
-  const offer = optionalBox(d);
-  const { presets, other, serving = [] } = d.uses;
+  const decided = d.step === "acknowledged" ? d.includePicture ?? false : undefined;
+  const files = d.plan ? ` ${planText(d.plan, pictureText(d.plan, d.pictureUses, decided))}` : "";
+  const offer = offerBoxes(d);
+  const { serving = [] } = d.uses;
+  // With its box ticked, what uses the picture file is broken too.
+  const { presets, other } = d.allUses ?? d.uses;
   const breaks = presets.length + other.length;
   const others = other.join("; ");
   const othersText = others && `${others[0].toUpperCase()}${others.slice(1)}.`;
@@ -775,18 +828,23 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
     return notice(`${question}${files}`, <>{offer}{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
   }
   if (d.step === "armed") {
+    // The model's own: the text on the picture file says what uses that, ticked or not.
+    const own = d.uses.presets;
+    const ownOthers = d.uses.other.join("; ");
     const uses = [
-      presets.length > 0 && `${presets.length} ${presets.length === 1 ? "preset uses" : "presets use"} it: ${presets.join(", ")}.`,
-      othersText,
-      `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
+      own.length > 0 && `${own.length} ${own.length === 1 ? "preset uses" : "presets use"} it: ${own.join(", ")}.`,
+      ownOthers && `${ownOthers[0].toUpperCase()}${ownOthers.slice(1)}.`,
+      own.length + d.uses.other.length > 0 && `Deleting breaks ${own.length + d.uses.other.length === 1 ? "it" : "them"}.`,
     ].filter(Boolean).join(" ");
-    return notice(`${question} ${uses}${files}`, <>{offer}{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
+    return notice(`${question}${uses && ` ${uses}`}${files}`, <>{offer}{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
   }
   const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
   const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
-  const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
+  const pictures = decided ? d.plan?.picture?.files.length ?? 0 : 0;
+  const all = pictures === 0 ? "model" : pictures === 1 ? "both" : "all";
+  const label = presets.length > 0 ? `Delete ${all} and break ${named(presets.length)}` : "Delete anyway";
   const stay = createRef<HTMLButtonElement>();
-  return notice(`Delete ${what} anyway? ${broken}${files}`, (
+  return notice(`Delete ${what}${pictures === 0 ? "" : ` and its picture ${pictures === 1 ? "file" : "files"}`} anyway? ${broken}${files}`, (
     <>
       {offer}
       <DelayedButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} className={DELETE_BUTTON} />

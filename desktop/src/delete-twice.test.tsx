@@ -190,7 +190,7 @@ it("reaches the second step's delete button from Cancel with Shift+Tab once it i
   before().focus();
   expect(document.activeElement).toBe(slotButton(BREAK));
   await enter();
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false, false]]);
 });
 
 it("puts the second step's delete button where Continue… was not, disabled for a moment, then deletes once", async () => {
@@ -215,7 +215,7 @@ it("puts the second step's delete button where Continue… was not, disabled for
   expect(confirm.getAttribute("aria-disabled")).not.toBe("true");
   await act(async () => { confirm.click(); confirm.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false, false]]);
 });
 
 it("acknowledges on Continue… and deletes only from the second step's button", async () => {
@@ -254,7 +254,7 @@ it("keeps a ticked box through Continue…, and sends it", async () => {
   expect((await tickAndContinue()).checked).toBe(true);
   await act(async () => { slotButton(BREAK)!.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", true]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", true, false]]);
 });
 
 it("sends a box unticked on the second step as unticked", async () => {
@@ -263,5 +263,5 @@ it("sends a box unticked on the second step as unticked", async () => {
   await pass(0);
   await act(async () => { slotButton(BREAK)!.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false, false]]);
 });

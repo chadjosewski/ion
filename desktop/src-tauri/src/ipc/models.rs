@@ -21,6 +21,7 @@ pub async fn delete_model(
     plan_id: String,
     include_optional: bool,
     review: Option<String>,
+    include_picture: Option<bool>,
 ) -> IonResult<()> {
     models::delete_model(
         state.inner().clone(),
@@ -28,6 +29,7 @@ pub async fn delete_model(
         plan_id,
         include_optional,
         review,
+        include_picture,
     )
     .await
 }

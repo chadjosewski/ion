@@ -17,11 +17,13 @@ use super::{
     mlx_folder::{is_gguf_part, recorded_parts},
     model_file_name,
     model_files::model_id,
-    resolve_inside, split_shard,
-    switch::{drop_records, is_own_file, moved_out_files, stranded_files, OLD},
+    picture_files, resolve_inside, split_shard,
+    switch::{
+        drop_records, is_own_file, is_unsettled, moved_out_files, name_before, stranded_files, OLD,
+    },
     verify::git_blob_id,
     verify::hex,
-    Loaded, Manifest, ModelEntry, ModelUsage, CLEANUP_DEPTH, METADATA_MAX_BYTES,
+    Loaded, Manifest, ModelEntry, ModelUsage, Stamp, CLEANUP_DEPTH, METADATA_MAX_BYTES,
     PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
@@ -39,6 +41,10 @@ pub struct DeletePlan {
     /// Metadata that came with the model but cannot be proven unchanged: kept unless the user ticks
     /// "Also remove". Empty when nothing qualifies.
     pub optional: Vec<PlanFile>,
+    /// The picture files offered with the last model of an ion download folder. Absent when there is
+    /// none to offer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PicturePlan>,
     /// Everything else in the model's folder that stays (unknown files, edited files, other models' files):
     /// the first KEEP_LISTED by path.
     pub keep: Vec<PlanFile>,
@@ -55,6 +61,31 @@ pub struct DeletePlan {
     /// The `delete_plan` command fills both in; the file plan alone leaves them empty.
     pub usage: ModelUsage,
     pub review: String,
+}
+
+/// Picture files (multimodal projectors) that no staying model may need, which the manifest names
+/// and whose size and time are those it recorded (`Stamp::holds`, which lets the time differ by
+/// less than two seconds): kept unless the user ticks their own box. Their
+/// content is not read again. They are not in `optional`: they are large, and a tick for a README
+/// must not take them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PicturePlan {
+    pub files: Vec<PlanFile>,
+    /// Metadata ion fetched whose content is proven unchanged: it stays while the picture files do,
+    /// and goes with them.
+    pub along: Vec<PlanFile>,
+    /// What uses the picture files, apart from what uses the model. While a server does, they cannot
+    /// be deleted. The `delete_plan` command fills it in, as `DeletePlan::usage`.
+    pub usage: ModelUsage,
+}
+
+/// What a delete removes besides the plan's `remove`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Also {
+    /// The offered metadata.
+    pub optional: bool,
+    /// The offered picture files, and what goes along.
+    pub picture: bool,
 }
 
 /// How many kept files a plan names; the rest are counted.
@@ -115,6 +146,9 @@ pub(super) const MLX_METADATA: [&str; 17] = [
 enum Section {
     Remove,
     Optional,
+    Picture,
+    /// Goes with the picture files.
+    Along,
     Keep,
 }
 
@@ -148,8 +182,12 @@ enum After {
 /// A plan with the paths it acts on.
 pub(crate) struct Planned {
     pub plan: DeletePlan,
+    /// The offered picture files as discovery would name them.
+    pub pictures: Vec<PathBuf>,
     remove: Vec<PathBuf>,
     optional: Vec<PathBuf>,
+    /// The offered picture files and what goes along.
+    with_picture: Vec<PathBuf>,
     /// The folder the staging folder is created in.
     staging_parent: PathBuf,
     after: After,
@@ -211,7 +249,10 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
         let parent = target.parent().unwrap_or(&base).to_path_buf();
         let after = match repo {
             Some(repo) => {
-                let tidy = plan_download_dir(&repo, &files, &mut add);
+                let free = |pictures: &[&PathBuf]| {
+                    free_pictures(models_dir, &base, listed, &files, pictures)
+                };
+                let tidy = plan_download_dir(&repo, &target, &files, free, &mut add);
                 After::Repo { repo, tidy }
             }
             None => After::Nothing,
@@ -232,10 +273,17 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
     entries.sort_by(|a, b| (a.section, &a.shown).cmp(&(b.section, &b.shown)));
     let id = plan_id(path, &entries);
     let (mut remove, mut optional) = (Vec::new(), Vec::new());
+    let (mut pictures, mut with_picture) = (Vec::new(), Vec::new());
+    let mut picture = PicturePlan {
+        files: Vec::new(),
+        along: Vec::new(),
+        usage: ModelUsage::default(),
+    };
     let mut plan = DeletePlan {
         model: path.to_string(),
         remove: Vec::new(),
         optional: Vec::new(),
+        picture: None,
         keep: Vec::new(),
         keep_count: 0,
         keep_bytes: 0,
@@ -260,6 +308,15 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
                 optional.push(e.path);
                 plan.optional.push(file);
             }
+            Section::Picture => {
+                pictures.extend(as_discovered(models_dir, &base, &e.path));
+                with_picture.push(e.path);
+                picture.files.push(file);
+            }
+            Section::Along => {
+                with_picture.push(e.path);
+                picture.along.push(file);
+            }
             Section::Keep => {
                 plan.keep_count += 1;
                 plan.keep_bytes += file.bytes.unwrap_or(0);
@@ -274,20 +331,22 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
             }
         }
     }
+    plan.picture = (!picture.files.is_empty()).then_some(picture);
     Ok(Planned {
         plan,
+        pictures,
         remove,
         optional,
+        with_picture,
         staging_parent,
         after,
     })
 }
 
 /// Apply `planned`, which the caller computed and compared with the user's
-/// review in the same locked scope. `include_optional` removes the offered
-/// metadata too.
-pub(crate) fn apply_reviewed(planned: &Planned, include_optional: bool) -> IonResult<()> {
-    apply(planned, include_optional, move_no_replace)
+/// review in the same locked scope. `also` says which offered files go too.
+pub(crate) fn apply_reviewed(planned: &Planned, also: Also) -> IonResult<()> {
+    apply(planned, also, move_no_replace)
 }
 
 /// Delete `path` as the plan the user reviewed (`plan_id`) says: refused
@@ -307,14 +366,18 @@ pub(crate) fn delete_listed_model(
             crate::error::ReviewChange::Files,
         ]));
     }
-    apply_reviewed(&planned, include_optional)
+    let also = Also {
+        optional: include_optional,
+        picture: false,
+    };
+    apply_reviewed(&planned, also)
 }
 
-/// Remove what `planned` lists (and what it offers, with `include_optional`),
-/// then the folders that leaves empty.
+/// Remove what `planned` lists (and what it offers, as `also` says), then the
+/// folders that leaves empty.
 fn apply(
     planned: &Planned,
-    include_optional: bool,
+    also: Also,
     move_file: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> IonResult<()> {
     if let After::Link(link) = &planned.after {
@@ -331,8 +394,11 @@ fn apply(
         });
     }
     let mut files = planned.remove.clone();
-    if include_optional {
+    if also.optional {
         files.extend(planned.optional.iter().cloned());
+    }
+    if also.picture {
+        files.extend(planned.with_picture.iter().cloned());
     }
     remove_all_or_nothing(&files, &planned.staging_parent, move_file)?;
     match &planned.after {
@@ -497,21 +563,30 @@ fn download_dir(base: &Path, target: &Path) -> Option<PathBuf> {
     .then_some(repo)
 }
 
-/// List everything in the ion download folder `repo` besides the model's own
-/// `files` and ion's own records: metadata `Leftovers` allows is removed or
-/// offered, the rest stays. While another model's weight or partial
-/// download, or a file being downloaded, is there, all of it stays. Returns
-/// false, keeping all of it, when anything there cannot be read.
+/// List everything in the ion download folder `repo` besides the `files` of
+/// the model at `target` and ion's own records: metadata `Leftovers` allows is
+/// removed or offered, the rest stays. While another model's weight or partial
+/// download, or a file being downloaded, is there, all of it stays. Without
+/// one, the picture files ion fetched are offered, those of them that `free`
+/// returns; metadata that would go stays while they do, and goes with them.
+/// A model an update set aside, and a staging folder a delete left behind,
+/// stop that offer and nothing else: the first may be taken back, and ion does
+/// not look into the second.
+/// Returns false, keeping all of it, when anything there cannot be read.
 fn plan_download_dir(
     repo: &Path,
+    target: &Path,
     files: &[PathBuf],
+    free: impl FnOnce(&[&PathBuf]) -> Vec<PathBuf>,
     add: &mut impl FnMut(Section, &Path, Option<&fs::Metadata>),
 ) -> bool {
     let own: BTreeSet<&PathBuf> = files.iter().collect();
     let rule = Leftovers::for_folder(repo);
     let mut walk = Walk::default();
     collect_leftovers(repo, CLEANUP_DEPTH, &mut walk);
-    let mut others = false;
+    // Whether a file of another model stays, and any weight at all.
+    let (mut models, mut others) = (false, false);
+    let mut pictures = Vec::new();
     let mut candidates = Vec::new();
     for (path, meta) in &walk.found {
         if own.contains(path) {
@@ -525,27 +600,117 @@ fn plan_download_dir(
         if meta.is_file() && own {
             continue;
         }
+        let downloading = is_downloading(path);
         let weight = repo_path(repo, path).is_none_or(|rel| is_weight(&rel));
-        if weight || is_downloading(path) {
+        if !downloading && rule.is_fetched_picture(repo, path, meta) {
+            pictures.push((path, meta));
+            continue;
+        }
+        if weight || downloading {
             others = true;
+            models |= downloading || !meta.is_file() || !is_unlisted_projector(path);
             add(Section::Keep, path, Some(meta));
             continue;
         }
+        models |= is_set_aside_model(path) || (meta.is_dir() && is_staging(path));
         match rule.section(repo, path, meta) {
             Section::Keep => add(Section::Keep, path, Some(meta)),
             section => candidates.push((section, path, meta)),
         }
     }
     let tidy = walk.complete;
-    for (section, path, meta) in candidates {
-        let section = if tidy && !others {
-            section
+    let last = tidy && !models && !is_projector_entry(target) && !is_unsettled(repo);
+    let mut offered = Vec::new();
+    if last && !pictures.is_empty() {
+        offered = free(&pictures.iter().map(|(path, _)| *path).collect::<Vec<_>>());
+    }
+    for (path, meta) in pictures {
+        let section = if offered.contains(path) {
+            Section::Picture
         } else {
+            others = true;
             Section::Keep
         };
         add(section, path, Some(meta));
     }
+    for (section, path, meta) in candidates {
+        let section = match section {
+            _ if !tidy || others => Section::Keep,
+            _ if offered.is_empty() => section,
+            _ => Section::Along,
+        };
+        add(section, path, Some(meta));
+    }
     tidy
+}
+
+/// Whether the listed file at `target` is a picture file or the partial
+/// download of one, and no model: its delete is about that file alone.
+fn is_projector_entry(target: &Path) -> bool {
+    match model_file_name(name_of(target)) {
+        (name, true) => picture_files::is_partial_projector(name),
+        (_, false) => picture_files::is_projector_file(target),
+    }
+}
+
+/// The name of the file at `path`, "" when it is not Unicode.
+fn name_of(path: &Path) -> &str {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.unwrap_or_default()
+}
+
+fn is_staging(path: &Path) -> bool {
+    is_delete_staging(name_of(path))
+}
+
+/// Whether an update moved the file at `path` out of the way, and it was a
+/// weight of a model, not of a projector.
+fn is_set_aside_model(path: &Path) -> bool {
+    let name = name_before(name_of(path));
+    name.is_some_and(|name| is_weight(name) && !is_projector_called(path, name))
+}
+
+/// Whether discovery takes the weight file at `path` for a projector, or for
+/// the partial download of one, by the rules it uses.
+fn is_unlisted_projector(path: &Path) -> bool {
+    is_projector_called(path, name_of(path))
+}
+
+/// `is_unlisted_projector` for the file at `path` if its name were `name`.
+fn is_projector_called(path: &Path, name: &str) -> bool {
+    match model_file_name(name) {
+        (name, true) => picture_files::is_partial_projector(name),
+        (name, false) => picture_files::is_whole_projector(path, name),
+    }
+}
+
+/// `path`, below the canonical models folder `base`, as discovery in
+/// `models_dir` names it.
+fn as_discovered(models_dir: &Path, base: &Path, path: &Path) -> Option<PathBuf> {
+    let below = path.strip_prefix(base).ok()?;
+    Some(models_dir.join(below))
+}
+
+/// Those of `pictures` that no other of the `listed` models may need than the
+/// one whose files are `files`. Both are below `base`, the canonical
+/// `models_dir`.
+fn free_pictures(
+    models_dir: &Path,
+    base: &Path,
+    listed: &[ModelEntry],
+    files: &[PathBuf],
+    pictures: &[&PathBuf],
+) -> Vec<PathBuf> {
+    let discovered = |path: &Path| as_discovered(models_dir, base, path);
+    let going: BTreeSet<PathBuf> = files.iter().filter_map(|f| discovered(f)).collect();
+    let staying = listed.iter().map(|model| Path::new(&model.path));
+    let wanted = picture_files::wanted(models_dir, staying.filter(|path| !going.contains(*path)));
+    let free = |path: &&&PathBuf| discovered(path).is_some_and(|path| !wanted.contains(&path));
+    pictures
+        .iter()
+        .filter(free)
+        .map(|path| path.to_path_buf())
+        .collect()
 }
 
 /// The files of the GGUF model at `target` (its file or its `.part`): the
@@ -1009,6 +1174,30 @@ impl Leftovers {
             _ => Section::Keep,
         }
     }
+
+    /// Whether the file at `path` in `repo_dir` is a picture file that
+    /// discovery does not list, that pairing can find for a model, and that
+    /// the manifest names with the size and time it has now, as `Stamp::holds`
+    /// compares them. Its content is not read; a record without size and time
+    /// proves nothing.
+    fn is_fetched_picture(&self, repo_dir: &Path, path: &Path, meta: &fs::Metadata) -> bool {
+        let Leftovers::Listed(manifest) = self else {
+            return false;
+        };
+        let (Some(rel), Some(name)) = (
+            repo_path(repo_dir, path),
+            path.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return false;
+        };
+        let stamp = manifest.checked.get(&rel);
+        meta.is_file()
+            && manifest.files.contains_key(&rel)
+            && stamp.is_some_and(|stamp| stamp.holds(&Stamp::new(meta)))
+            && split_shard(name).is_none_or(|shard| shard.total == 1)
+            && picture_files::is_partial_projector(name)
+            && picture_files::is_picture_file(path)
+    }
 }
 
 /// `path` below `repo_dir` as a repo path ("Q4_K_M/x.gguf").
@@ -1150,7 +1339,10 @@ pub(super) mod tests {
     /// `plan` after checking that no file is in two of its lists, compared
     /// without case where the disk ignores case.
     fn checked(plan: DeletePlan) -> DeletePlan {
-        let all = [&plan.remove, &plan.optional, &plan.keep];
+        let none = Vec::new();
+        let picture = plan.picture.as_ref();
+        let (pictures, along) = picture.map_or((&none, &none), |p| (&p.files, &p.along));
+        let all = [&plan.remove, &plan.optional, pictures, along, &plan.keep];
         let key = |p: &str| {
             if cfg!(any(windows, target_os = "macos")) {
                 p.to_lowercase()
@@ -1905,13 +2097,16 @@ pub(super) mod tests {
         let (mut remove, mut optional, mut keep) = (Vec::new(), Vec::new(), Vec::new());
         let tidy = plan_download_dir(
             repo,
+            &files.first().cloned().unwrap_or_default(),
             files,
+            |_| Vec::new(),
             &mut |section: Section, path: &Path, _: Option<&fs::Metadata>| {
                 let rel = repo_path(repo, path).unwrap();
                 match section {
                     Section::Remove => remove.push(rel),
                     Section::Optional => optional.push(rel),
                     Section::Keep => keep.push(rel),
+                    Section::Picture | Section::Along => panic!("{rel} is offered"),
                 }
             },
         );
@@ -1932,6 +2127,7 @@ pub(super) mod tests {
             model: String::new(),
             remove: files(&remove),
             optional: files(&optional),
+            picture: None,
             keep: files(&keep),
             keep_count: keep.len(),
             keep_bytes: 0,
@@ -2431,7 +2627,7 @@ pub(super) mod tests {
             let (path, listed) = as_listed(&models, &repo.join("M-00001-of-00002.gguf")).unwrap();
             let planned = plan(&models, &path, &listed).unwrap();
             let second = repo.join("M-00002-of-00002.gguf");
-            let err = apply(&planned, false, |from, to| {
+            let err = apply(&planned, Also::default(), |from, to| {
                 if from.file_name() == second.file_name() {
                     return Err(io::Error::new(io::ErrorKind::ResourceBusy, "fixture busy"));
                 }
@@ -2483,31 +2679,78 @@ pub(super) mod tests {
             }
         }
 
+        /// A download folder with `quants` models, their picture file and a
+        /// readme, all recorded with size and time.
+        fn with_picture(models: &Path, quants: &[&str]) -> (PathBuf, &'static str) {
+            use crate::model_context::picture::fixtures::{model, projector};
+            let repo = models.join("ggml-org__SmolVLM-GGUF");
+            let picture = "mmproj-SmolVLM-f16.gguf";
+            fs::create_dir_all(&repo).unwrap();
+            fs::write(repo.join(picture), projector(8)).unwrap();
+            fs::write(repo.join("README.md"), "about").unwrap();
+            for quant in quants {
+                fs::write(repo.join(quant), model(8)).unwrap();
+            }
+            let names = [quants, &[picture, "README.md"]].concat();
+            let mut manifest = fetched(&repo, &names);
+            for name in names {
+                let stamp = Stamp::at(&repo.join(name)).unwrap();
+                manifest.checked.insert(name.into(), stamp);
+            }
+            manifest.save(&repo).unwrap();
+            (repo, picture)
+        }
+
         /// The picture file belongs to every quant in the folder: the delete of
-        /// one keeps it and says so, and so does the delete of the last, also
-        /// when ion fetched it with them.
+        /// one keeps it and says so, the delete of the last offers it, and it
+        /// stays when the offer is not taken.
         #[test]
         fn a_picture_file_stays_when_a_model_beside_it_is_deleted() {
             let dir = TempDir::new("picture-stays");
             let models = dir.path().join("models");
-            let repo = models.join("ggml-org__SmolVLM-GGUF");
-            let picture = "mmproj-SmolVLM-f16.gguf";
-            let files = ["SmolVLM-Q4_K_M.gguf", "SmolVLM-Q8_0.gguf", picture];
-            for f in files.iter().chain(&["README.md"]) {
-                write_file(&repo.join(f), 8);
-            }
-            fetched(&repo, &[files[0], files[1], picture, "README.md"])
-                .save(&repo)
-                .unwrap();
-            for quant in &files[..2] {
+            let quants = ["SmolVLM-Q4_K_M.gguf", "SmolVLM-Q8_0.gguf"];
+            let (repo, picture) = with_picture(&models, &quants);
+            let at = |name: &str| format!("ggml-org__SmolVLM-GGUF/{name}");
+            for (quant, last) in quants.into_iter().zip([false, true]) {
                 let plan = delete_with(&models, &repo.join(quant), true).unwrap();
-                let at = |name: &str| format!("ggml-org__SmolVLM-GGUF/{name}");
                 assert_eq!(names(&plan.remove), [at(quant)]);
                 assert!(plan.optional.is_empty());
-                assert!(names(&plan.keep).contains(&at(picture).as_str()));
+                assert_eq!(names(&plan.keep).contains(&at(picture).as_str()), !last);
+                let offered = plan.picture.map(|p| p.files);
+                assert_eq!(offered.is_some(), last);
                 assert!(!repo.join(quant).exists());
-                assert_eq!(fs::metadata(repo.join(picture)).unwrap().len(), 8);
+                assert!(repo.join(picture).exists() && repo.join("README.md").exists());
             }
+        }
+
+        /// The picture file is staged with the model's files: when it cannot
+        /// go, they come back.
+        #[test]
+        fn a_picture_file_that_cannot_go_keeps_the_model() {
+            let dir = TempDir::new("picture-rollback");
+            let models = dir.path().join("models");
+            let quant = "SmolVLM-Q4_K_M.gguf";
+            let (repo, picture) = with_picture(&models, &[quant]);
+            let (path, listed) = as_listed(&models, &repo.join(quant)).unwrap();
+            let planned = plan(&models, &path, &listed).unwrap();
+            let also = Also {
+                optional: false,
+                picture: true,
+            };
+            let error = apply(&planned, also, |from, to| {
+                if from.ends_with(picture) {
+                    return Err(io::Error::other("held"));
+                }
+                move_no_replace(from, to)
+            })
+            .unwrap_err();
+            assert!(error.detail().contains("Nothing was deleted"), "{error:?}");
+            for name in [quant, picture, "README.md", MANIFEST] {
+                assert!(repo.join(name).exists(), "{name}");
+            }
+            assert_eq!(fs::read_dir(&repo).unwrap().count(), 4);
+            apply_reviewed(&planned, also).unwrap();
+            assert!(!repo.exists());
         }
 
         #[test]
