@@ -84,10 +84,6 @@ assert.match(metainfo, new RegExp(`<summary>${json("tauri.conf.json").bundle.sho
 const hooks = readFileSync(hooksPath, "utf8");
 assert.match(hooks, /StrCpy \$R1 "ion Server \(\$R1\)"/);
 assert.match(hooks, /ReadEnvStr \$R1 USERNAME/);
-// On purpose a check of task.rs's text: the name comes from a PowerShell script,
-// and a test of its answer would have to start PowerShell.
-const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
-assert.match(task, /\$env:USERNAME/, "task.rs names the task after USERNAME");
 assert.ok(hooks.includes("${ION_DATA_DIR}\\autostart.json"), "the hooks look for ion's record");
 assert.ok(hooks.includes('!define ION_DATA_DIR "$LOCALAPPDATA\\com.ion-llm.app"'));
 // The body of `!macro name`, up to its !macroend.

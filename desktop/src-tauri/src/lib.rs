@@ -26,6 +26,10 @@ const MAIN_WINDOW: &str = "main";
 /// inner size; scripts/test-home-page.mjs checks the two agree).
 const OPENING_SIZE: (f64, f64) = (1320.0, 740.0);
 
+/// The window's start line in ion's log. It names the version, so that the log tells which one ran
+/// before and after an update.
+const STARTED: &str = concat!("ion ", env!("CARGO_PKG_VERSION"), " started.");
+
 /// Whether a monitor work area (width, height in logical pixels) cannot hold the window at its
 /// opening size in either dimension, so ion opens maximized there instead. `outer` is the whole
 /// window at that size, title bar and frame included, as Windows reports it; it is never taken as
@@ -94,12 +98,7 @@ pub fn run_with(extensions: Extensions) {
         Ok(guard) => guard,
         Err(code) => std::process::exit(code),
     };
-    logging::event(
-        tracing::Level::INFO,
-        logging::Component::App,
-        "ion started.",
-        None,
-    );
+    logging::event(tracing::Level::INFO, logging::Component::App, STARTED, None);
     let builder = tauri::Builder::default();
     // Linux writes the clipboard through GTK (ipc/chat_key.rs).
     #[cfg(not(target_os = "linux"))]
@@ -195,7 +194,13 @@ pub fn run_with(extensions: Extensions) {
 
 #[cfg(test)]
 mod tests {
-    use super::should_maximize;
+    use super::{should_maximize, STARTED};
+
+    #[test]
+    fn the_start_line_names_the_version() {
+        let version = ion_llm_core::PKG_VERSION;
+        assert_eq!(STARTED, format!("ion {version} started."));
+    }
 
     /// The whole window at the opening size on Windows 11: 740 px inside, a title bar of about
     /// 31 px and 8 px resize borders on each side.

@@ -60,6 +60,8 @@ further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
   offers to delete it on its own; one that ion downloaded can go with the last
   model of its folder. A quant that only such files match is refused; a blank
   quant filter still downloads every file.
+- ion's log names the version in the line that says that ion, or the launcher
+  behind auto-start, started.
 
 ### Fixed
 

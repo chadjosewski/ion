@@ -300,6 +300,7 @@ redact private details before sharing.
 ion's log holds one JSON record per line, and ion keeps the newest 14 daily
 files. Settings shows its folder. The launcher's messages go there: start,
 waits, refusals, retries, stops and the engine's numeric exit code or signal.
+The start line, of the launcher and of the window, names ion's version.
 A `Launch refused.` record names the check that refused the launch (`stage`),
 whether it names one launch policy extension as its source and the sources of the values
 involved, never the policy's own text or which extension. A refusal by the

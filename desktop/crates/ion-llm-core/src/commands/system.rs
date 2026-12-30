@@ -4,7 +4,7 @@ use std::process::{Command, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sysinfo::System;
+use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 #[cfg(target_os = "linux")]
 use self::vulkan::VulkanProbe;
@@ -103,8 +103,7 @@ pub async fn get_hardware_info() -> IonResult<HardwareInfo> {
 
 /// Blocking: the doctor calls it from its own blocking task.
 pub(crate) fn hardware_info() -> IonResult<HardwareInfo> {
-    let mut sys = System::new_all();
-    sys.refresh_memory();
+    let sys = memory_and_cpu();
     let total_bytes = sys.total_memory();
     let used_bytes = sys.used_memory();
 
@@ -137,6 +136,18 @@ pub(crate) fn hardware_info() -> IonResult<HardwareInfo> {
         memory_pressure: pressure,
         gpu_notice: details.gpu_notice,
     })
+}
+
+/// This computer's RAM and processors, and nothing about the programs that
+/// run on it: Home asks again every few seconds.
+fn memory_and_cpu() -> System {
+    // The processors' names come with any CPU refresh; their load and clock
+    // speed are not used.
+    System::new_with_specifics(
+        RefreshKind::new()
+            .with_memory(MemoryRefreshKind::new().with_ram())
+            .with_cpu(CpuRefreshKind::new()),
+    )
 }
 
 /// Memory as Home and Doctor count it, in whole GB.
@@ -841,6 +852,26 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn the_hardware_reading_has_ram_and_processors_and_no_programs() {
+        let sys = memory_and_cpu();
+        assert!(
+            sys.processes().is_empty(),
+            "no running program is looked at"
+        );
+        assert!(sys.used_memory() > 0 && sys.used_memory() <= sys.total_memory());
+
+        // What a reading of everything says of the same computer.
+        let all = System::new_all();
+        let processors = |sys: &System| -> Vec<String> {
+            let brand = |cpu: &sysinfo::Cpu| cpu.brand().to_owned();
+            sys.cpus().iter().map(brand).collect()
+        };
+        assert_eq!(sys.total_memory(), all.total_memory());
+        assert_eq!(processors(&sys), processors(&all));
+        assert!(!processors(&sys).is_empty());
+    }
 
     #[test]
     fn short_cpu_name_trims_brand_strings() {
