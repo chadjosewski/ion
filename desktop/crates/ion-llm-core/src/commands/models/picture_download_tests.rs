@@ -682,7 +682,7 @@ async fn a_picture_file_named_after_its_model_is_not_listed_as_a_model() {
         hub.fault(name, Fault::Cut(3000));
         accept(&hub, &home, "Q4_K_M").await.unwrap_err();
         let stem = name.strip_suffix(".gguf").unwrap().to_string();
-        let cut = Some("vision projector, download cut off".to_string());
+        let cut = Some("picture file, download cut off".to_string());
         assert_eq!(rows(&home), [model.clone(), (stem, cut)]);
         hub.fault(name, None);
         accept(&hub, &home, "Q4_K_M").await.unwrap();
@@ -827,4 +827,71 @@ async fn an_older_picture_file_of_the_same_size_needs_room_for_its_update() {
         .await
         .unwrap();
     assert_eq!(read(&home, PICTURE), new);
+}
+
+/// What a download records is what the delete of the last model asks for, and
+/// a tick there leaves nothing of the download.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_downloaded_picture_file_is_offered_with_the_delete_of_the_last_model() {
+    use super::delete_plan::{apply_reviewed, plan, Also};
+    for name in [PICTURE, "vision/Model.mmproj-f16.gguf"] {
+        let (hub, home) = (hub_with(&[name]).await, Home::new("pic-delete"));
+        accept(&hub, &home, "Q4_K_M").await.unwrap();
+        download(&hub, &home, &RecordingSink::default(), "Q8_0", None)
+            .await
+            .unwrap();
+        let dir = models_dir(&home.state.data_root).unwrap();
+        let row = |model: &str| {
+            let listed = ActiveEngine::discover_all(&dir).unwrap();
+            let row = listed.iter().find(|row| row.path.ends_with(model));
+            plan(&dir, &row.unwrap().path, &listed).unwrap()
+        };
+        let one = row(OTHER);
+        assert_eq!(one.plan.picture, None);
+        apply_reviewed(&one, Also::default()).unwrap();
+        // Kept at first, it is offered again with a model downloaded later.
+        apply_reviewed(&row(MODEL), Also::default()).unwrap();
+        assert!(exists(&home, name));
+        download(&hub, &home, &RecordingSink::default(), "Q4_K_M", None)
+            .await
+            .unwrap();
+        let last = row(MODEL);
+        let offer = last.plan.picture.as_ref().unwrap();
+        assert!(offer.files[0].path.ends_with(name));
+        assert_eq!(offer.along.len(), 1);
+        let also = Also {
+            optional: false,
+            picture: true,
+        };
+        apply_reviewed(&last, also).unwrap();
+        assert!(!home.target().exists());
+    }
+}
+
+/// The user's own model under the repository's name leaves its name to the
+/// download and stays: the picture file is for it too once it is taken back.
+/// macOS lists MLX folders only, so there no GGUF model is deleted.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_model_the_download_set_aside_keeps_the_picture_file() {
+    use super::delete_plan::{apply_reviewed, plan, Also};
+    let (hub, home) = (hub_with(&[PICTURE]).await, Home::new("pic-aside"));
+    let mine = [model(WIDTH), b"mine".to_vec()].concat();
+    installed(&home, &[(MODEL, &mine)], None);
+    accept(&hub, &home, "Q4_K_M").await.unwrap();
+    let aside = format!("{MODEL}.before-update");
+    assert_eq!(read(&home, &aside), mine);
+
+    let dir = models_dir(&home.state.data_root).unwrap();
+    let listed = ActiveEngine::discover_all(&dir).unwrap();
+    let row = listed.iter().find(|row| row.path.ends_with(MODEL));
+    let last = plan(&dir, &row.unwrap().path, &listed).unwrap();
+    assert_eq!(last.plan.picture, None);
+    let kept = |name: &str| last.plan.keep.iter().any(|file| file.path.ends_with(name));
+    assert!(kept(&aside) && kept(PICTURE));
+    apply_reviewed(&last, Also::default()).unwrap();
+    assert!(!exists(&home, MODEL));
+    fs::rename(home.target().join(&aside), home.target().join(MODEL)).unwrap();
+    assert_eq!(paired(&home, MODEL), Some(at(&home, PICTURE)));
 }

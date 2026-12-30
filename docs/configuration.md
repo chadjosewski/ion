@@ -8,7 +8,10 @@ covers setting ion up, and
 the Settings page saves, moves and recovers these files.
 
 Absent keys take their defaults, so an older file loads unchanged. ion keeps
-keys it does not recognize when it saves `settings.json` or `presets.json`.
+keys it does not recognize when it saves `settings.json` or `presets.json`,
+except inside a setup's `advanced` and inside `last_used`: an older ion removes
+the options it does not know from there. Copy `presets.json` before you go back
+to an older version.
 
 ## Where files live
 
@@ -303,10 +306,11 @@ llama.cpp b12110.
   (`--fit`). ion itself neither measures it nor says that a setup fits. With a
   launch policy extension that checks the fit, that answer is the extension's,
   and only it can say whether the picture file is counted.
-- A complete projector with `mmproj` in its name is not listed as a model, so ion
-  offers no delete for it. One with another name is listed; its delete names the
+- A complete projector with `mmproj` in its name is not listed as a model, so it
+  has no delete of its own. One with another name is listed; its delete names the
   setups that use it and waits while a server uses it. Deleting a model leaves the
-  projectors in its folder.
+  projectors in its folder, except for one that ion downloaded, when you tick it:
+  see [Deleting the picture file](#deleting-the-picture-file).
 
 Pictures come from whoever can use the server. ion checks none of them; the
 engine reads them. An address in a request (`http://` or `https://`) makes the
@@ -348,9 +352,46 @@ step.
   the model as it is.
 - Downloading changes no setup. Pictures stay off until a setup names the file.
 - While the picture file is only partly downloaded, **Your models** lists it as an
-  incomplete vision projector, which can be deleted there. A whole one is not
-  listed. It stays, with its folder, when the models there are deleted; remove it
-  by hand when you no longer need it.
+  incomplete picture file, which can be deleted there. A whole one is not
+  listed; it can go with the last model of its folder, as the next section says.
+
+### Deleting the picture file
+
+When you delete the last model of a folder that ion downloaded, the question also
+offers the picture file there, with its name and size. It stays unless you tick
+its box. That box is apart from the one for other files that came with a model.
+When ion downloaded several picture files there, one box takes all of them, and
+there is no box while a server uses one of them.
+
+- ion offers a file only when its record of the download lists it, with the size
+  the file still has and a time less than two seconds from its own (some disks
+  round times), and when it can read it as a projector. It does not read the whole
+  file again, so a change that kept the size and that time goes unnoticed. That
+  record also lists a file you put there yourself when a download found it to be
+  the same as the repository's.
+- ion does not offer it while another model may need it: any other model in that
+  folder, whole or partly downloaded, or one in the models folder that ion would
+  pair with it by name. A model in that folder that a download renamed with
+  `.before-update`, or `.before-update-2` and so on, at the end counts too: delete or move that file first if you
+  no longer need it. Nor does ion offer it when it cannot look through the whole
+  folder, when an interrupted delete left files there, or when an interrupted
+  update there is not finished. A setup that names it does not stop the offer.
+- The question names what uses the file: setups, Extra arguments in Settings and
+  auto-start. With the box ticked, these need the second confirmation, as those of
+  the model do. While a server uses the file it has no box and stays; the model
+  can still be deleted when no server uses that.
+- Files such as `README.md` that ion downloaded with the model, and that are
+  unchanged, are deleted with the last model when no picture file, whole or partly
+  downloaded, stays in the folder. With an offered picture file they stay or go.
+  When nothing else is left, the folder goes too.
+- ion first moves the files aside. When one cannot be moved, for example because a
+  program has it open, ion puts the others back and deletes nothing. If a file
+  cannot be put back, or cannot be removed after that, the message names it and
+  where it is.
+
+A picture file that is not offered stays, with its folder; remove it by hand when
+you no longer need it. So does one you kept when you deleted the last model. To
+have it offered again, download one of the repository's models to that folder.
 
 ## Extra arguments
 
@@ -453,6 +494,36 @@ autostart](windows-autostart.md#setups-that-need-an-answer-first).
 ion does not ask about options that only make the engine itself load, fetch or
 write something: a model or projector from a URL or Hugging Face, a chat template
 file, a log file or a grammar file. The model and clients cannot use those.
+
+## MLX runs without downloads
+
+macOS only. The MLX server loads the model that a request names, and would
+download one that is not on the disk. ion therefore starts it with
+`HF_HUB_OFFLINE=1`, from Home and at sign-in, and takes `MLXLM_USE_MODELSCOPE`,
+which chooses another download site, out of its environment. Downloads you start
+in ion are not affected.
+
+- A client can still name another model that is on the disk, by its folder or, if
+  it is in the Hugging Face cache, by its repository name. The server answers a
+  request for any other model with an error.
+- `--draft-model` in Extra arguments takes a model folder, or the name of a
+  repository that is already in the Hugging Face cache. With any other name the
+  start does not succeed. Download the model first, then name its folder.
+- `--adapter-path` takes a folder, as before. The server never downloaded
+  adapters.
+- `HF_HUB_OFFLINE=0` in ion's environment has no effect, although the server's own
+  error message suggests it. There is no setting that allows the downloads.
+- With `--trust-remote-code` in Extra arguments, tokenizer code that a model takes
+  from another repository must already be in the Hugging Face cache. Otherwise the
+  start does not succeed, and the server's error speaks of a failed connection.
+- This does not cover pictures. Some versions of mlx-lm newer than the recommended
+  one (seen in 0.32.2, not in 0.31.2) fetch the web address of a picture that a
+  chat request names.
+
+ion adds a line to the log in three cases only: a `--draft-model` that is no folder
+on this computer, `HF_HUB_OFFLINE` turned off, and ModelScope turned on. The line
+is in the server log after a start from Home, and in ion's log after a start at
+sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
 
 ## Web pages that may read the answers
 
@@ -680,7 +751,7 @@ without the figures, and after a start from Home the server log says so. The
 switch is off by default, and MLX has no such figures.
 
 Reading them needs the engine API key, as `Authorization: Bearer <key>`, like
-every other request; without it the server answers 401. **Copy API key** in
+a request to the model; without it the server answers 401. **Copy API key** in
 Home's server panel, while a server runs, puts the key on the clipboard.
 
 A launch policy extension can propose `--metrics` for a launch under the same

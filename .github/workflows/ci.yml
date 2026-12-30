@@ -7,7 +7,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # release/X.Y carries the patch releases of an older version.
+    branches: [main, 'release/*']
 
 permissions:
   contents: read

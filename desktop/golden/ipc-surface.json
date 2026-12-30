@@ -165,7 +165,8 @@
         "path",
         "plan_id",
         "include_optional",
-        "review"
+        "review",
+        "include_picture"
       ],
       "returns": "IonResult<()>"
     },

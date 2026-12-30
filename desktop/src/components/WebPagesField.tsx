@@ -4,7 +4,9 @@ import { errorText } from "../lib/errorText";
 import { useShortWindow } from "../lib/shortWindow";
 import { FullText } from "./ui/FullText";
 
-export const WEB_PAGES_HINT = "No other page can read the answers unless named here.";
+/** An instruction and no promise: an engine without the option answers every page, and Extra
+ *  arguments, a variable or a config.ini can name others. */
+export const WEB_PAGES_HINT = "Name any other page that may read the answers.";
 
 /** The web pages that may read the engine's answers, as one line of addresses.
  *  The backend says why a value cannot be saved; when it fails to answer, the

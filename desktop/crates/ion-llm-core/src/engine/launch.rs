@@ -78,9 +78,7 @@ pub(crate) struct ArgGroup {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EnvChange {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only Linux sets a variable (RADV)
     Set(String, String),
-    #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX changes no variable
     Remove(String),
 }
 

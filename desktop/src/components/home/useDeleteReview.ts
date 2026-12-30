@@ -13,9 +13,10 @@ import { useAppStore } from "../../store/appStore";
  *  review token the delete sends back. While its usage names anything the delete breaks, the
  *  confirmation names it and one more click (`acknowledged`, the panel's Continue…) comes before
  *  the delete; a server serving the model leaves only Cancel. `includeOptional` is whether the
- *  offered files go too (the confirmation's box, unticked at first). `note` says why the
- *  confirmation shows again: what it reviews changed, or earlier work kept the delete from running.
- *  `autostart` is what the backend asked back about a preset auto-start starts, and the choice made
+ *  offered files go too (the confirmation's box, unticked at first), `includePicture` whether the
+ *  offered picture files do (a box of their own): what uses them counts only while it is ticked.
+ *  `note` says why the confirmation shows again: what it reviews changed, or earlier work kept the
+ *  delete from running. `autostart` is what the backend asked back about a preset auto-start starts, and the choice made
  *  so far.
  *  `checking` is the model whose usage is being read, `deleting` the key being deleted. */
 export interface DeleteState {
@@ -23,6 +24,7 @@ export interface DeleteState {
   plan: DeletePlan | null;
   note: DeleteNote | null;
   includeOptional: boolean;
+  includePicture: boolean;
   acknowledged: boolean;
   autostart: AutostartDecision | null;
   checking: string | null;
@@ -40,7 +42,7 @@ export interface AutostartDecision {
   choice: AutostartChoice | null;
 }
 
-export const NO_DELETE: DeleteState = { armed: null, plan: null, note: null, includeOptional: false, acknowledged: false, autostart: null, checking: null, deleting: null };
+export const NO_DELETE: DeleteState = { armed: null, plan: null, note: null, includeOptional: false, includePicture: false, acknowledged: false, autostart: null, checking: null, deleting: null };
 
 /** A delete's error line: earlier model or path work that still holds the paths (busy) is said as
  *  the backend says it, since nothing was changed and the same click works later; any other error
@@ -60,7 +62,7 @@ export function deleteStep(state: DeleteState, key: string, from: "menu" | "pane
   if (state.checking !== null || state.deleting !== null) return null;
   const isModel = key.startsWith("model:");
   if (state.armed !== key) return isModel ? "check_usage" : "arm";
-  const usage = isModel ? state.plan?.usage : undefined;
+  const usage = isModel ? reviewedUsage(state) : undefined;
   if (usage && usage.serving.length > 0) return null;
   if (usage && breaks(usage) > 0) {
     if (from === "menu") return null;
@@ -74,6 +76,20 @@ export function deleteStep(state: DeleteState, key: string, from: "menu" | "pane
  *  Extra arguments, auto-start, and the models whose picture file it may be. A server serving it is not one: it blocks the delete. */
 export function breaks(usage: ModelUsage): number {
   return usage.presets.length + (usage.settings_extra_args ? 1 : 0) + (usage.autostart ? 1 : 0) + (usage.picture_for?.length ? 1 : 0);
+}
+
+/** What uses all that the delete waiting in `state` takes: the model, and the picture files while
+ *  their box is ticked. */
+export function reviewedUsage({ plan, includePicture }: { plan?: DeletePlan | null; includePicture?: boolean }): ModelUsage | undefined {
+  const picture = includePicture ? plan?.picture?.usage : undefined;
+  if (!plan || !picture) return plan?.usage;
+  const { usage } = plan;
+  return {
+    ...usage,
+    presets: [...usage.presets, ...picture.presets.filter((p) => !usage.presets.some((q) => q.id === p.id))],
+    settings_extra_args: usage.settings_extra_args || picture.settings_extra_args,
+    autostart: usage.autostart || picture.autostart,
+  };
 }
 
 /** Up to three of `names`, and how many more there are. */
@@ -116,12 +132,18 @@ export interface DeleteConfirmation {
   size: string | null;
   folder: string | null;
   uses: ModelUses;
+  /** What uses the offered picture files, and what uses all that the ticked boxes take; absent for a
+   *  preset and while no picture file is offered. */
+  pictureUses?: ModelUses;
+  allUses?: ModelUses;
   /** Why the confirmation shows again (`DeleteNote`); absent or null the first time. */
   note?: DeleteNote | null;
   /** What a model's delete removes, offers and keeps; absent for a preset and while it is read. */
   plan?: DeletePlan | null;
   /** Whether the offered files go too. */
   includeOptional?: boolean;
+  /** Whether the offered picture files go too. */
+  includePicture?: boolean;
   /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
   step: "checking" | "armed" | "acknowledged" | "deleting";
   /** The backend's question about auto-start, on a preset it starts. */
@@ -129,6 +151,8 @@ export interface DeleteConfirmation {
   onAutostartChoice?(choice: AutostartChoice): void;
   /** The box that offers the files that came with the model. */
   onIncludeOptional?(include: boolean): void;
+  /** The box that offers the picture files. */
+  onIncludePicture?(include: boolean): void;
   /** Continue…: acknowledges what the delete breaks, on a model something names; it never deletes. */
   onAcknowledge(): void;
   /** The delete button: deletes one that breaks nothing, or one whose breaks are acknowledged. */
@@ -156,18 +180,20 @@ export function isInterruptedUpdate(model: LocalModel): boolean {
 }
 
 /** The delete `state` waits on, as the server panel names it; null when none waits. */
-function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onAutostartChoice" | "onIncludeOptional" | "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
+function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onAutostartChoice" | "onIncludeOptional" | "onIncludePicture" | "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
   const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
   const uses = modelUses(state.plan?.usage);
   const row = rows.find((r) => r.id === key);
   if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, autostart: state.autostart, step };
-  const { plan, includeOptional, note } = state;
+  const { plan, includeOptional, includePicture, note } = state;
+  const picture = plan?.picture && { includePicture, pictureUses: modelUses(plan.picture.usage), allUses: modelUses(reviewedUsage(state)) };
+  const review = { uses, plan, includeOptional, note, step, ...picture } as const;
   const size = (m: LocalModel) => (plan ? filesSize(plan.remove) : gb(m.size_bytes));
-  if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), uses, plan, includeOptional, note, step };
+  if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), ...review };
   const partial = incomplete.find((m) => `model:${m.path}` === key);
-  return partial ? { key, kind: isInterruptedUpdate(partial) ? "model" : "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), uses, plan, includeOptional, note, step } : null;
+  return partial ? { key, kind: isInterruptedUpdate(partial) ? "model" : "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), ...review } : null;
 }
 
 /** The delete of a row, or of an incomplete download, from its menu to the server panel's answer:
@@ -265,7 +291,7 @@ export function useDeleteReview(props: {
     // The review the user confirmed: the backend refuses it when the files or what uses the model
     // changed since.
     const reviewed = confirmingRef.current;
-    const { plan, includeOptional, autostart } = reviewed;
+    const { plan, includeOptional, includePicture, autostart } = reviewed;
     setError(null);
     setConfirming({ ...NO_DELETE, deleting: key });
     try {
@@ -285,7 +311,7 @@ export function useDeleteReview(props: {
           return;
         }
       } else {
-        await api.deleteModel(key.slice("model:".length), plan?.id ?? "", plan?.review ?? "", includeOptional);
+        await api.deleteModel(key.slice("model:".length), plan?.id ?? "", plan?.review ?? "", includeOptional, includePicture);
       }
       onChanged();
     } catch (e) {
@@ -317,6 +343,11 @@ export function useDeleteReview(props: {
   const includeOptional = (key: string, include: boolean) => {
     const state = confirmingRef.current;
     if (state.armed === key && state.checking === null && state.deleting === null) setConfirming({ ...state, includeOptional: include });
+  };
+  /** The picture files' box. What uses them is acknowledged with them, so a tick asks for that anew. */
+  const includePicture = (key: string, include: boolean) => {
+    const state = confirmingRef.current;
+    if (state.armed === key && state.checking === null && state.deleting === null) setConfirming({ ...state, includePicture: include, acknowledged: false });
   };
 
   /** Reads the question about auto-start again, as its answer can have changed on another page. */
@@ -358,8 +389,8 @@ export function useDeleteReview(props: {
   };
 
   // The server panel's buttons act on the delete this list holds now.
-  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional, autostart: chooseAutostart });
-  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional, autostart: chooseAutostart };
+  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional, picture: includePicture, autostart: chooseAutostart });
+  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional, picture: includePicture, autostart: chooseAutostart };
   const onDeletion = useRef(props.onDeletion);
   onDeletion.current = props.onDeletion;
   const deletion = deleteConfirmation(confirming, rows, incomplete);
@@ -369,6 +400,7 @@ export function useDeleteReview(props: {
       ...deletion,
       onAutostartChoice: (choice) => actions.current.autostart(deletion.key, choice),
       onIncludeOptional: (include) => actions.current.include(deletion.key, include),
+      onIncludePicture: (include) => actions.current.picture(deletion.key, include),
       onAcknowledge: () => actions.current.acknowledge(deletion.key),
       onConfirmDelete: () => void actions.current.remove(deletion.key),
       onCancel: () => actions.current.cancel(),

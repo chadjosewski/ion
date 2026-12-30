@@ -700,6 +700,7 @@ mod scenario {
                 String::new(),
                 false,
                 None,
+                None,
             ))
         });
         // Stop in every case, so no engine outlives the scenario.

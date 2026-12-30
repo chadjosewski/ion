@@ -93,8 +93,10 @@ assert.match(render(mlxConnectionState(ready, response), null, "The endpoint is 
 const externalHtml = render(mlxConnectionState(stopped, response), response.model_id);
 assert.match(externalHtml, /External servers may require their own API key/);
 assert.doesNotMatch(externalHtml, /placeholder such as/);
-// Only a server ion started has ion's limit on web pages.
-const PAGES = /in a web browser cannot read the answers until you name its address/;
+// Only a server ion started can have ion's limit on web pages, and not each one has it: an older
+// mlx-lm, or Extra arguments, let any page read the answers. So the text says what to do, not that
+// pages are kept out.
+const PAGES = /If a client that runs in a web browser cannot read the answers, name its address/;
 assert.doesNotMatch(externalHtml, PAGES);
 assert.match(render(mlxConnectionState(ready, response), response.model_id), PAGES);
 const notice = renderToStaticMarkup(createElement(MlxAccessNotice));

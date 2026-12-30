@@ -25,7 +25,7 @@ pub(super) fn given<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>
 }
 
 /// Why `name` would not reach clients as the one name it is, phrased to
-/// follow the option's key.
+/// follow the option's name.
 pub(super) fn check(name: &str) -> Result<(), &'static str> {
     if name.contains(',') {
         return Err("holds a comma, which the engine reads as several names. Remove the comma.");

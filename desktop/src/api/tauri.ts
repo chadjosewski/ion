@@ -430,6 +430,9 @@ export interface DeletePlan {
   remove: PlanFile[];
   /** Metadata that came with the model but may have been changed: kept unless the user ticks it. */
   optional: PlanFile[];
+  /** The picture files offered with the last model of an ion download folder; left out when there is
+   *  none to offer. */
+  picture?: PicturePlan;
   /** Everything else in the model's folder, which stays: the first 50 by path. */
   keep: PlanFile[];
   /** How many entries stay, the ones `keep` leaves out included, and the size of those whose size is known. */
@@ -445,6 +448,17 @@ export interface DeletePlan {
   /** The review token over `id` and `usage`: the delete sends it back, and is refused with a
    *  `review_changed` conflict when either differs by then. */
   review: string;
+}
+
+/** Picture files ion downloaded, their size and time as it recorded them, that no other model it
+ *  knows of may need (models.rs `PicturePlan`): kept unless the user ticks their own box. */
+export interface PicturePlan {
+  files: PlanFile[];
+  /** Metadata ion fetched, unchanged: it stays while the picture files do, and goes with them. */
+  along: PlanFile[];
+  /** What uses the picture files, apart from what uses the model. While `serving` names a server,
+   *  they cannot be deleted; the model still can. */
+  usage: ModelUsage;
 }
 
 /** A preset that loads a model (models.rs `PresetUse`). */
@@ -934,11 +948,12 @@ export const api = {
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
   /** Deletes the model at `path` as the review the user confirmed says (`planId` and `review`, from
-   *  `deletePlan`), and the offered files too with `includeOptional`. Refused with a conflict of
+   *  `deletePlan`), the offered files too with `includeOptional`, and the offered picture files with
+   *  `includePicture`. Refused with a conflict of
    *  kind `review_changed` (`details.changed`: "files", "usage") when the files or what uses the
    *  model changed since, and of kind `paths_busy` while earlier model or path work holds the locks. */
-  deleteModel: (path: string, planId: string, review: string, includeOptional: boolean) =>
-    invoke<void>("delete_model", { path, planId, review, includeOptional }),
+  deleteModel: (path: string, planId: string, review: string, includeOptional: boolean, includePicture = false) =>
+    invoke<void>("delete_model", { path, planId, review, includeOptional, ...(includePicture && { includePicture }) }),
 
   /** What deleting the model at `path` removes, offers and keeps, what uses the model, and the
    *  review token over both. */

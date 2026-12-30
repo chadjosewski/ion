@@ -18,6 +18,8 @@ The technical scope below retains the proposed Core/Full/Extended design tiers a
 
 **Amendment, 2026-12-27: installers are published with a `v` before the version.** FR-16's release assets are named `ion_v<version>_x64-setup.exe`, `ion_v<version>_aarch64.dmg`, `ion-llm_v<version>_amd64.deb` and `ion-llm-v<version>-1.x86_64.rpm`. Tauri writes these names without the `v` and has no setting for it, so each build leg first checks that Tauri wrote exactly its target's installers and then renames them (`release-inventory.mjs rename`); the inventory job, `SHA256SUMS.txt` and `qualification.md` accept and list only the published names. The version itself stays `X.Y.Z` in `Cargo.toml`, the package metadata and Settings. v0.1.0 and v0.2.0 were published under Tauri's names.
 
+**Amendment, 2026-12-29: a patch release can come from its version's release branch.** FR-16's guard accepted only a commit of `main` with a successful `ci.yml` run on `main`. `main` holds the next version's work, so v0.3.1, one fix on top of v0.3.0, could not be built from it. The guard now also accepts a commit of `release/X.Y` for a tag `vX.Y.Z` of the same X.Y, with a successful `ci.yml` run for a push to that branch; `ci.yml` runs on pushes to `release/*` too. No other branch counts, and every other check is unchanged. The same applies wherever this document names `main` for a release: §2.3, NFR-3, the failure table and the release rules.
+
 ## 2. Goals
 
 ### 2.1 Goals

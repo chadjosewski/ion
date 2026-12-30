@@ -6,6 +6,15 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+Before going back to v0.3.1, close ion and copy `presets.json`. v0.3.1 starts
+your presets without their Model name, Thinking, Thinking limit, Repeated text
+and Picture file, at sign-in too, and says nothing about it. The first time you
+start a server from Home there, save, change or delete a preset, or choose
+another default, it also removes these values from every preset and from the
+options last used with each model. v0.3.1 does not limit which web pages may read
+a server's answers, and it ignores **Usage figures**. On a Mac, do not go back
+further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
+
 ### Added
 
 - **Model name** on Basics in Home's server panel (llama.cpp): the name clients
@@ -28,6 +37,11 @@ All notable changes to ion are recorded here. The format follows
   projector) when the repository has one for it: with its size, before anything starts, and also later
   for a model that is already there. Downloading it does not turn pictures on.
   See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
+- Deleting the last model of a folder that ion downloaded also offers the picture
+  file ion downloaded there (llama.cpp), with its size. It stays unless you tick
+  it, and the question names the presets, Extra arguments and auto-start that use
+  it. See
+  [Deleting the picture file](docs/configuration.md#deleting-the-picture-file).
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
@@ -43,26 +57,22 @@ All notable changes to ion are recorded here. The format follows
 - Once complete, a picture file (multimodal projector) with `mmproj` further in
   its name, such as `Model.mmproj-f16.gguf`, is no longer listed as a model, as
   `mmproj-….gguf` never was: no engine can start it. ion therefore no longer
-  offers to delete it. A quant that only such files match is refused; a blank
+  offers to delete it on its own; one that ion downloaded can go with the last
+  model of its folder. A quant that only such files match is refused; a blank
   quant filter still downloads every file.
 
 ### Fixed
 
-- In the server panel, an answer that comes after you chose another row stays with
-  the row you clicked. "Auto-Start Default Saved" no longer shows on another row,
-  and when a start or save did not happen, the panel says so and names its row.
+- In the server panel, the answer to a start or a save stays with the row you
+  clicked, also when you choose another row before it comes, or choose another and
+  then come back. "Auto-Start Default Saved" no longer shows on another row, and
+  when the start or save did not happen, the panel says so and names its row.
   Before, a failure or a question about network access could go missing. "Not
   saved" also no longer goes missing while a server is being started or stopped.
 - A row you choose while a server starts stays chosen when that start succeeds.
-- When a decision action's change to Settings ends, or meets a change made
-  elsewhere, after you chose another row, it no longer changes or asks about that
-  row. The panel says what was not done. Only a build with a launch policy
-  extension could meet this.
-- The panel also says what did not happen when you choose another row and then come
-  back before the answer: a start, a save that a launch policy refused, or a change
-  by a decision action, of an edit that you dropped on the way, and a start of the previous configuration that
-  needs your confirmation. Before, nothing was said, or a Settings conflict was
-  asked about a configuration the action was not made for.
+- In a build with a launch policy extension, a decision action that comes to its
+  end after you chose another row, or dropped the edit it was made for, no longer
+  changes or asks about another configuration. The panel says what was not done.
 - **Set as auto-start default** in a row's menu, chosen while ion is still saving,
   now says that the default was not set. Before, nothing happened and nothing was
   said.
@@ -73,9 +83,6 @@ All notable changes to ion are recorded here. The format follows
 - A server whose model name looks like an option, such as `--alias -m`, no
   longer hides its model file from the check that keeps a model in use from
   being deleted.
-- On a Mac, `--kv-bits`, `--kv-group-size` and `--quantized-kv-start` in Extra
-  arguments are now refused before the start. The MLX server does not have them,
-  so a start with one of them always failed.
 
 ### Security
 
@@ -128,6 +135,37 @@ All notable changes to ion are recorded here. The format follows
   llama-server before b10010 does not have it; it starts as before, and the log
   says that web pages are not limited. See
   [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
+
+## [0.3.1] - 2026-12-29
+
+A security fix for ion on macOS. **If you use ion on a Mac, install this version
+and start your server again.** On Windows and Linux nothing changes: ion runs
+llama.cpp there, not MLX.
+
+### Security
+
+- A request to the MLX server can no longer make it download a model. The
+  server loads whatever model a request names. In v0.3.0 and earlier it
+  downloaded one that was not on the disk, and with mlx-lm before 0.32, which
+  includes the recommended 0.31.2, a model can run Python code of its own as it
+  loads. A program on the Mac could use that, and so could a web page where the
+  browser lets it send the request. Other computers could not reach it directly,
+  because ion never lets the MLX server listen beyond the Mac; a port you forward
+  yourself is the exception. ion now starts the server without
+  downloads (`HF_HUB_OFFLINE=1`), at sign-in too. A server that is already
+  running gets this when it is started again.
+  - A client that names another model now gets an error unless that model is on
+    the disk. Download it in ion, then give the client its folder.
+  - A `--draft-model` in Extra arguments must be a folder, or be in the Hugging
+    Face cache already. With `--trust-remote-code`, so must tokenizer code that
+    a model takes from another repository.
+  - A model that is already on the disk is still loaded when a request names it,
+    and its Python code can still run with mlx-lm before 0.32, or with any
+    version under `--trust-remote-code`. Keep only model folders whose source
+    you trust.
+
+  See [MLX runs without downloads](docs/configuration.md#mlx-runs-without-downloads)
+  and [SECURITY.md](SECURITY.md).
 
 ## [0.3.0] - 2026-12-28
 

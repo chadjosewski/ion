@@ -41,7 +41,7 @@ pub(crate) const LLAMA: OriginsOption = OriginsOption {
 
 pub(crate) const MLX: OriginsOption = OriginsOption {
     name: "--allowed-origins",
-    lacking: "warning: this mlx-lm has no --allowed-origins option (0.31.2 and later have it), so any web page open on this Mac may be able to read the server's answers. Update mlx-lm to prevent that.",
+    lacking: "warning: this mlx-lm has no --allowed-origins option (0.31.2 and later have it), so any web page open on this Mac may be able to read the server's answers. To prevent that, install the mlx-lm and mlx versions the install guide names.",
     unknown: "warning: ion could not find out whether this mlx-lm has the --allowed-origins option, so any web page open on this Mac may be able to read the server's answers. Run Doctor to check the Python environment.",
 };
 

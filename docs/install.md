@@ -52,6 +52,9 @@ connect to it directly. Every setting and file mentioned here is described in
 
 ion for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
 
+The current Windows release is [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0). v0.3.1 has no Windows
+installer (see [known issues](#known-issues)).
+
 ### Install
 
 1. Run `ion_v<version>_x64-setup.exe`. The installer is not code-signed, so
@@ -95,7 +98,7 @@ ion is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
 On Windows, ion creates the engine API key itself the first time it starts
 a server: `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, readable only by your
 account. ion passes it to every llama-server it starts, so every request to
-the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
+the model needs `Authorization: Bearer <key>`. **Copy API key** in Home's
 server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
 For Claude Code and Codex CLI, see
 [Claude Code and Codex CLI with a local model](configuration.md#claude-code-and-codex-cli-with-a-local-model).
@@ -302,7 +305,7 @@ NVIDIA GPUs are not supported on Linux yet: on a PC with an NVIDIA GPU and no
 AMD GPU, the status bar and Doctor's Hardware column say so. ion reads the
 GPU vendors from `/sys/class/drm` and from `vulkaninfo` (vulkan-tools).
 The smoke tests ran the rpm on Fedora 45 (v0.1.0 and v0.2.0) and the deb on
-Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU; for v0.3.0 neither checklist was run. On
+Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU; for v0.3.0 and v0.3.1 neither checklist was run. On
 Ubuntu, read the [known issues](#on-ubuntu) first.
 
 ### Install
@@ -363,7 +366,7 @@ On Linux, ion creates the engine API key itself the first time it starts
 a server: `engine.key` in its local data folder (`~/.local/share/com.ion-llm.app`,
 or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. ion passes
 it to every llama-server it starts with `--api-key-file`, so every request to
-the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
+the model needs `Authorization: Bearer <key>`. **Copy API key** in Home's
 server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
 For Claude Code and Codex CLI, see
 [Claude Code and Codex CLI with a local model](configuration.md#claude-code-and-codex-cli-with-a-local-model).
@@ -473,6 +476,11 @@ ion sends no telemetry and has no update check.
 - **An engine can outlive a crashed ion on macOS.** If ion ends abnormally,
   the MLX engine may keep running and hold port 8080. Find it with
   `lsof -nP -iTCP:8080 -sTCP:LISTEN` and stop it with `kill <pid>`.
+- **No Windows installer in v0.3.1.** In our check on a Windows 11 PC, Microsoft
+  Defender blocked ion 0.3.1 as `Behavior:Win32/Execution.A!ml` and removed the
+  program. We think that is a false alarm and have reported it to Microsoft. It did
+  not block v0.3.0 on the same PC. v0.3.1 fixes a problem on macOS only, so nothing
+  is missing on Windows.
 - **Unsigned installers.** Windows shows SmartScreen and macOS asks for
   **Open Anyway** (see Install). Signed and notarized builds are planned.
 - **Autostart and another install folder.** The Windows installer restores

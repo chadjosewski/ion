@@ -266,7 +266,7 @@ Rust version; toolchain changes need separate release-hardening verification.
 Hosted CI (`.github/workflows/ci.yml`) runs `npm run build`, `npm test`,
 `cargo test --locked --workspace` and
 `cargo clippy --locked --workspace --all-targets -- -D warnings` on
-Windows, Linux and macOS for every pull request and push to `main`, and
+Windows, Linux and macOS for every pull request and push to `main` or `release/*`, and
 `desktop/scripts/check-launch-policy.sh` on all three, on Windows without the
 cases that stop the launcher from outside. A Stop of ion's sign-in launcher
 during a Windows run also stops the check's launchers, and fails it.
@@ -336,11 +336,14 @@ rules apply to Home and its components.
   does a new, briefly disabled delete button appear. A model's question
   also names the files the delete removes and, for an ion download folder
   or an MLX model folder, says what stays there, and offers the files that
-  came with the model in an unticked box. One preview (`delete_plan`)
-  returns the file plan, what uses the model as typed facts, and a review
-  token over both. The delete sends the plan's id and that token back
+  came with the model in an unticked box. The picture files ion downloaded
+  have a box of their own, with their size: a tick for a small file must
+  never take a large one. What uses them asks for the further step only while it is ticked, and
+  they have no box while a server uses one of them. One preview (`delete_plan`)
+  returns the file plan, what uses the model and the offered picture files as
+  typed facts, and a review token over all of it. The delete sends the plan's id and that token back
   (`review`), and the backend refuses it with `review_changed` once the
-  files or what uses the model have changed. A call without the token is
+  files, or what uses the model or the offered picture files, have changed. A call without the token is
   refused too: as `review_changed`, or, for a model a server is serving, as
   served (the plain conflict that says to stop the server). On
   `review_changed`, Home reads the preview again and asks from the first

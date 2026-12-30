@@ -105,7 +105,7 @@ it("selects the row on Delete model…, confirms in the server panel and deletes
   expect(notice()?.textContent).toBe("Delete b.gguf (2.0 GB) from /m? Deletes 1 file (2.0 GB): b.gguf.");
   expect(remove).not.toHaveBeenCalled();
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false, false]]);
 });
 
 it("names the presets a model's deletion breaks, and deletes only on a second confirmation that says so", async () => {
@@ -124,7 +124,7 @@ it("names the presets a model's deletion breaks, and deletes only on a second co
   expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Delete model and break 2 presets", "Cancel"]);
   await ready();
   await click(slotButton("Delete model and break 2 presets")!);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false, false]]);
 });
 
 it("never lets the row menu's Delete skip a referenced model's second confirmation", async () => {
@@ -144,7 +144,7 @@ it("never lets the row menu's Delete skip a referenced model's second confirmati
   expect(slotButton("Delete model and break 1 preset")).toBeDefined();
   await ready();
   await click(slotButton("Delete model and break 1 preset")!);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false, false]]);
 });
 
 it("asks twice for a model only auto-start names", async () => {
@@ -159,7 +159,7 @@ it("asks twice for a model only auto-start names", async () => {
   expect(notice()?.textContent).toBe("Delete b.gguf anyway? Auto-start loads it at sign-in. Deletes 1 file (2.0 GB): b.gguf.");
   await ready();
   await click(slotButton("Delete anyway")!);
-  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false, false]]);
 });
 
 it("asks twice for a model Settings' Extra arguments name", async () => {
@@ -173,7 +173,7 @@ it("asks twice for a model Settings' Extra arguments name", async () => {
   await click(slotButton("Continue…")!);
   await ready();
   await click(slotButton("Delete anyway")!);
-  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false, false]]);
 });
 
 it("a serving model offers only Cancel", async () => {
@@ -321,7 +321,7 @@ it("confirms a partial download's delete in the server panel, which no row selec
   expect(planned.mock.calls).toEqual([["/m/c.gguf"]]);
   expect(notice()?.textContent).toBe("Delete the partial download c.gguf (1.0 GB) from /m? Deletes 1 file (1.0 GB): c.gguf.");
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false, false]]);
 });
 
 it("calls a model whose update was interrupted a model, not a partial download", async () => {
@@ -343,5 +343,5 @@ it("confirms a partial download's delete on the empty panel, with no model to st
   await choose("Delete partial download");
   expect(notice()?.textContent).toBe("Delete the partial download c.gguf (1.0 GB) from /m? Deletes 1 file (1.0 GB): c.gguf.");
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false, false]]);
 });
