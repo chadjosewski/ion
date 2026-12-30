@@ -756,6 +756,9 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         &request.config.extensions,
         &resolved.settings_extensions,
     );
+    for note in crate::engine::mlx_options::download_notes(&resolved.notes) {
+        launcher_event(Level::WARN, note);
+    }
     logging::launch_arguments(Component::Launcher, None, &admitted.launch().record.args);
     let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
         (Ok(stdout), Ok(stderr)) => (stdout, stderr),
@@ -1524,6 +1527,44 @@ mod tests {
         )
         .await;
         assert!(verdict.is_none() && started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The window shows an engine's notes; at sign-in only ion's log can.
+    #[cfg(target_os = "macos")] // only MLX starts without downloads
+    #[tokio::test]
+    async fn at_sign_in_ions_log_says_what_starting_without_downloads_changed() {
+        for (extra, noted) in [("", 0), (" --draft-model owner/repo", 1)] {
+            let dir = TempDir::new("launcher-no-downloads");
+            let root = crate::paths::root_tests::fixed(dir.path());
+            let model = crate::engine::mlx::test_setup(&root, dir.path());
+            // No program is given port 1, so none can hold it.
+            let preset = serde_json::json!({
+                "id": "fixture", "name": "Fixture", "model_path": model,
+                "host": "127.0.0.1", "port": 1, "created_at": 0,
+                "extra_args": format!("--allowed-origins *{extra}"),
+            });
+            fs::write(
+                root.config_dir().unwrap().join("presets.json"),
+                serde_json::json!({ "default_id": null, "presets": [preset] }).to_string(),
+            )
+            .unwrap();
+            let _logs = test_logs(dir.path());
+            let log = File::create(dir.path().join("autostart.log")).unwrap();
+            let (_tx, mut stop) = tokio::sync::watch::channel(false);
+            let ext = Extensions::none().without_machine_policy();
+            let code = serve(&root, "fixture".into(), &log, &mut stop, &ext).await;
+            let messages = messages(dir.path());
+            // The start got as far as the engine, which cannot run.
+            assert_eq!(code, 1, "{messages:?}");
+            assert_eq!(
+                messages.last().unwrap(),
+                "Engine spawn or containment failed."
+            );
+            let notes = messages
+                .iter()
+                .filter(|message| message.starts_with("--draft-model names no folder"));
+            assert_eq!(notes.count(), noted, "{messages:?}");
+        }
     }
 
     #[tokio::test]

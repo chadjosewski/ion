@@ -133,6 +133,10 @@ pub(crate) fn latch(record: Result<Option<PolicyStop>, String>, fingerprint: &st
 
 /// The fingerprint the launcher latches on: what ion would start, with the
 /// preset's and Settings' extension values (control settings, never keys).
+/// What keeps every MLX engine from downloading is left out, so a stop
+/// recorded before ion did that still stops the launch. The exception is one
+/// recorded while ion's own environment held `HF_HUB_OFFLINE`: it counted that
+/// variable as inherited, which it no longer is, so the launch can start again.
 /// An ion-default group is hashed as the Settings group it is, so recording
 /// which Settings values hold ion's defaults, keeping one or restoring one
 /// at the same value leaves the fingerprint, and any recorded stop, as it was.
@@ -143,6 +147,8 @@ pub(crate) fn launch_fingerprint(
 ) -> String {
     let mut record = record.clone();
     record.preset = None;
+    let engine = record.engine.clone();
+    (record.env).retain(|var| !crate::engine::mlx_options::stops_downloads(&engine, var));
     record.ion_defaults_as_settings();
     super::fingerprint(&(&record, preset, settings))
 }
@@ -173,6 +179,40 @@ mod tests {
             launch_fingerprint(&record, &none, &none),
             launch_fingerprint(&record, &none, &some)
         );
+    }
+
+    #[test]
+    fn a_stop_recorded_before_mlx_started_without_downloads_still_holds() {
+        use crate::launch_policy::{EnvAction, RecordedEnv};
+        let none = ExtensionValues::new();
+        let of = |engine: &str, env: &[(&str, EnvAction)]| LaunchRecord {
+            engine: engine.into(),
+            env: env
+                .iter()
+                .map(|(name, action)| RecordedEnv::new(*name, action.clone(), None))
+                .collect(),
+            ..Default::default()
+        };
+        use EnvAction::{Inherited, Removed, Set};
+        let home = ("HF_HOME", Inherited);
+        let before = of("mlx", std::slice::from_ref(&home));
+        let recorded = crate::launch_policy::fingerprint(&(&before, &none, &none));
+        let ours = [("HF_HUB_OFFLINE", Set), ("MLXLM_USE_MODELSCOPE", Removed)];
+        let now = [ours.as_slice(), &[home]].concat();
+        assert_eq!(launch_fingerprint(&of("mlx", &now), &none, &none), recorded);
+        // Every other variable still counts, and every one of another engine.
+        for (engine, env) in [
+            ("mlx", ("HF_HOME", Set)),
+            ("mlx", ("HF_HUB_OFFLINE", Inherited)),
+            ("llamacpp", ours[0].clone()),
+            ("llamacpp", ours[1].clone()),
+        ] {
+            let record = of(engine, &[env]);
+            assert_eq!(
+                launch_fingerprint(&record, &none, &none),
+                crate::launch_policy::fingerprint(&(&record, &none, &none))
+            );
+        }
     }
 
     #[test]
