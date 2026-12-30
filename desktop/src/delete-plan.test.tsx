@@ -99,14 +99,14 @@ it("lists what the delete removes and keeps, and offers the rest unticked", asyn
 it("sends the reviewed plan's id and review, and keeps the offered files unless the box is ticked", async () => {
   await askToDelete();
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", false]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", false, false]]);
 
   remove.mockClear();
   await askToDelete();
   await click(optionalBox()!);
   expect(optionalBox()!.checked).toBe(true);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true, false]]);
 });
 
 const none = { optional: [], keep: [], keep_count: 0, keep_bytes: 0 };
@@ -189,7 +189,7 @@ it("a plain conflict closes; a review change asks again with the box unticked", 
   await askToDelete();
   await click(optionalBox()!);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true, false]]);
   expect(container.textContent).toContain("Wait for the active download to finish");
   expect(notice()).toBeNull();
 
@@ -204,7 +204,7 @@ it("a plain conflict closes; a review change asks again with the box unticked", 
   expect(container.textContent).not.toContain(UNREAD);
   expect(optionalBox()!.checked).toBe(false);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls[2]).toEqual(["/m/o__r/b.gguf", "plan-2", "r2", false]);
+  expect(remove.mock.calls[2]).toEqual(["/m/o__r/b.gguf", "plan-2", "r2", false, false]);
 });
 
 it("asks again, with the second confirmation, when a preset appeared after review", async () => {
@@ -213,7 +213,7 @@ it("asks again, with the second confirmation, when a preset appeared after revie
   expect(slotButton("Delete")).toBeDefined();
   planned.mockResolvedValue({ ...plan, usage: { ...unused, presets: [{ id: "p", name: "coding-32k", is_default: false }] }, review: "r2" });
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", false]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", false, false]]);
   // Nothing was deleted, and the review shows again with the preset it now breaks: Continue…, not Delete.
   expect(notice()?.textContent).toContain("This changed since you reviewed it.");
   expect(notice()?.textContent).toContain("coding-32k");
@@ -221,7 +221,7 @@ it("asks again, with the second confirmation, when a preset appeared after revie
   await click(slotButton("Continue…")!);
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, CONFIRM_DELAY_MS + 50)); });
   await click(slotButton("Delete model and break 1 preset")!);
-  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", "r2", false]);
+  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", "r2", false, false]);
 });
 
 it("shows a refused plan as the delete's error and deletes nothing", async () => {
@@ -252,7 +252,7 @@ it("starts every model's confirmation with the box unticked", async () => {
   expect(notice()?.textContent).toContain("Delete c.gguf");
   expect(optionalBox()!.checked).toBe(false);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/c.gguf", "plan:/m/o__r/c.gguf", "r1", false]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/c.gguf", "plan:/m/o__r/c.gguf", "r1", false, false]]);
 });
 
 const busy = {
@@ -269,14 +269,14 @@ it("keeps the confirmation armed as it was when the delete reports busy, and the
   await askToDelete();
   await click(optionalBox()!);
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true]]);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", "r1", true, false]]);
   expect(notice()).not.toBeNull();
   expect(optionalBox()!.checked).toBe(true);
   expect(container.textContent).toContain("ion is still finishing an earlier model or path change");
   expect(container.textContent).not.toContain("Could not delete the model.");
 
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", "r1", true]);
+  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-1", "r1", true, false]);
   expect(notice()).toBeNull();
   expect(container.textContent).not.toContain("ion is still finishing");
 });

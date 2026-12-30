@@ -17,7 +17,8 @@ use crate::{IonError, IonResult};
 
 mod delete_plan;
 pub(crate) use delete_plan::is_delete_staging;
-pub use delete_plan::{DeletePlan, PlanFile, PlanKind};
+use delete_plan::Also;
+pub use delete_plan::{DeletePlan, PicturePlan, PlanFile, PlanKind};
 pub(crate) mod model_files;
 use model_files::{is_part_of, loaded_files};
 
@@ -851,7 +852,9 @@ pub(crate) fn model_inventory(root: &DataRoot) -> IonResult<(PathBuf, Vec<ModelE
 
 /// Delete the model at `path` as the review the user confirmed says: the
 /// files of `plan_id` and what used the model then (`review`, both from
-/// `delete_plan`), the offered metadata too with `include_optional`.
+/// `delete_plan`), the offered metadata too with `include_optional`, and the
+/// offered picture files with `include_picture`, which a server that uses one
+/// of them refuses as it does for the model.
 /// Refused with a `review_changed` conflict when either differs now. A call
 /// without `review` is refused too, so no caller skips the check: as
 /// `review_changed`, except for a model a server is serving, which is
@@ -863,6 +866,7 @@ pub async fn delete_model(
     plan_id: String,
     include_optional: bool,
     review: Option<String>,
+    include_picture: Option<bool>,
 ) -> IonResult<()> {
     // No auto-start install or re-bind lands between the check and the
     // delete. Install holds this across scheduler work, so the wait is bounded.
@@ -885,7 +889,11 @@ pub async fn delete_model(
         let _binding = binding;
         let _admission = admission;
         let review = review.as_deref();
-        delete_model_sync(&root, &path, &ion, &plan_id, review, include_optional, deadline)
+        let also = Also {
+            optional: include_optional,
+            picture: include_picture.unwrap_or(false),
+        };
+        delete_model_sync(&root, &path, &ion, &plan_id, review, also, deadline)
     })
         .await
         .map_err(|_| IonError::internal("Model deletion stopped. Refresh the model list and check whether the model is still present.".into()))?
@@ -897,7 +905,7 @@ fn delete_model_sync(
     ion: &ManagedModels,
     plan_id: &str,
     review: Option<&str>,
-    include_optional: bool,
+    also: Also,
     deadline: std::time::Instant,
 ) -> IonResult<()> {
     use crate::error::ReviewChange;
@@ -907,14 +915,17 @@ fn delete_model_sync(
             "Wait for the active download to finish or cancel before deleting a model.".into(),
         ));
     }
-    let mut usage = usage_locked(root, path, ion)?;
+    let users = ModelUsers::locked(root, ion)?;
+    let mut usage = users.of(&[path.into()]);
     let dir = models_dir(root)?;
     if usage.serving.is_empty() {
         switch::settle_all(root, &dir, switch::settle_locked);
     }
     let listed = ActiveEngine::discover_all(&dir)?;
     usage.picture_for = picture_files::needed_by(&dir, Path::new(path), &listed);
-    let usage_changed = review != Some(review_token(plan_id, &usage).as_str());
+    let planned = delete_plan::plan(&dir, path, &listed);
+    let picture = planned.as_ref().ok().and_then(|p| picture_usage(p, &users));
+    let usage_changed = review != Some(review_token(plan_id, &usage, picture.as_ref()).as_str());
     if !usage.serving.is_empty() {
         // Refused before any file is touched, as a caller without a review
         // is too. A server that started since the review changed it: the
@@ -922,9 +933,9 @@ fn delete_model_sync(
         if review.is_some() && usage_changed {
             return Err(IonError::review_changed(&[ReviewChange::Usage]));
         }
-        return refuse_serving(&usage.serving);
+        return refuse_serving("this model", &usage.serving);
     }
-    let planned = delete_plan::plan(&dir, path, &listed)?;
+    let planned = planned?;
     let changed: Vec<ReviewChange> = [
         (planned.plan.id != plan_id, ReviewChange::Files),
         (usage_changed, ReviewChange::Usage),
@@ -935,7 +946,15 @@ fn delete_model_sync(
     if !changed.is_empty() {
         return Err(IonError::review_changed(&changed));
     }
-    delete_plan::apply_reviewed(&planned, include_optional)?;
+    if also.picture {
+        let Some(picture) = picture else {
+            return Err(IonError::validation(
+                "ion offers no picture file with this model. Delete the model without it.".into(),
+            ));
+        };
+        refuse_serving("its picture file", &picture.serving)?;
+    }
+    delete_plan::apply_reviewed(&planned, also)?;
     switch::forget_deleted(root, Path::new(path));
     Ok(())
 }
@@ -968,11 +987,23 @@ fn delete_plan_sync(
     let dir = models_dir(root)?;
     switch::settle_all(root, &dir, switch::settle_locked);
     let listed = ActiveEngine::discover_all(&dir)?;
-    let mut plan = delete_plan::plan(&dir, path, &listed)?.plan;
-    plan.usage = usage_locked(root, path, ion)?;
+    let planned = delete_plan::plan(&dir, path, &listed)?;
+    let users = ModelUsers::locked(root, ion)?;
+    let picture = picture_usage(&planned, &users);
+    let mut plan = planned.plan;
+    plan.usage = users.of(&[path.into()]);
     plan.usage.picture_for = picture_files::needed_by(&dir, Path::new(path), &listed);
-    plan.review = review_token(&plan.id, &plan.usage);
+    plan.review = review_token(&plan.id, &plan.usage, picture.as_ref());
+    if let (Some(offer), Some(usage)) = (&mut plan.picture, picture) {
+        offer.usage = usage;
+    }
     Ok(plan)
+}
+
+/// What uses the picture files `planned` offers. None when it offers none.
+fn picture_usage(planned: &delete_plan::Planned, users: &ModelUsers) -> Option<ModelUsage> {
+    let offered = planned.plan.picture.is_some();
+    offered.then(|| users.of(&planned.pictures))
 }
 
 /// What uses a model, as the delete confirmation names it. Empty when
@@ -1056,22 +1087,33 @@ impl ModelUsage {
 /// and the facts of `usage` that decide what the delete breaks or whether it
 /// may run (which presets load the model and which of them is the default,
 /// Settings, auto-start, whether a server runs it, and which models may need
-/// it as their picture file). Preset names and pids are left out, so a rename
-/// alone does not ask again.
-fn review_token(plan_id: &str, usage: &ModelUsage) -> String {
+/// it as their picture file), and of `picture`, the usage of the picture files
+/// it offers. Preset names and pids are left out, so a rename alone does not
+/// ask again.
+fn review_token(plan_id: &str, usage: &ModelUsage, picture: Option<&ModelUsage>) -> String {
     use sha1::{Digest, Sha1};
-    let mut presets: Vec<(&str, bool)> = usage
-        .presets
-        .iter()
-        .map(|preset| (preset.id.as_str(), preset.is_default))
-        .collect();
-    presets.sort_unstable();
     let mut hash = Sha1::new();
     let mut field = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
     field(plan_id.as_bytes());
+    usage_fields(usage, &mut field);
+    if let Some(picture) = picture {
+        field(b"picture");
+        usage_fields(picture, &mut field);
+    }
+    verify::hex(&hash.finalize())
+}
+
+/// The facts of `usage` a review token covers.
+fn usage_fields(usage: &ModelUsage, field: &mut impl FnMut(&[u8])) {
+    let mut presets: Vec<(&str, bool)> = usage
+        .presets
+        .iter()
+        .map(|preset| (preset.id.as_str(), preset.is_default))
+        .collect();
+    presets.sort_unstable();
     field(&(presets.len() as u64).to_le_bytes());
     for (id, is_default) in presets {
         field(id.as_bytes());
@@ -1085,7 +1127,6 @@ fn review_token(plan_id: &str, usage: &ModelUsage) -> String {
     for model in &usage.picture_for {
         field(model.as_bytes());
     }
-    verify::hex(&hash.finalize())
 }
 
 /// What uses the model at `path` now, worded for display. Kept for callers
@@ -1104,56 +1145,92 @@ fn model_usage_sync(root: &DataRoot, path: &str, ion: &ManagedModels) -> IonResu
     // Advisory read-only snapshot. Deletion rechecks usage under its own
     // lock before touching files.
     let settings = crate::commands::settings::get_settings_sync(root).ok();
-    usage_with(root, path, ion, settings).map(|usage| usage.lines())
+    let users = ModelUsers::now(root, ion, settings)?;
+    Ok(users.of(&[path.into()]).lines())
 }
 
-/// Usage for the delete's plan and the delete, which hold the storage mutex:
-/// Settings are read without taking it again.
-fn usage_locked(root: &DataRoot, path: &str, ion: &ManagedModels) -> IonResult<ModelUsage> {
-    let settings = crate::commands::settings::load_settings_internal(root).ok();
-    usage_with(root, path, ion, settings)
-}
-
-/// What uses the model at `path` now: ion's server, any other server process
-/// started with it, presets, Settings (`settings`, None when they cannot be
-/// read) and auto-start.
-fn usage_with(
-    root: &DataRoot,
-    path: &str,
-    ion: &ManagedModels,
+/// Everything that can use a model, read once: ion's server, any other server
+/// process, presets, Settings (None when they cannot be read) and auto-start.
+struct ModelUsers<'a> {
+    ion: &'a ManagedModels,
+    processes: Vec<ModelProcess>,
+    store: crate::commands::presets::PresetStore,
     settings: Option<crate::commands::settings::Settings>,
-) -> IonResult<ModelUsage> {
-    let target = Path::new(path);
-    let serving = serving_model_uses(target, ion, &running_model_processes(ion.pid));
+    /// The preset auto-start is bound to, or the text of a legacy definition.
+    bound: Option<String>,
+    legacy: Option<String>,
+}
 
-    let store = crate::commands::presets::list_presets_readonly(root)?;
-    let presets = store
-        .presets
-        .iter()
-        .filter(|preset| preset_loads(preset, target))
-        .map(|preset| PresetUse {
-            id: preset.id.clone(),
-            name: preset.name.clone(),
-            is_default: store.default_id.as_deref() == Some(preset.id.as_str()),
+impl<'a> ModelUsers<'a> {
+    /// For the delete's plan and the delete, which hold the storage mutex:
+    /// Settings are read without taking it again.
+    fn locked(root: &DataRoot, ion: &'a ManagedModels) -> IonResult<Self> {
+        let settings = crate::commands::settings::load_settings_internal(root).ok();
+        Self::now(root, ion, settings)
+    }
+
+    fn now(
+        root: &DataRoot,
+        ion: &'a ManagedModels,
+        settings: Option<crate::commands::settings::Settings>,
+    ) -> IonResult<Self> {
+        let processes = running_model_processes(ion.pid);
+        let store = crate::commands::presets::list_presets_readonly(root)?;
+        let bound = crate::commands::settings::autostart_bound_preset_id(root)?;
+        let legacy = match bound {
+            Some(_) => None,
+            None => crate::commands::settings::autostart_text(),
+        };
+        Ok(Self {
+            ion,
+            processes,
+            store,
+            settings,
+            bound,
+            legacy,
         })
-        .collect();
+    }
 
-    // Every start gets these, though a preset's own option can replace one.
-    // Settings that cannot be read stop a start, which says so; not this.
-    let settings_extra_args =
-        extra_args_name(settings.and_then(|s| s.extra_args).as_deref(), target);
-
-    let bound = crate::commands::settings::autostart_bound_preset_id(root)?;
-    let autostart = autostart_references_model(bound.as_deref(), &store, target)
-        || (bound.is_none()
-            && crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)));
-    Ok(ModelUsage {
-        presets,
-        settings_extra_args,
-        autostart,
-        serving,
-        picture_for: Vec::new(),
-    })
+    /// What uses any of the models or picture files at `targets`.
+    fn of(&self, targets: &[PathBuf]) -> ModelUsage {
+        let any = |uses: &dyn Fn(&Path) -> bool| targets.iter().any(|target| uses(target));
+        let presets = self
+            .store
+            .presets
+            .iter()
+            .filter(|preset| any(&|target| preset_loads(preset, target)))
+            .map(|preset| PresetUse {
+                id: preset.id.clone(),
+                name: preset.name.clone(),
+                is_default: self.store.default_id.as_deref() == Some(preset.id.as_str()),
+            })
+            .collect();
+        // Every start gets these, though a preset's own option can replace one.
+        // Settings that cannot be read stop a start, which says so; not this.
+        let extra = self.settings.as_ref().and_then(|s| s.extra_args.as_deref());
+        let named = |target: &Path| {
+            let legacy = self.legacy.as_deref();
+            legacy.is_some_and(|text| text.contains(&*target.to_string_lossy()))
+        };
+        let mut serving = Vec::new();
+        for target in targets {
+            for server in serving_model_uses(target, self.ion, &self.processes) {
+                if !serving.contains(&server) {
+                    serving.push(server);
+                }
+            }
+        }
+        ModelUsage {
+            presets,
+            settings_extra_args: any(&|target| extra_args_name(extra, target)),
+            autostart: any(&|target| {
+                autostart_references_model(self.bound.as_deref(), &self.store, target)
+                    || named(target)
+            }),
+            serving,
+            picture_for: Vec::new(),
+        }
+    }
 }
 
 fn autostart_references_model(
@@ -1243,15 +1320,18 @@ fn refuse_serving_model(
     ion: &ManagedModels,
     processes: &[ModelProcess],
 ) -> IonResult<()> {
-    refuse_serving(&serving_model_uses(Path::new(path), ion, processes))
+    refuse_serving(
+        "this model",
+        &serving_model_uses(Path::new(path), ion, processes),
+    )
 }
 
-/// Refuses a delete while the servers in `serving` run the model.
-fn refuse_serving(serving: &[ServingUse]) -> IonResult<()> {
+/// Refuses the delete of `what` while the servers in `serving` run it.
+fn refuse_serving(what: &str, serving: &[ServingUse]) -> IonResult<()> {
     if !serving.is_empty() {
         let uses: Vec<String> = serving.iter().map(ToString::to_string).collect();
         return Err(IonError::conflict(format!(
-            "Stop the server before deleting this model: {}",
+            "Stop the server before deleting {what}: {}",
             uses.join("; ")
         )));
     }
@@ -1948,6 +2028,9 @@ pub(crate) mod test_dirs {
 mod download_tests;
 #[cfg(test)]
 mod mlx_download_tests;
+/// macOS lists MLX folders only, so there no GGUF model is deleted.
+#[cfg(all(test, not(target_os = "macos")))]
+mod picture_delete_tests;
 #[cfg(test)]
 mod picture_download_tests;
 #[cfg(test)]
@@ -1961,6 +2044,11 @@ mod tests {
     use super::test_dirs::{write_file, TempDir};
     use super::verify::file_step;
     use super::*;
+
+    /// What uses the one model at `path`, as the delete reads it.
+    fn usage_of(root: &DataRoot, path: &str, ion: &ManagedModels) -> ModelUsage {
+        ModelUsers::locked(root, ion).unwrap().of(&[path.into()])
+    }
     use crate::events::RecordingSink;
     use std::time::Instant;
     use tokio::io::AsyncWriteExt;
@@ -2924,7 +3012,7 @@ mod tests {
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("presets.json"), store.to_string()).unwrap();
         let ion = ManagedModels::default();
-        let usage = |name: &str| usage_locked(&root, &path(name), &ion).unwrap();
+        let usage = |name: &str| usage_of(&root, &path(name), &ion);
         for name in ["main.gguf", "draft.gguf", "lora.gguf", "vision.gguf"] {
             assert_eq!(
                 usage(name),
@@ -2999,8 +3087,7 @@ mod tests {
             serde_json::json!({ "extra_args": extra }).to_string(),
         )
         .unwrap();
-        let usage =
-            |name: &str| usage_locked(&root, &path(name), &ManagedModels::default()).unwrap();
+        let usage = |name: &str| usage_of(&root, &path(name), &ManagedModels::default());
         for name in ["draft.gguf", "lora.gguf"] {
             // A use to acknowledge, never a server that blocks the delete.
             let named = ModelUsage {
@@ -3816,7 +3903,14 @@ mod tests {
             );
             let error = bounded(
                 &runtime,
-                delete_model(state.clone(), path.clone(), String::new(), false, None),
+                delete_model(
+                    state.clone(),
+                    path.clone(),
+                    String::new(),
+                    false,
+                    None,
+                    None,
+                ),
             )
             .expect_err(held);
             assert_eq!(
@@ -3839,6 +3933,7 @@ mod tests {
                 plan.id,
                 false,
                 Some(plan.review),
+                None,
             ))
             .unwrap();
         assert!(!model.exists());
@@ -3918,7 +4013,15 @@ mod tests {
             // A delete is refused while a test's download is registered.
             let _registry = hold_download_registry();
             let ion = ManagedModels::default();
-            delete_model_sync(root, path, &ion, &reviewed.id, review, false, later())
+            delete_model_sync(
+                root,
+                path,
+                &ion,
+                &reviewed.id,
+                review,
+                Also::default(),
+                later(),
+            )
         }
 
         fn preview(root: &DataRoot, path: &str) -> DeletePlan {
@@ -4031,8 +4134,16 @@ mod tests {
             let ion = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
             let delete = |review: Option<&str>| {
                 let _registry = hold_download_registry();
-                delete_model_sync(&root, &path, &ion, &reviewed.id, review, false, later())
-                    .unwrap_err()
+                delete_model_sync(
+                    &root,
+                    &path,
+                    &ion,
+                    &reviewed.id,
+                    review,
+                    Also::default(),
+                    later(),
+                )
+                .unwrap_err()
             };
             let error = delete(Some(&reviewed.review));
             assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
@@ -4064,8 +4175,16 @@ mod tests {
             let serving = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
             let delete = |ion: &ManagedModels, review: Option<&str>| {
                 let _registry = hold_download_registry();
-                delete_model_sync(&root, &path, ion, &reviewed.id, review, false, later())
-                    .unwrap_err()
+                delete_model_sync(
+                    &root,
+                    &path,
+                    ion,
+                    &reviewed.id,
+                    review,
+                    Also::default(),
+                    later(),
+                )
+                .unwrap_err()
             };
             for review in [Some(reviewed.review.as_str()), None] {
                 delete(&serving, review);
@@ -4131,8 +4250,9 @@ mod tests {
             {
                 let _registry = hold_download_registry();
                 let (id, review) = (&served.id, Some(served.review.as_str()));
-                let error = delete_model_sync(&root, &picture, &ion, id, review, false, later())
-                    .unwrap_err();
+                let error =
+                    delete_model_sync(&root, &picture, &ion, id, review, Also::default(), later())
+                        .unwrap_err();
                 assert_eq!(error.conflict_kind(), None, "the review saw the server");
             }
             assert!(Path::new(&picture).exists());
@@ -4288,6 +4408,7 @@ mod tests {
                     reviewed.id.clone(),
                     false,
                     Some(reviewed.review.clone()),
+                    None,
                 ))
                 .unwrap_err();
             let waited = started.elapsed();
@@ -4329,6 +4450,7 @@ mod tests {
                     reviewed.id.clone(),
                     false,
                     Some(reviewed.review.clone()),
+                    None,
                 );
                 runtime
                     .block_on(async { tokio::time::timeout(Duration::from_secs(10), work).await })
