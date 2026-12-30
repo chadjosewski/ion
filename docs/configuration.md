@@ -204,7 +204,7 @@ together. It needs no second model file. Blank changes nothing.
 Measured with llama.cpp b12110 on Windows, on one GeForce RTX 5070 Ti (Llama 3.1 8B,
 Q4_K_M) and on two of them (Qwen3 30B A3B, Q4_K_M), in tokens per second:
 
-| One request at a time | Without | With On |
+| One request at a time (**Parallel slots** 1; Qwen3 with **Thinking** Off) | Without | With On |
 | --- | --- | --- |
 | Llama, code repeated with one change | 142 to 144 | 579 to 820 |
 | Llama, ordinary text | 145 | 137 to 145 |
@@ -224,17 +224,22 @@ comment on each line, gained nothing or next to nothing.
 | All four together | 372 to 391 | 405 to 417 |
 
 So the ordinary answers were slower while the others repeated text, and faster again
-once those had ended. With **Parallel slots** set to 4 they fell to between 53 and 65
-in that time. With that setting the engine also dropped to about 50 in some runs when
-only two of the four were still answering, with On and without it; over the whole
-answer that made 52 to 114 with On, and 98 to 107 without.
+once those had ended.
 
-With one slot, On took 2 MiB more memory on the card for Llama; with four slots it was
-42 MiB. For Qwen3 it was roughly 40 to 110 MiB; other programs used the second card
-too, so this is not exact.
+**With Parallel slots set to 4, leave it off if only some requests repeat text.** The
+ordinary answers then fell to between 53 and 65 while the others repeated text. With
+that setting the engine also dropped to about 50 in most runs when only two of the
+four were still answering, with On and without it, and with On those two often had
+most of their answer left. Over the whole answer they reached 52 to 114 with On and
+98 to 107 without, and all four together 196 to 407 with On and 357 to 390 without.
 
-The rest was tried with the same llama.cpp build and small models, on a CPU that also
-did other work:
+On the card, On took 2 MiB more memory for Llama with **Parallel slots** at 1, and
+42 MiB with 4. For Qwen3 it was about 60 MiB on average; other programs used the
+second card too, so this is not exact. The engine also took about 50 MiB more of the
+computer's memory with one slot, and about 80 MiB with four.
+
+The figures below are from the same llama.cpp build and small models, on a CPU that
+also did other work:
 
 | Answer, in tokens per second | Without | With On |
 | --- | --- | --- |

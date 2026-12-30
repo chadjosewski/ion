@@ -50,7 +50,7 @@ const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = 
   n_cpu_moe: { help: "Place expert weights within the first N model layers on the CPU.", bounds: { min: 0, max: 512 } },
   cpu_moe: { help: "Keep mixture-of-experts weights on the CPU. Leaving this unset inherits existing settings; it does not force GPU placement." },
   load_mode: { help: "How model weights are read into memory." },
-  spec_type: { help: "On can make answers that repeat text of the conversation faster, such as code copied with one change: the engine guesses the next words from text it has seen, and the model checks them. Other answers gain nothing, and can be slower, by up to half, while another request on the server repeats text. It takes more memory, more so with several parallel slots. Blank changes nothing. While the server runs, Observed request values on Live says whether the engine uses it." },
+  spec_type: { help: "On can make answers that repeat text of the conversation faster, such as code copied with one change: the engine guesses the next words from text it has seen, and the model checks them. Other answers gain nothing, and can be slower, by up to half, while other requests on the server repeat text. It takes more memory, more so with several parallel slots. Blank changes nothing. While the server runs, Observed request values on Live says whether the engine uses it." },
   temperature: { help: "Controls randomness. Lower values make output more predictable.", bounds: nonnegative },
   top_p: { help: "Keeps likely tokens up to this combined probability.", bounds: probability },
   top_k: { help: "Limits sampling to this many likely tokens. Zero disables this limit.", bounds: { min: 0, max: I32_MAX } },
