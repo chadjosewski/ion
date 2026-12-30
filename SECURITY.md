@@ -89,8 +89,9 @@ components and their licenses.
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send
-  requests to a loopback MLX engine and read its answers. Such a request can
-  also name another model, as the next point says.
+  requests to a loopback MLX engine and read its answers. In v0.3.1 and earlier
+  so can a web page open in a browser on the Mac, where the browser lets it send
+  the request. Such a request can also name another model, as the next point says.
 - **Requests that name another model** to an MLX engine. The engine loads the
   model a request names, not only the one you started, and a model can hold
   Python code, which mlx-lm before 0.32 runs without asking, as your account.
