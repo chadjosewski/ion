@@ -6,47 +6,82 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
-Before going back to v0.3.1, close ion and copy `presets.json`. v0.3.1 starts
-your presets without their Model name, Thinking, Thinking limit, Repeated text
-and Picture file, at sign-in too, and says nothing about it. The first time you
-start a server from Home there, save, change or delete a preset, or choose
-another default, it also removes these values from every preset and from the
-options last used with each model. v0.3.1 does not limit which web pages may read
-a server's answers, and it ignores **Usage figures**. On a Mac, do not go back
-further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
+## [0.4.0] - 2026-12-31
+
+This release lets clients send pictures to models that can look at them, brings
+more of llama.cpp's options to Home, limits which web pages can read a server's
+answers, and asks before a model or a client may act on this computer. The main
+changes:
+
+- With llama.cpp, a setup can name its model's picture file, so that clients can
+  send pictures. ion offers that file with the download of a model.
+- Also for llama.cpp, Home has fields for the name clients see, for a model's
+  thinking, and for faster answers that repeat text.
+- Other web pages can no longer read a server's answers unless you allow them.
+- ion asks before it starts a setup with engine options that let a model or a
+  client act on this computer.
+- A monitoring tool can read a llama-server's usage figures, and a guide says how
+  to use Claude Code and Codex CLI with a local model.
+- The answer to a start or a save stays with the row it belongs to.
+
+### Before you update
+
+- **Setups with options that act on this computer** need your confirmation once.
+  Until then such a setup is **not started at sign-in**. The options are
+  llama-server's `--tools`, `--agent`, `--mcp-servers-config` and the others
+  listed under Security, and mlx-lm's `--trust-remote-code`. **Settings →
+  Auto-start on login** names the setup auto-start uses when it needs one: choose
+  it on Home, press **Start server** and confirm. See
+  [Setups that need an answer first](docs/windows-autostart.md#setups-that-need-an-answer-first).
+- **Chat clients that run in a web browser**, and desktop apps and extensions that
+  name an address of their own, may get no answers until you allow them once and
+  start the server again. **Open chat** and command-line clients at `127.0.0.1` or
+  `localhost` work as before. The last entry under Security says what to enter.
+- **Going back to an earlier version loses the new options.** Go back to v0.3.1 on
+  macOS and Linux, and to v0.3.0 on Windows, where v0.3.1 was not released. First
+  close ion and copy `presets.json`. The earlier version starts your presets
+  without their Model name, Thinking, Thinking limit, Repeated text and Picture
+  file, at sign-in too, and says nothing about it. The first time you start a
+  server from Home there, save, change or delete a preset, or choose another
+  default, it also removes these values from every preset and from the options
+  last used with each model. It does not limit which web pages may read a
+  server's answers, does not ask about options that act on this computer, and
+  ignores **Usage figures**. On a Mac, do not go back further than v0.3.1:
+  v0.3.0 and earlier have the problem that v0.3.1 fixes.
 
 ### Added
 
-- **Model name** on Basics in Home's server panel (llama.cpp): the name clients
-  see for the model. Left blank, they see the model file's path, as before.
+- **Picture file** on Basics in Home's server panel (llama.cpp): the second file
+  (multimodal projector) of a model that can look at pictures, so that clients can
+  send them. The list has the files ion found near the model; ion never chooses
+  one by itself. Home marks the models that have such a file with **Vision**, ion
+  checks the file before a start, and Doctor names the presets whose file is
+  missing or refused. See [Picture file](docs/configuration.md#picture-file).
+- A download of one quant of a GGUF model offers the picture file when the
+  repository has one for it: with its size, before anything starts, and also later
+  for a model that is already there. Downloading it does not turn pictures on.
+  See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
+- Deleting the last model of a folder that ion downloaded also offers the picture
+  file ion downloaded there, with its size. It stays unless you tick it, and the
+  question names the presets, Extra arguments and auto-start that use it. See
+  [Deleting the picture file](docs/configuration.md#deleting-the-picture-file).
+- **Model name** on Basics (llama.cpp): the name clients see for the model. Left
+  blank, they see the model file's path, as before.
 - **Thinking** and **Thinking limit (tokens)** on Generation (llama.cpp): turn a
   model's thinking on or off, and limit how long it thinks. Left blank, nothing
   changes.
-- **Picture file** on Basics (llama.cpp): the second file (multimodal projector)
-  of a model that can look at pictures, so that clients can send them. The list
-  has the files ion found near the model; ion never chooses one by itself. Home
-  marks the models that have such a file with **Vision**, ion checks the file
-  before a start, and Doctor names the presets whose file is missing or refused.
-  See [Picture file](docs/configuration.md#picture-file).
 - **Repeated text** on Runtime (llama.cpp), in place of the unavailable Draft
   model row: can speed up answers that repeat text of the conversation, such as
   code copied with one change. It can slow other answers down and takes some more
   memory. Left blank, nothing changes. See
   [Repeated text](docs/configuration.md#repeated-text).
-- A download of one quant of a GGUF model offers the picture file (multimodal
-  projector) when the repository has one for it: with its size, before anything starts, and also later
-  for a model that is already there. Downloading it does not turn pictures on.
-  See [Downloading the picture file](docs/configuration.md#downloading-the-picture-file).
-- Deleting the last model of a folder that ion downloaded also offers the picture
-  file ion downloaded there (llama.cpp), with its size. It stays unless you tick
-  it, and the question names the presets, Extra arguments and auto-start that use
-  it. See
-  [Deleting the picture file](docs/configuration.md#deleting-the-picture-file).
+- **Settings → Server defaults → Allowed web pages** names the web pages that may
+  read a server's answers; the last entry under Security says who needs it.
 - **Settings → Server defaults → Usage figures** lets a monitoring tool such as
   Prometheus read how much a llama-server is used and how fast it answers, at
   `/metrics` and with the API key (`--metrics`). Off by default; not on MLX. See
   [Usage figures for monitoring tools](docs/configuration.md#usage-figures-for-monitoring-tools).
-- How to use Claude Code and Codex CLI with a server ion starts, with the
+- A guide to using Claude Code and Codex CLI with a server ion starts, with the
   settings that worked and their limits; llama.cpp only. See
   [Claude Code and Codex CLI with a local model](docs/configuration.md#claude-code-and-codex-cli-with-a-local-model).
 
@@ -54,14 +89,17 @@ further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
 
 - In Home's server panel, Host and Port on Basics are laid out like the fields
   below them: one line each, with a help button.
-- Once complete, a picture file (multimodal projector) with `mmproj` further in
-  its name, such as `Model.mmproj-f16.gguf`, is no longer listed as a model, as
-  `mmproj-….gguf` never was: no engine can start it. ion therefore no longer
-  offers to delete it on its own; one that ion downloaded can go with the last
-  model of its folder. A quant that only such files match is refused; a blank
-  quant filter still downloads every file.
+- Once complete, a picture file with `mmproj` further in its name, such as
+  `Model.mmproj-f16.gguf`, is no longer listed as a model, as `mmproj-….gguf`
+  never was: no engine can start it. ion therefore no longer offers to delete it
+  on its own; one that ion downloaded can go with the last model of its folder. A
+  quant that only such files match is refused; a blank quant filter still
+  downloads every file.
 - ion's log names the version in the line that says that ion, or the launcher
   behind auto-start, started.
+- For the memory figures, ion no longer reads details of every running program
+  every few seconds. On Windows it reads your user name and account ID itself,
+  no longer through a hidden PowerShell.
 
 ### Fixed
 
@@ -72,12 +110,12 @@ further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
   Before, a failure or a question about network access could go missing. "Not
   saved" also no longer goes missing while a server is being started or stopped.
 - A row you choose while a server starts stays chosen when that start succeeds.
-- In a build with a launch policy extension, a decision action that comes to its
-  end after you chose another row, or dropped the edit it was made for, no longer
-  changes or asks about another configuration. The panel says what was not done.
 - **Set as auto-start default** in a row's menu, chosen while ion is still saving,
   now says that the default was not set. Before, nothing happened and nothing was
   said.
+- In a build with a launch policy extension, a decision action that comes to its
+  end after you chose another row, or dropped the edit it was made for, no longer
+  changes or asks about another configuration. The panel says what was not done.
 - Basics no longer cuts off its last fields. A launch policy's long message
   about the model, Host or Port, or the warning that Start reads a saved Extra
   arguments value differently, could push them out of the server panel. Each now
@@ -96,15 +134,9 @@ further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
   `--trust-remote-code`. Before, Extra arguments, a variable or a `config.ini`
   turned them on without a word. The answer is saved with the setup and asked for
   again when the setup would allow more, or when its host or its MCP servers
-  change. See
+  change. **Settings → Server defaults** says beside **Extra arguments** when they
+  turn such an option on for every setup. See
   [Options that act on this computer](docs/configuration.md#options-that-act-on-this-computer).
-- **What to do after the update:** each setup you already have with such an
-  option needs your confirmation once. Until then it is **not started at
-  sign-in**; **Settings → Auto-start on login** names the setup auto-start uses
-  when it needs one. Choose it on Home, press **Start server** and confirm. See
-  [Setups that need an answer first](docs/windows-autostart.md#setups-that-need-an-answer-first).
-- **Settings → Server defaults** says beside **Extra arguments** when they turn
-  such an option on for every setup.
 - The JSON of `--mcp-servers-json` and the code of `--connect-code`, which can
   hold keys, no longer show in the launch arguments on Home.
 - Other web pages can no longer read a server's answers. Both engines let any
