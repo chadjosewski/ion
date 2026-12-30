@@ -69,6 +69,13 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 - [ ] Start server reached the running state: yes / no, after ______ s
 - [ ] `CHK-completion` command as in docs/install.md, run on loopback with the engine key
 - [ ] `choices[0].message.content` (non-empty): ______
+- [ ] A setup saved before the upgrade starts from Home: yes / no. If ion asked about options first, which: ______
+- [ ] **Open chat**, with the key from **Copy API key** pasted into the page, answers a question: yes / no
+- [ ] `curl.exe -s -i -H "Origin: http://localhost:3000" http://127.0.0.1:8080/health` shows this `Access-Control-Allow-Origin` header, or none: ______ (expect neither `*` nor `http://localhost:3000`)
+- [ ] `http://localhost:3000` saved in Settings → Server defaults → Allowed web pages and the server started again: the same command shows `Access-Control-Allow-Origin: http://localhost:3000`: yes / no. Field cleared again: yes / no
+- [ ] One quant of a model that sees pictures downloaded together with its picture file, the file chosen as **Picture file** on Basics: a question about a picture attached in **Open chat** got a right answer: yes / no. Repo and files: ______
+- [ ] One start with **Model name** set, **Thinking** Off, **Repeated text** On and Settings → Server defaults → **Usage figures** on: `/v1/models` with the key shows the name, `/metrics` answers with the key and gives 401 without it: yes / no
+- [ ] A setup with `--slot-save-path <an empty folder>` in Extra arguments: **Start server** asks before anything starts, and **Confirm start** starts it: yes / no
 
 ## 7. Download hosts (CHK-hosts)
 
@@ -82,6 +89,7 @@ During one model download:
 
 - [ ] Signed out and in again; the task ran (Task Scheduler last run result): ______
 - [ ] `CHK-completion` against the autostart server: content ______
+- [ ] Windows Security → Protection history shows no alert about ion since step 3, looked at 15 minutes or more after ion's first start and again after this sign-in: yes / no. An alert is a fail; its name: ______
 
 ## 9. Stop, quit, uninstall
 

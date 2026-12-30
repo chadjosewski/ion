@@ -45,6 +45,9 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 - [ ] Time from Start to the first successful completion: ______ s
 - [ ] `CHK-completion` without an Authorization header, on loopback
 - [ ] `choices[0].message.content` (non-empty): ______
+- [ ] If an earlier ion was installed: a setup saved in it starts from Home: yes / no / none was installed
+- [ ] `curl -s -i -H "Origin: http://localhost:3000" http://127.0.0.1:8080/health` shows this `Access-Control-Allow-Origin` header, or none: ______ (expect neither `*` nor `http://localhost:3000`)
+- [ ] `http://localhost:3000` saved in Settings → Server defaults → Allowed web pages and the server started again: the same command shows `Access-Control-Allow-Origin: http://localhost:3000`: yes / no. Field cleared again: yes / no
 
 ## 6. Download hosts (CHK-hosts)
 

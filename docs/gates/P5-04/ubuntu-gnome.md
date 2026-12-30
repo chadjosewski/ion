@@ -27,6 +27,9 @@ Result: **pass / fail** (circle one). A failed row is a fail; note why.
 | Terminal | During one model download (**+ Download**), `pids=$(pgrep -d, -x ion-llm) && lsof -i -n -P -a -p "$pids"` (CHK-hosts); with `-n` every host shows as an IP address; name each with `getent hosts <address>` (Hugging Face's CDN gives a CDN server name); an address with no reverse name prints nothing: record the bare address | Every line's COMMAND is `ion-llm`; only loopback, Hugging Face or a host the download redirected to; hosts seen: ______ | |
 | ion | Select the downloaded small model, **Start server**; send the request in [Check and start](../../install.md#check-and-start-2) | A non-empty `choices[0].message.content`: ______ | |
 | ion | In a Wayland session (`echo $XDG_SESSION_TYPE` in a terminal prints `wayland`), with the server running, choose **Copy API key**; paste into another app, such as Text Editor, and compare with `cat ~/.local/share/com.ion-llm.app/engine.key` | The paste is the key; record only whether it matches, never the key | |
+| ion | Choose **Open chat**, paste the key when the page asks for it, and ask a question | The page answers | |
+| Terminal | `curl -s -i -H "Origin: http://localhost:3000" http://127.0.0.1:8080/health` | An `Access-Control-Allow-Origin` header that is neither `*` nor `http://localhost:3000`, or none: ______ | |
+| ion, Terminal | Save `http://localhost:3000` in **Settings → Server defaults → Allowed web pages**, start the server again, repeat the command, then clear the field | `Access-Control-Allow-Origin: http://localhost:3000` | |
 | ion | Save a preset, set it as the auto-start default, **Settings → Auto-start on login → Install** | Settings shows the service installed | |
 | Terminal | `systemctl --user is-enabled ion-llm.service` | `enabled` | |
 | GNOME | Sign out and in; then in a terminal `systemctl --user is-active ion-llm.service` and the same request | `active`; a non-empty completion | |
