@@ -72,9 +72,9 @@ changes:
   changes.
 - **Repeated text** on Runtime (llama.cpp), in place of the unavailable Draft
   model row: can speed up answers that repeat text of the conversation, such as
-  code copied with one change. While several requests run at once, it can cut the
-  speed of the other answers in half. It takes some more memory. Left blank,
-  nothing changes. See
+  code copied with one change. While one request repeats text, other answers can
+  be slower, by up to half. It takes some more memory. Left blank, nothing
+  changes. See
   [Repeated text](docs/configuration.md#repeated-text).
 - **Settings → Server defaults → Allowed web pages** names the web pages that may
   read a server's answers; the last entry under Security says who needs it.

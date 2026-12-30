@@ -201,28 +201,40 @@ the engine with `--spec-type ngram-mod`: it guesses the next words from text it
 has already seen, earlier requests included, and the model checks the guesses
 together. It needs no second model file. Blank changes nothing.
 
-**Leave it off for a server that answers several requests at once**, unless most of
-them repeat text: the other answers can fall to half their speed.
-
 Measured with llama.cpp b12110 on Windows, on one GeForce RTX 5070 Ti (Llama 3.1 8B,
 Q4_K_M) and on two of them (Qwen3 30B A3B, Q4_K_M), in tokens per second:
 
-| Answer | Without | With On |
+| One request at a time | Without | With On |
 | --- | --- | --- |
 | Llama, code repeated with one change | 142 to 144 | 579 to 820 |
 | Llama, ordinary text | 145 | 137 to 145 |
 | Qwen3, code repeated with one change | 202 to 211 | 518 to 731 |
 | Qwen3, ordinary text | 201 to 215 | 212 to 213 |
-| Llama, four requests at once: each of the two that repeat code | 109 to 111 | 355 to 357 |
-| Llama, four requests at once: each of the two ordinary ones | 101 to 103 | 52 to 53 |
-| Llama, four requests at once: all four together | 372 to 381 | 196 to 199 |
 
-The gain differs from run to run: it was larger when the server had already
-answered other questions about the same code. A list copied with a change in every
-line, and code repeated with a comment on each line, gained nothing or next to
-nothing. On took 8 to 42 MiB more memory on the cards.
+The gain was larger when the server had already answered another question about the
+same code: 820 instead of 579 to 592 for Llama, 731 instead of 518 to 543 for Qwen3,
+in one run each. A list copied with a change in every line, and code repeated with a
+comment on each line, gained nothing or next to nothing.
 
-The rest was tried with small models on a CPU that also did other work:
+| Four requests at once, two of them repeating code (Llama, **Parallel slots** blank) | Without | With On |
+| --- | --- | --- |
+| Each of the two that repeat code | 106 to 108 | 391 to 622 |
+| Each of the two ordinary ones, while the others repeat | 106 to 108 | 64 to 73 |
+| Each of the two ordinary ones, over the whole answer | 106 to 109 | 111 to 117 |
+| All four together | 372 to 391 | 405 to 417 |
+
+So the ordinary answers were slower while the others repeated text, and faster again
+once those had ended. With **Parallel slots** set to 4 they fell to between 53 and 65
+in that time. With that setting the engine also dropped to about 50 in some runs when
+only two of the four were still answering, with On and without it; over the whole
+answer that made 52 to 114 with On, and 98 to 107 without.
+
+With one slot, On took 2 MiB more memory on the card for Llama; with four slots it was
+42 MiB. For Qwen3 it was roughly 40 to 110 MiB; other programs used the second card
+too, so this is not exact.
+
+The rest was tried with the same llama.cpp build and small models, on a CPU that also
+did other work:
 
 | Answer, in tokens per second | Without | With On |
 | --- | --- | --- |
