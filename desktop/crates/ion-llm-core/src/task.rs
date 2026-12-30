@@ -1,5 +1,6 @@
 //! Per-user Windows Task Scheduler contract. XML and argument construction are
-//! pure; Windows operations use hidden, bounded System32 tools only.
+//! pure. ion reads the current user's name and SID itself; every operation on
+//! a task uses hidden, bounded System32 tools only.
 use crate::{IonError, IonResult};
 
 fn internal_problem(message: &str) -> IonError {
@@ -339,7 +340,7 @@ pub(crate) mod windows {
     static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     static IDENTITY: OnceLock<Identity> = OnceLock::new();
 
-    #[derive(Clone, Deserialize)]
+    #[derive(Clone)]
     struct Identity {
         username: String,
         sid: String,
@@ -432,23 +433,28 @@ pub(crate) mod windows {
         Ok(output.stdout)
     }
 
+    /// The current user's name and SID. Only a read that succeeds is kept, so
+    /// one that failed is made again next time.
     fn identity() -> IonResult<Identity> {
-        identity_within(TOOL_TIMEOUT)
+        kept_identity(&IDENTITY, || read_identity(std::env::var_os("USERNAME")))
+            .map_err(|message| internal_problem(&message))
     }
 
-    /// The current user's name and SID, read within `timeout`. Only a read
-    /// that succeeds is kept, so one that failed or timed out is made again
-    /// next time.
-    fn identity_within(timeout: Duration) -> IonResult<Identity> {
-        kept_identity(&IDENTITY, || {
-            let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $i=[Security.Principal.WindowsIdentity]::GetCurrent(); @{username=$env:USERNAME;sid=$i.User.Value}|ConvertTo-Json -Compress";
-            let identity: Identity = serde_json::from_slice(&powershell_timed(script, timeout).map_err(|e| e.to_string())?)
-                .map_err(|_| "invalid current-user identity response".to_owned())?;
-            task_name(&identity.username).map_err(|e| e.to_string())?;
-            if !identity.sid.starts_with("S-1-") { return Err("invalid current-user SID".into()); }
-            Ok(identity)
-        })
-        .map_err(|message| internal_problem(&message))
+    /// The identity of the user this process runs as. `username` is the
+    /// USERNAME variable, never an account lookup: registered tasks, and the
+    /// installer's hooks, are named after the variable, and an account's name
+    /// can differ from it. Nothing here waits for a domain controller.
+    fn read_identity(username: Option<OsString>) -> Result<Identity, String> {
+        let username = username.ok_or("the USERNAME environment variable is not set")?;
+        let username = username.to_string_lossy().into_owned();
+        task_name(&username).map_err(|e| e.to_string())?;
+        let sid = crate::engine_key::CurrentUser::get()
+            .and_then(|user| user.sid_text())
+            .map_err(|e| e.to_string())?;
+        if !sid.starts_with("S-1-") {
+            return Err("invalid current-user SID".into());
+        }
+        Ok(Identity { username, sid })
     }
 
     /// The identity kept in `cell`, or `read`'s, which is kept only when it
@@ -730,17 +736,12 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         }
     }
 
-    /// `task_engine` for the registered task, read within `timeout`, which
-    /// bounds the identity read and the scheduler's together. Changes nothing.
+    /// `task_engine` for the registered task, read from the scheduler within
+    /// `timeout`. Changes nothing.
     pub(crate) fn owned_task_engine(root: &DataRoot, timeout: Duration) -> IonResult<Option<u32>> {
-        let deadline = Instant::now() + timeout;
-        let identity = identity_within(timeout)?;
+        let identity = identity()?;
         let name = task_name(&identity.username)?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(internal_problem("cannot read the task's running instance"));
-        }
-        let info = query_with(&name, left, true)?;
+        let info = query_with(&name, timeout, true)?;
         let binding = read_binding(root)?;
         task_engine(&info, binding.as_ref(), &identity)
     }
@@ -2459,14 +2460,83 @@ $state={state}; $enginePids=$null;
             );
         }
 
+        /// ion up to 0.3.1 asked Windows PowerShell for the identity, with this
+        /// script. Tasks on users' PCs carry the name it gave, so ion's own read
+        /// must give the same one, whatever USERNAME holds.
+        #[test]
+        fn the_identity_is_the_one_windows_powershell_gave() {
+            use std::os::windows::ffi::OsStringExt;
+            const SCRIPT: &str = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $i=[Security.Principal.WindowsIdentity]::GetCurrent(); @{username=$env:USERNAME;sid=$i.User.Value}|ConvertTo-Json -Compress";
+            #[derive(Deserialize)]
+            struct Answer {
+                username: Option<String>,
+                sid: String,
+            }
+            let shell = crate::process::system32("WindowsPowerShell/v1.0/powershell.exe").unwrap();
+            let own = std::env::var_os("USERNAME");
+            let kept = identity().unwrap();
+            let read = read_identity(own.clone()).unwrap();
+            assert!(kept.username == read.username && kept.sid == read.sid);
+            let half_a_pair = OsString::from_wide(&[0x61, 0xD800, 0x62]);
+            for (case, username) in [
+                ("this process's own", own),
+                ("mixed case", Some("mIxEd CaSe".into())),
+                (
+                    "letters beyond ASCII",
+                    Some("J\u{f6}rg \u{5c71}\u{7530} \u{1f600}".into()),
+                ),
+                (
+                    "signs a shell or XML reads",
+                    Some("O'Neil & $env:X `n \"q\" <a>".into()),
+                ),
+                ("a computer account", Some("FIXTURE$".into())),
+                ("a domain, refused", Some("DOMAIN\\user".into())),
+                ("no valid UTF-16", Some(half_a_pair)),
+                ("not set, refused", None),
+            ] {
+                let mut command = Command::new(&shell);
+                command.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    SCRIPT,
+                ]);
+                match &username {
+                    Some(username) => command.env("USERNAME", username),
+                    None => command.env_remove("USERNAME"),
+                };
+                let output = crate::commands::system::run_with_timeout(
+                    &mut command,
+                    Duration::from_secs(60),
+                )
+                .unwrap()
+                .expect("Windows PowerShell did not answer");
+                assert!(output.status.success(), "{case}");
+                let answer: Answer = serde_json::from_slice(&output.stdout).expect(case);
+                let expected = answer
+                    .username
+                    .filter(|username| task_name(username).is_ok());
+                // No value is printed: the first case is the real account.
+                match (read_identity(username), expected) {
+                    (Ok(read), Some(expected)) => {
+                        assert!(read.username == expected, "{case}: another name");
+                        assert!(read.sid == answer.sid, "{case}: another SID");
+                    }
+                    (Err(_), None) => {}
+                    (read, _) => panic!("{case}: read {}", read.is_ok()),
+                }
+            }
+        }
+
         #[test]
         fn only_an_identity_that_was_read_is_kept() {
             let cell = OnceLock::new();
             assert_eq!(
-                kept_identity(&cell, || Err("timed out".into()))
+                kept_identity(&cell, || Err("not read".into()))
                     .err()
                     .as_deref(),
-                Some("timed out")
+                Some("not read")
             );
             assert!(
                 cell.get().is_none(),
@@ -2522,8 +2592,10 @@ mod tests {
         value
     }
 
+    // The hidden mode runs two tools, a query and a change; the hooks leave
+    // room for a third.
     #[test]
-    fn the_installer_hooks_outwait_the_three_tools_the_hidden_mode_runs() {
+    fn the_installer_hooks_outwait_the_tools_the_hidden_mode_runs() {
         let waits: u128 = hook_define("ION_TASK_TIMEOUT").parse().unwrap();
         assert!(waits > 3 * TOOL_TIMEOUT.as_millis(), "{waits} ms");
     }
