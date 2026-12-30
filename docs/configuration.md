@@ -10,8 +10,9 @@ the Settings page saves, moves and recovers these files.
 Absent keys take their defaults, so an older file loads unchanged. ion keeps
 keys it does not recognize when it saves `settings.json` or `presets.json`,
 except inside a setup's `advanced` and inside `last_used`: an older ion removes
-the options it does not know from there. Copy `presets.json` before you go back
-to an older version.
+the options it does not know from there. v0.3.1 and earlier, for example, remove
+**Model name**, **Thinking**, **Thinking limit**, **Repeated text** and **Picture
+file**. Copy `presets.json` before you go back to an older version.
 
 ## Where files live
 
@@ -198,9 +199,47 @@ llama.cpp only. **Repeated text** on **Runtime** can speed up answers that
 repeat text of the conversation, such as code copied with one change. On starts
 the engine with `--spec-type ngram-mod`: it guesses the next words from text it
 has already seen, earlier requests included, and the model checks the guesses
-together. It needs no second model file. Blank changes nothing. Everything below
-was tried with llama.cpp b12110 on a CPU that also did other work, with small
-models; nothing was measured on a graphics card.
+together. It needs no second model file. Blank changes nothing.
+
+Measured with llama.cpp b12110 on Windows, on one GeForce RTX 5070 Ti (Llama 3.1 8B,
+Q4_K_M) and on two of them (Qwen3 30B A3B, Q4_K_M), in tokens per second:
+
+| One request at a time (**Parallel slots** 1; Qwen3 with **Thinking** Off) | Without | With On |
+| --- | --- | --- |
+| Llama, code repeated with one change | 142 to 144 | 579 to 820 |
+| Llama, ordinary text | 145 | 137 to 145 |
+| Qwen3, code repeated with one change | 202 to 211 | 518 to 731 |
+| Qwen3, ordinary text | 201 to 215 | 212 to 213 |
+
+The gain was larger when the server had already answered another question about the
+same code: 820 instead of 579 to 592 for Llama, 731 instead of 518 to 543 for Qwen3,
+in one run each. A list copied with a change in every line, and code repeated with a
+comment on each line, gained nothing or next to nothing.
+
+| Four requests at once, two of them repeating code (Llama, **Parallel slots** blank) | Without | With On |
+| --- | --- | --- |
+| Each of the two that repeat code | 106 to 108 | 391 to 622 |
+| Each of the two ordinary ones, while the others repeat | 106 to 108 | 64 to 73 |
+| Each of the two ordinary ones, over the whole answer | 106 to 109 | 111 to 117 |
+| All four together | 372 to 391 | 405 to 417 |
+
+So the ordinary answers were slower while the others repeated text, and faster again
+once those had ended.
+
+**With Parallel slots set to 4, leave it off if only some requests repeat text.** The
+ordinary answers then fell to between 53 and 65 while the others repeated text. With
+that setting the engine also dropped to about 50 in most runs when only two of the
+four were still answering, with On and without it, and with On those two often had
+most of their answer left. Over the whole answer they reached 52 to 114 with On and
+98 to 107 without, and all four together 196 to 407 with On and 357 to 390 without.
+
+On the card, On took 2 MiB more memory for Llama with **Parallel slots** at 1, and
+42 MiB with 4. For Qwen3 it was about 60 MiB on average; other programs used the
+second card too, so this is not exact. The engine also took about 50 MiB more of the
+computer's memory with one slot, and about 80 MiB with four.
+
+The figures below are from the same llama.cpp build and small models, on a CPU that
+also did other work:
 
 | Answer, in tokens per second | Without | With On |
 | --- | --- | --- |
@@ -217,7 +256,7 @@ models; nothing was measured on a graphics card.
 - The text of an answer can change, even with a fixed seed and a temperature
   of 0. Many answers stayed the same, but some differed from the one without
   it, and a question asked again on the same server was answered differently.
-- It takes more memory: about 50 MiB with one slot. With four it was 160 MiB
+- On the CPU it took more memory: about 50 MiB with one slot. With four it was 160 MiB
   when two of them repeated text and 220 MiB when all four did. The model had
   1 billion parameters.
 - It worked with parallel slots, `--context-shift` and a picture file.
@@ -422,8 +461,8 @@ engine; no shell runs and nothing is expanded.
 
 Some engine options let a model, or anyone who uses the server, do more than
 get answers: run programs, change or read files, reach other servers, or open
-the server to other computers. ion asks before it starts a server with one of
-them. For llama-server (the list is that of b12110):
+the server to other computers. From v0.4.0, ion asks before it starts a server
+with one of them. For llama-server (the list is that of b12110):
 
 | Option | What it allows |
 | --- | --- |
@@ -529,7 +568,7 @@ sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
 
 A web page open in your browser can send requests to a server on this
 computer. The engine tells the browser which pages may read its answers, and
-both engines name any page by default. ion names only the server's own
+both engines name any page by default. From v0.4.0, ion names only the server's own
 address, `http://127.0.0.1:<port>`, however the server starts: from Home, at
 sign-in, or when ion brings the previous server back. The launch arguments
 show it as ion's, or as Settings' once you name pages there.

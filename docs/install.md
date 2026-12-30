@@ -47,13 +47,18 @@ connect to it directly. Every setting and file mentioned here is described in
 4. Check the screen. ion's window needs at least 1100 × 696 logical pixels
    (the screen's size after display scaling), besides its title bar and the
    taskbar; see Known issues.
+5. If you update from an earlier version, first read
+   [Before you update](../CHANGELOG.md#before-you-update) in the changelog. It
+   names the setups that need a confirmation, the web clients you must allow, and
+   what going back to an earlier version loses.
 
 ## Windows
 
 ion for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
 
-The current Windows release is [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0). v0.3.1 has no Windows
-installer (see [known issues](#known-issues)).
+The current Windows release is [v0.4.0](https://github.com/chadjosewski/ion/releases/tag/v0.4.0). v0.3.1 has no Windows
+installer (see [known issues](#known-issues)), so on Windows you update from v0.3.0
+or earlier.
 
 ### Install
 
@@ -92,6 +97,11 @@ ion is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
    `llama-server.exe` must be directly in that folder. ion finds it there
    without any setting.
 3. Install a current NVIDIA driver that supports CUDA 13.
+4. `llama-server.exe` needs the Microsoft Visual C++ runtime, which its archives
+   do not contain. Many PCs already have it. If the engine does not start because
+   `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install
+   [Microsoft's x64 package](https://aka.ms/vc14/vc_redist.x64.exe); it asks for
+   administrator rights.
 
 ### Engine API key
 
@@ -305,7 +315,8 @@ NVIDIA GPUs are not supported on Linux yet: on a PC with an NVIDIA GPU and no
 AMD GPU, the status bar and Doctor's Hardware column say so. ion reads the
 GPU vendors from `/sys/class/drm` and from `vulkaninfo` (vulkan-tools).
 The smoke tests ran the rpm on Fedora 45 (v0.1.0 and v0.2.0) and the deb on
-Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU; for v0.3.0 and v0.3.1 neither checklist was run. On
+Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU; for v0.3.0 and v0.3.1 neither checklist was run. What was
+checked for v0.4.0 is in the release's `qualification.md`. On
 Ubuntu, read the [known issues](#on-ubuntu) first.
 
 ### Install
@@ -476,11 +487,14 @@ ion sends no telemetry and has no update check.
 - **An engine can outlive a crashed ion on macOS.** If ion ends abnormally,
   the MLX engine may keep running and hold port 8080. Find it with
   `lsof -nP -iTCP:8080 -sTCP:LISTEN` and stop it with `kill <pid>`.
-- **No Windows installer in v0.3.1.** In our check on a Windows 11 PC, Microsoft
-  Defender blocked ion 0.3.1 as `Behavior:Win32/Execution.A!ml` and removed the
+- **Microsoft Defender blocked v0.3.1 on Windows.** In our check on a Windows 11
+  PC, Defender blocked ion 0.3.1 as `Behavior:Win32/Execution.A!ml` and removed the
   program. We think that is a false alarm and have reported it to Microsoft. It did
-  not block v0.3.0 on the same PC. v0.3.1 fixes a problem on macOS only, so nothing
-  is missing on Windows.
+  not block v0.3.0 on the same PC. v0.3.1 was therefore released without a Windows
+  installer; it fixes a problem on macOS only. If Defender blocks ion on your PC,
+  leave the file in quarantine, add no exception, and [open an
+  issue](https://github.com/chadjosewski/ion/issues) with ion's version and the
+  name of the alert.
 - **Unsigned installers.** Windows shows SmartScreen and macOS asks for
   **Open Anyway** (see Install). Signed and notarized builds are planned.
 - **Autostart and another install folder.** The Windows installer restores

@@ -7,7 +7,7 @@ resolver = "2"
 # read the ion-llm package's; desktop/package.json must match it, which
 # scripts/check-versions.mjs checks in CI and against the release tag.
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 
 [profile.release]
 panic = "abort"

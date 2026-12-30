@@ -40,7 +40,8 @@ ion. ion's logs and crash records are diagnostics, not an audit record.
   `--agent`, `--mcp-servers-config`, `--connect`, `--trust-remote-code` on MLX
   and others) need an explicit confirmation, recorded on the setup for what it
   allows and for its address, on every path as above. ion asks again when a
-  launch would allow more, or when the host or the MCP servers changed. See
+  launch would allow more, or when the host or the MCP servers changed. ion
+  v0.3.1 and earlier turn such options on without asking. See
   [Options that act on this computer](docs/configuration.md#options-that-act-on-this-computer).
 - Other web pages cannot read the engine's answers. Both engines answer any
   page by default; from v0.4.0, ion names the server's own address as the only
@@ -96,7 +97,7 @@ Every GitHub Action is pinned to a full commit SHA. Dependencies are locked
 `SHA256SUMS.txt`, and `THIRD-PARTY-NOTICES.md` lists the third-party
 components and their licenses.
 
-## Not protected in v0.3.1
+## Not protected in v0.4.0
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send

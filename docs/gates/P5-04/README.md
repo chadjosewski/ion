@@ -2,13 +2,13 @@
 
 SDD-02 FR-18: before a release draft is published, each platform passes one
 run of its checklist on real hardware (the clean Windows PC may be a virtual
-machine or Windows Sandbox), following [docs/install.md](../../install.md) word
+machine, but not Windows Sandbox), following [docs/install.md](../../install.md) word
 for word. These files are the blank templates; each fills one row of the
 release's `qualification.md` (below).
 
 | Checklist | Machine | Package | `qualification.md` row |
 | --- | --- | --- | --- |
-| [windows-clean.md](windows-clean.md) | A Windows 11 PC, VM or Windows Sandbox with no developer tools and no VC++ runtime | NSIS | Windows, clean PC |
+| [windows-clean.md](windows-clean.md) | A Windows 11 PC or VM that never had ion, developer tools or the VC++ runtime, with Microsoft Defender at its normal settings | NSIS | Windows, clean PC |
 | [windows-standard-account.md](windows-standard-account.md) | The Windows workstation, a standard (non-administrator) local account | NSIS | Windows, standard account on the workstation |
 | [windows-workstation.md](windows-workstation.md) | The Windows workstation, installing over the previous build | NSIS | Windows, administrator on the workstation |
 | [ubuntu-gnome.md](ubuntu-gnome.md) | An Ubuntu GNOME desktop: the deb installed with `apt` in a terminal, started from the app menu, with the user service | deb | Ubuntu GNOME |
@@ -23,9 +23,13 @@ How to use them:
   tokens, account details or GPU identifiers here.
 - Fill every blank. A step that cannot be done is a failure, with a note
   saying why; never leave it empty. One exception: a clean-PC run stopped
-  because its first check found a VC++ runtime or developer tools is
-  invalid, not a failure. Record what was found and repeat the run on a
-  clean machine; its row is filled only from that run.
+  because its first part found a VC++ runtime, developer tools, an earlier ion
+  or Defender not at its normal settings, or because a PC without an NVIDIA GPU
+  cannot run the server in its last part, is invalid, not a failure. Record what
+  was found and repeat the run on a clean machine; its row is filled only from
+  that run.
+- An alert of Microsoft Defender about ion fails the Windows row it happens in.
+  Do not add an exception, restore the file or repeat the run until it is quiet.
 - A platform whose checklist has a failed step leaves the release and is
   marked "source build only" in the README status table: delete its
   installers from the draft. Its rows in `qualification.md` say

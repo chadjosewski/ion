@@ -172,8 +172,8 @@ answer a question at sign-in, so the launcher does not start a preset that turns
 one on without your saved answer. It exits with code 4 and ion's log says that
 nobody has confirmed the options, without their names or values.
 
-**After the update to the version that asks, this holds for the presets you
-already have.** If your auto-start preset uses such an option, it does not start
+**After the update to v0.4.0, this holds for the presets you already have.**
+v0.3.1 and earlier did not ask. If your auto-start preset uses such an option, it does not start
 at the next sign-in until you confirm once:
 
 1. **Settings → Auto-start on login** names the preset and the options, also
