@@ -5,9 +5,10 @@ name: Release
 # its qualification.md shows every smoke test in docs/gates/P5-04/ passed, or
 # an approved exception, for these installers' digests.
 #
-#   guard      the tag names a commit on main whose CI run on main succeeded,
-#              the tag equals the Cargo version, and CHANGELOG.md has that
-#              version's dated section
+#   guard      the tag names a commit on main, or on the tag's own release/X.Y
+#              branch, whose CI run on that branch succeeded; the tag equals
+#              the Cargo version, and CHANGELOG.md has that version's dated
+#              section
 #   notices    regenerates THIRD-PARTY-NOTICES.md once, for every build leg
 #   build      one read-only leg per OS: NSIS, dmg, deb and rpm; gives the
 #              installers their published names, with a "v" before the version
@@ -46,7 +47,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      # All history and every branch, so origin/main is present.
+      # All history and every branch, so origin/main and origin/release/X.Y are
+      # present.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -56,7 +58,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: The tagged commit is on main
+      # A patch release of an older version cannot come from main, which already
+      # holds the next one: v0.3.1 may come from release/0.3, and from no other
+      # release branch.
+      - name: The tagged commit is on main or its release branch
+        id: branch
         env:
           TAG: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
@@ -71,28 +77,45 @@ jobs:
             echo "The tag $TAG names $commit, but this run is for $GITHUB_SHA." >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$commit" origin/main; then
-            echo "The tag $TAG names $commit, which is not on main." >&2
+          candidates=(main)
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+)\. ]]; then
+            candidates+=("release/${BASH_REMATCH[1]}")
+          fi
+          found=()
+          for branch in "${candidates[@]}"; do
+            git rev-parse --quiet --verify "refs/remotes/origin/$branch^{commit}" >/dev/null || continue
+            if git merge-base --is-ancestor "$commit" "refs/remotes/origin/$branch"; then
+              found+=("$branch")
+            fi
+          done
+          if [ "${#found[@]}" -eq 0 ]; then
+            echo "The tag $TAG names $commit, which is not on ${candidates[*]}." >&2
             exit 1
           fi
-          echo "The tag $TAG names $commit, which is on main."
+          echo "The tag $TAG names $commit, which is on ${found[*]}."
+          echo "names=${found[*]}" >> "$GITHUB_OUTPUT"
 
-      # A run of ci.yml for a push to main on exactly this commit, concluded
-      # success. Pull-request runs do not count: main's own run is the one the
-      # release rests on (SDD-02 NFR-3).
-      - name: CI passed on main for the tagged commit
+      # A run of ci.yml for a push to that branch on exactly this commit,
+      # concluded success. Pull-request runs do not count: the branch's own run
+      # is the one the release rests on (SDD-02 NFR-3).
+      - name: CI passed on that branch for the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCHES: ${{ steps.branch.outputs.names }}
         run: |
           set -euo pipefail
-          runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f head_sha="$GITHUB_SHA" -f event=push -f branch=main -f per_page=100 \
-            --jq '[.workflow_runs[] | select(.head_sha == env.GITHUB_SHA)]')
-          echo "ci.yml runs on main for $GITHUB_SHA:"
-          jq -r '.[] | "  \(.html_url) \(.status) \(.conclusion)"' <<<"$runs"
-          green=$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")
+          green=0
+          for branch in $BRANCHES; do
+            runs=$(BRANCH="$branch" gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$GITHUB_SHA" -f event=push -f branch="$branch" -f per_page=100 \
+              --jq '[.workflow_runs[] | select(.head_sha == env.GITHUB_SHA and .event == "push" and .head_branch == env.BRANCH)]')
+            echo "ci.yml runs on $branch for $GITHUB_SHA:"
+            jq -r '.[] | "  \(.html_url) \(.status) \(.conclusion)"' <<<"$runs"
+            passed=$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")
+            green=$((green + passed))
+          done
           if [ "$green" -eq 0 ]; then
-            echo "No successful ci.yml run on main for $GITHUB_SHA; wait for CI or tag a green commit." >&2
+            echo "No successful ci.yml run on $BRANCHES for $GITHUB_SHA; wait for CI or tag a green commit." >&2
             exit 1
           fi
 

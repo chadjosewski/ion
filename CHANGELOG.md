@@ -85,27 +85,6 @@ All notable changes to ion are recorded here. The format follows
 
 ### Security
 
-- On a Mac, a request to the MLX server can no longer make it download a model.
-  The server loads whatever model a request names. In v0.3.0 and earlier it
-  downloaded one that was not on the disk, and with mlx-lm before 0.32 a model can
-  run Python code of its own as it loads. A program on the Mac could use that, and
-  so could a web page where the browser lets it send the request. Other computers
-  could not reach it directly, because ion never lets the MLX server listen beyond
-  the Mac; a port you forward yourself is the exception. ion now
-  starts the server without downloads (`HF_HUB_OFFLINE=1`), at sign-in too. A
-  server that is already running gets this when it is started again.
-  - A client that names another model now gets an error unless that model is on
-    the disk. Download it in ion, then give the client its folder.
-  - A `--draft-model` in Extra arguments must be a folder, or be in the Hugging
-    Face cache already. With `--trust-remote-code`, so must tokenizer code that
-    a model takes from another repository.
-  - A model that is already on the disk is still loaded when a request names it,
-    and its Python code can still run with mlx-lm before 0.32, or with any
-    version under `--trust-remote-code`. Keep only model folders whose source
-    you trust.
-
-  See [MLX runs without downloads](docs/configuration.md#mlx-runs-without-downloads)
-  and [SECURITY.md](SECURITY.md).
 - Other web pages can no longer read a server's answers. Both engines let any
   page open in your browser read them unless told otherwise, and MLX has no API
   key that would stop one. ion now names the server's own address as the only
@@ -136,6 +115,37 @@ All notable changes to ion are recorded here. The format follows
   llama-server before b10010 does not have it; it starts as before, and the log
   says that web pages are not limited. See
   [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
+
+## [0.3.1] - 2026-12-29
+
+A security fix for ion on macOS. **If you use ion on a Mac, install this version
+and start your server again.** On Windows and Linux nothing changes: ion runs
+llama.cpp there, not MLX.
+
+### Security
+
+- A request to the MLX server can no longer make it download a model. The
+  server loads whatever model a request names. In v0.3.0 and earlier it
+  downloaded one that was not on the disk, and with mlx-lm before 0.32, which
+  includes the recommended 0.31.2, a model can run Python code of its own as it
+  loads. A program on the Mac could use that, and so could a web page where the
+  browser lets it send the request. Other computers could not reach it directly,
+  because ion never lets the MLX server listen beyond the Mac; a port you forward
+  yourself is the exception. ion now starts the server without
+  downloads (`HF_HUB_OFFLINE=1`), at sign-in too. A server that is already
+  running gets this when it is started again.
+  - A client that names another model now gets an error unless that model is on
+    the disk. Download it in ion, then give the client its folder.
+  - A `--draft-model` in Extra arguments must be a folder, or be in the Hugging
+    Face cache already. With `--trust-remote-code`, so must tokenizer code that
+    a model takes from another repository.
+  - A model that is already on the disk is still loaded when a request names it,
+    and its Python code can still run with mlx-lm before 0.32, or with any
+    version under `--trust-remote-code`. Keep only model folders whose source
+    you trust.
+
+  See [MLX runs without downloads](docs/configuration.md#mlx-runs-without-downloads)
+  and [SECURITY.md](SECURITY.md).
 
 ## [0.3.0] - 2026-12-28
 

@@ -107,7 +107,7 @@ stop a running sign-in launcher. A Stop of ion's sign-in launcher during the run
 stops the check's launchers too, and fails it.
 Hosted CI (`.github/workflows/ci.yml`) runs these checks, plus
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, on every pull request and
-push to `main`, on Windows, Linux and macOS runners. Hardware, process-lifecycle and model-serving
+push to `main` or `release/*`, on Windows, Linux and macOS runners. Hardware, process-lifecycle and model-serving
 acceptance also require native evidence; see [Windows serving](docs/windows-serving.md)
 and [Windows process lifecycle](docs/windows-process-lifecycle.md).
 Legacy shell checks are in [Legacy shell TUIs](docs/legacy-shell-tuis.md#testing).
