@@ -43,8 +43,8 @@
   !define ION_DATA_DIR "$LOCALAPPDATA\com.ion-llm.app"
 !endif
 
-; Longer than the hidden mode can take: three tools of 15 s each (task.rs,
-; TOOL_TIMEOUT).
+; Longer than the hidden mode can take: two tools of 15 s each (task.rs,
+; TOOL_TIMEOUT), with room for a third.
 !ifndef ION_TASK_TIMEOUT
   !define ION_TASK_TIMEOUT 60000
 !endif
