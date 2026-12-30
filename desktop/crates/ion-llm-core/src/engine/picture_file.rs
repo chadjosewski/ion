@@ -34,7 +34,7 @@ pub(super) fn source_option(flag: &str) -> bool {
 }
 
 /// Why `file` cannot name the picture file, phrased to follow the option's
-/// key. The app and the sign-in launcher run in different folders, so a
+/// name. The app and the sign-in launcher run in different folders, so a
 /// relative path would name two files.
 pub(super) fn check(file: &str) -> Result<(), &'static str> {
     if file.contains('\0') {
@@ -228,7 +228,7 @@ fn problem(path: &Path, model: Option<&Path>) -> Option<String> {
     let facts = match picture::read(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Some(format!(
-                "The picture file is missing: {shown}. Put it back, or take it out of this setup."
+                "The picture file is missing: {shown}. Put it back, or set Picture file to None."
             ));
         }
         Err(error) => {

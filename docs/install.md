@@ -98,7 +98,7 @@ ion is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
 On Windows, ion creates the engine API key itself the first time it starts
 a server: `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, readable only by your
 account. ion passes it to every llama-server it starts, so every request to
-the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
+the model needs `Authorization: Bearer <key>`. **Copy API key** in Home's
 server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
 For Claude Code and Codex CLI, see
 [Claude Code and Codex CLI with a local model](configuration.md#claude-code-and-codex-cli-with-a-local-model).
@@ -366,7 +366,7 @@ On Linux, ion creates the engine API key itself the first time it starts
 a server: `engine.key` in its local data folder (`~/.local/share/com.ion-llm.app`,
 or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. ion passes
 it to every llama-server it starts with `--api-key-file`, so every request to
-the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
+the model needs `Authorization: Bearer <key>`. **Copy API key** in Home's
 server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
 For Claude Code and Codex CLI, see
 [Claude Code and Codex CLI with a local model](configuration.md#claude-code-and-codex-cli-with-a-local-model).

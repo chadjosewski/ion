@@ -1444,7 +1444,7 @@ impl InferenceEngine for LlamaCpp {
                     size_bytes: size,
                 },
                 incomplete: Some(if projector {
-                    format!("vision projector, {state}")
+                    format!("picture file, {state}")
                 } else {
                     state.to_string()
                 }),
@@ -2945,7 +2945,7 @@ mod tests {
                 (
                     "mmproj-model-f32",
                     5,
-                    Some("vision projector, download cut off")
+                    Some("picture file, download cut off")
                 ),
                 ("single-Q4_K_M", 5, None),
                 ("single-Q8_0", 5, Some("download cut off")),
@@ -2988,12 +2988,12 @@ mod tests {
             all,
             [
                 row("M-Q4_K_M", None),
-                row("M.mmproj-f16", Some("vision projector, download cut off")),
+                row("M.mmproj-f16", Some("picture file, download cut off")),
                 row("S-mmproj", Some("missing shard 2 of 2")),
                 row("cut-mmproj-f16", None),
                 row(
                     "one-mmproj-00001-of-00001",
-                    Some("vision projector, download cut off")
+                    Some("picture file, download cut off")
                 ),
                 row("without-mmproj-Q4_K_M", None),
             ]

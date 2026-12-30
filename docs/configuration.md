@@ -8,7 +8,10 @@ covers setting ion up, and
 the Settings page saves, moves and recovers these files.
 
 Absent keys take their defaults, so an older file loads unchanged. ion keeps
-keys it does not recognize when it saves `settings.json` or `presets.json`.
+keys it does not recognize when it saves `settings.json` or `presets.json`,
+except inside a setup's `advanced` and inside `last_used`: an older ion removes
+the options it does not know from there. Copy `presets.json` before you go back
+to an older version.
 
 ## Where files live
 
@@ -348,7 +351,7 @@ step.
   the model as it is.
 - Downloading changes no setup. Pictures stay off until a setup names the file.
 - While the picture file is only partly downloaded, **Your models** lists it as an
-  incomplete vision projector, which can be deleted there. A whole one is not
+  incomplete picture file, which can be deleted there. A whole one is not
   listed; it can go with the last model of its folder, as the next section says.
 
 ### Deleting the picture file
@@ -666,7 +669,7 @@ without the figures, and after a start from Home the server log says so. The
 switch is off by default, and MLX has no such figures.
 
 Reading them needs the engine API key, as `Authorization: Bearer <key>`, like
-every other request; without it the server answers 401. **Copy API key** in
+a request to the model; without it the server answers 401. **Copy API key** in
 Home's server panel, while a server runs, puts the key on the clipboard.
 
 A launch policy extension can propose `--metrics` for a launch under the same

@@ -11,8 +11,8 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 | **What it is** | A desktop app that downloads open-weight models, starts and supervises a local inference engine, checks the hardware and starts a saved setup at sign-in |
 | **Status** | Released: [v0.3.1](https://github.com/chadjosewski/ion/releases/tag/v0.3.1), December 29, 2026, for macOS and Linux, a security fix for macOS; Windows stays on [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0) (see Status) |
 | **Engines** | llama.cpp `llama-server` on Windows (NVIDIA, CUDA) and Linux (AMD, Vulkan); MLX `mlx_lm.server` on macOS (Apple Silicon); vLLM planned |
-| **Design** | ion is not in the request path: clients call the engine's OpenAI-compatible API directly, and ion never sees prompts or completions. One `InferenceEngine` seam in Rust per engine |
-| **Reliability** | Engines run in a Windows Job Object so none outlive ion; downloads are checked against Hugging Face's hashes and swap a model only when complete; unconfirmed server state is reported, not guessed |
+| **Design** | ion is not in the request path: clients call the engine's OpenAI-compatible API directly, and requests and answers do not pass through ion. One `InferenceEngine` seam in Rust per engine |
+| **Reliability** | On Windows (Job Object) and Linux (parent-death signal) an engine does not outlive ion; downloads are checked against Hugging Face's hashes and swap a model only when complete; unconfirmed server state is reported, not guessed |
 | **Testing** | CI on Windows, Linux and macOS (on the v0.3.1 commit: 1,101, 1,085 and 962 Rust tests, 738 frontend tests each); written smoke-test checklists on real hardware; a qualification file per release |
 | **More** | Project page with screenshots: <https://aia-portfolio.cjosewski.workers.dev/projects/ion> · design study: <https://aia-portfolio.cjosewski.workers.dev/posts/ion> |
 

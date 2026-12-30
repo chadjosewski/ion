@@ -6,6 +6,15 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+Before going back to v0.3.1, close ion and copy `presets.json`. v0.3.1 starts
+your presets without their Model name, Thinking, Thinking limit, Repeated text
+and Picture file, at sign-in too, and says nothing about it. The first time you
+start a server from Home there, save, change or delete a preset, or choose
+another default, it also removes these values from every preset and from the
+options last used with each model. v0.3.1 does not limit which web pages may read
+a server's answers, and it ignores **Usage figures**. On a Mac, do not go back
+further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
+
 ### Added
 
 - **Model name** on Basics in Home's server panel (llama.cpp): the name clients
@@ -54,21 +63,16 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
-- In the server panel, an answer that comes after you chose another row stays with
-  the row you clicked. "Auto-Start Default Saved" no longer shows on another row,
-  and when a start or save did not happen, the panel says so and names its row.
+- In the server panel, the answer to a start or a save stays with the row you
+  clicked, also when you choose another row before it comes, or choose another and
+  then come back. "Auto-Start Default Saved" no longer shows on another row, and
+  when the start or save did not happen, the panel says so and names its row.
   Before, a failure or a question about network access could go missing. "Not
   saved" also no longer goes missing while a server is being started or stopped.
 - A row you choose while a server starts stays chosen when that start succeeds.
-- When a decision action's change to Settings ends, or meets a change made
-  elsewhere, after you chose another row, it no longer changes or asks about that
-  row. The panel says what was not done. Only a build with a launch policy
-  extension could meet this.
-- The panel also says what did not happen when you choose another row and then come
-  back before the answer: a start, a save that a launch policy refused, or a change
-  by a decision action, of an edit that you dropped on the way, and a start of the previous configuration that
-  needs your confirmation. Before, nothing was said, or a Settings conflict was
-  asked about a configuration the action was not made for.
+- In a build with a launch policy extension, a decision action that comes to its
+  end after you chose another row, or dropped the edit it was made for, no longer
+  changes or asks about another configuration. The panel says what was not done.
 - **Set as auto-start default** in a row's menu, chosen while ion is still saving,
   now says that the default was not set. Before, nothing happened and nothing was
   said.
@@ -79,9 +83,6 @@ All notable changes to ion are recorded here. The format follows
 - A server whose model name looks like an option, such as `--alias -m`, no
   longer hides its model file from the check that keeps a model in use from
   being deleted.
-- On a Mac, `--kv-bits`, `--kv-group-size` and `--quantized-kv-start` in Extra
-  arguments are now refused before the start. The MLX server does not have them,
-  so a start with one of them always failed.
 
 ### Security
 

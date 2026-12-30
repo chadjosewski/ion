@@ -25,6 +25,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--prefill-step-size",
     "--prompt-cache-size",
     "--prompt-cache-bytes",
+    "--kv-bits",
+    "--kv-group-size",
+    "--quantized-kv-start",
 ];
 const SWITCHES: &[&str] = &[
     "--trust-remote-code",
@@ -302,7 +305,9 @@ mod tests {
         }
     }
     /// Every option of `mlx_lm.server --help` in mlx-lm 0.31.2, apart from
-    /// `--help` and the model, host and port that ion sets.
+    /// `--help` and the model, host and port that ion sets, and three that
+    /// 0.32.2 has: `--kv-bits`, `--kv-group-size` and `--quantized-kv-start`.
+    /// An mlx-lm without them refuses them itself.
     #[test]
     fn the_accepted_options_are_those_of_the_engine() {
         let mut accepted = [VALUE_FLAGS, SWITCHES].concat();
@@ -316,6 +321,8 @@ mod tests {
                 "--chat-template-args",
                 "--decode-concurrency",
                 "--draft-model",
+                "--kv-bits",
+                "--kv-group-size",
                 "--log-level",
                 "--max-tokens",
                 "--min-p",
@@ -325,6 +332,7 @@ mod tests {
                 "--prompt-cache-bytes",
                 "--prompt-cache-size",
                 "--prompt-concurrency",
+                "--quantized-kv-start",
                 "--temp",
                 "--top-k",
                 "--top-p",
@@ -332,13 +340,6 @@ mod tests {
                 "--use-default-chat-template",
             ]
         );
-        for value in [
-            "--kv-bits 4",
-            "--kv-group-size=64",
-            "--quantized-kv-start 0",
-        ] {
-            assert!(words(value).is_err(), "{value}");
-        }
     }
     #[test]
     fn invalid_values_fail_instead_of_becoming_another_flag() {

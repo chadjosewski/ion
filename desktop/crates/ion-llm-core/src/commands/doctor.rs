@@ -2302,8 +2302,9 @@ mod tests {
         ] {
             let found = row(&presets, Some(settings)).unwrap();
             assert_eq!(found.status, CheckStatus::Warn);
-            let says =
-                format!("“g”: Advanced option mmproj also appears in Extra arguments in {source}.");
+            let says = format!(
+                "“g”: Advanced option Picture file also appears in Extra arguments in {source}."
+            );
             assert!(found.detail.starts_with(&says), "{}", found.detail);
         }
         for extra in ["--alias --mmproj", "--no-mmproj-offload", "--port 1"] {
