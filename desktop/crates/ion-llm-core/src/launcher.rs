@@ -23,6 +23,8 @@ const EXIT_POLICY_STOP: i32 = 7;
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 const PREPARE_FAILURE: &str = "Could not prepare the engine launch.";
 const REFUSED: &str = "Launch refused.";
+/// The launcher's start line, with the version that wrote it.
+const STARTED: &str = concat!("Launcher started (ion ", env!("CARGO_PKG_VERSION"), ").");
 const OPTIONS_REFUSED: &str =
     "The preset turns on options that let a model or a client act on this computer, and nobody has confirmed them for it. Open ion, choose the preset on Home, press Start and confirm.";
 const OPTIONS_UNREADABLE: &str =
@@ -538,7 +540,7 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
     use std::sync::Arc;
     use std::time::Duration;
 
-    launcher_event(Level::INFO, "Launcher started.");
+    launcher_event(Level::INFO, STARTED);
     // This computer's launch policy applies to every start, so it is checked
     // before the preset is read. A provider that failed registration is
     // reported first, as admission reports it: the policy would call a
@@ -1125,6 +1127,12 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn the_start_line_names_the_version() {
+        let version = crate::PKG_VERSION;
+        assert_eq!(STARTED, format!("Launcher started (ion {version})."));
+    }
+
     /// Each `Launch refused.` record's closed cause fields, in order.
     fn refusals(dir: &Path) -> Vec<serde_json::Value> {
         test_events(dir)
@@ -1280,7 +1288,7 @@ mod tests {
         assert_eq!(
             messages(dir.path()),
             [
-                "Launcher started.",
+                STARTED,
                 "Waiting for the engine and model files.",
                 PICTURE_FILE_REFUSED,
                 "Launch refused.",
@@ -1835,10 +1843,7 @@ mod tests {
             assert_eq!(code, 4, "{confirmation}");
             assert_eq!(
                 messages(dir.path()),
-                [
-                    "Launcher started.",
-                    "Launch refused by the preset binding check."
-                ],
+                [STARTED, "Launch refused by the preset binding check."],
                 "{confirmation}"
             );
         }
@@ -1874,10 +1879,7 @@ mod tests {
         )
         .await;
         assert_eq!(code, EXIT_REFUSED);
-        assert_eq!(
-            messages(dir.path()),
-            ["Launcher started.", "Launch refused."]
-        );
+        assert_eq!(messages(dir.path()), [STARTED, "Launch refused."]);
         assert_eq!(
             refusals(dir.path()),
             [
@@ -1933,7 +1935,7 @@ mod tests {
         assert_eq!(
             messages(dir.path()),
             [
-                "Launcher started.",
+                STARTED,
                 "Launch policy provider registration failed.",
                 "Launch refused.",
             ]
