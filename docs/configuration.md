@@ -410,6 +410,36 @@ engine; no shell runs and nothing is expanded.
   visible in the process list. ion never writes a key value to its log or to
   `last_used`.
 
+## MLX runs without downloads
+
+macOS only. The MLX server loads the model that a request names, and would
+download one that is not on the disk. ion therefore starts it with
+`HF_HUB_OFFLINE=1`, from Home and at sign-in, and takes `MLXLM_USE_MODELSCOPE`,
+which chooses another download site, out of its environment. Downloads you start
+in ion are not affected.
+
+- A client can still name another model that is on the disk, by its folder or, if
+  it is in the Hugging Face cache, by its repository name. The server answers a
+  request for any other model with an error.
+- `--draft-model` in Extra arguments takes a model folder, or the name of a
+  repository that is already in the Hugging Face cache. With any other name the
+  start does not succeed. Download the model first, then name its folder.
+- `--adapter-path` takes a folder, as before. The server never downloaded
+  adapters.
+- `HF_HUB_OFFLINE=0` in ion's environment has no effect, although the server's own
+  error message suggests it. There is no setting that allows the downloads.
+- With `--trust-remote-code` in Extra arguments, tokenizer code that a model takes
+  from another repository must already be in the Hugging Face cache. Otherwise the
+  start does not succeed, and the server's error speaks of a failed connection.
+- This does not cover pictures. Some versions of mlx-lm newer than the recommended
+  one (seen in 0.32.2, not in 0.31.2) fetch the web address of a picture that a
+  chat request names.
+
+ion adds a line to the log in three cases only: a `--draft-model` that is no folder
+on this computer, `HF_HUB_OFFLINE` turned off, and ModelScope turned on. The line
+is in the server log after a start from Home, and in ion's log after a start at
+sign-in. [SECURITY.md](../SECURITY.md) says what a request can still do.
+
 ## Web pages that may read the answers
 
 A web page open in your browser can send requests to a server on this

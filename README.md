@@ -9,24 +9,24 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 | | |
 | --- | --- |
 | **What it is** | A desktop app that downloads open-weight models, starts and supervises a local inference engine, checks the hardware and starts a saved setup at sign-in |
-| **Status** | Released: [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0), December 28, 2026, for Windows, macOS and Linux (see Status for what was smoke-tested) |
+| **Status** | Released: [v0.3.1](https://github.com/chadjosewski/ion/releases/tag/v0.3.1), December 29, 2026, for macOS and Linux, a security fix for macOS; Windows stays on [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0) (see Status) |
 | **Engines** | llama.cpp `llama-server` on Windows (NVIDIA, CUDA) and Linux (AMD, Vulkan); MLX `mlx_lm.server` on macOS (Apple Silicon); vLLM planned |
 | **Design** | ion is not in the request path: clients call the engine's OpenAI-compatible API directly, and ion never sees prompts or completions. One `InferenceEngine` seam in Rust per engine |
 | **Reliability** | Engines run in a Windows Job Object so none outlive ion; downloads are checked against Hugging Face's hashes and swap a model only when complete; unconfirmed server state is reported, not guessed |
-| **Testing** | CI on Windows, Linux and macOS (on the v0.3.0 commit: 1,098, 1,082 and 957 Rust tests, 738 frontend tests each); written smoke-test checklists on real hardware; a qualification file per release |
+| **Testing** | CI on Windows, Linux and macOS (on the v0.3.1 commit: 1,101, 1,085 and 962 Rust tests, 738 frontend tests each); written smoke-test checklists on real hardware; a qualification file per release |
 | **More** | Project page with screenshots: <https://aia-portfolio.cjosewski.workers.dev/projects/ion> · design study: <https://aia-portfolio.cjosewski.workers.dev/posts/ion> |
 
 ## Status
 
-v0.3.0 is the current release; v0.1.0 was the first. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware for this release or an earlier one; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on. For v0.3.0 the checklists were run on Windows only, with an administrator account and on a clean PC; the maintainer reports testing the other environments and approved exceptions for them, which the release's [`qualification.md`](https://github.com/chadjosewski/ion/releases/download/v0.3.0/qualification.md) names.
+v0.3.1 is the current release for macOS and Linux; v0.1.0 was the first. v0.3.1 has no Windows installer, because Microsoft Defender blocked it in our check (see [known issues](docs/install.md#known-issues)). Its one fix is for macOS, so on Windows [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0) stays the current release. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware for this release or an earlier one; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on. No checklist was run in full for v0.3.1: on macOS a short check of installing, starting and stopping took its place, and the Linux packages passed only the automated tests. For v0.3.0 the checklists were run on Windows only, with an administrator account and on a clean PC. The maintainer approved exceptions for the rest, which `qualification.md` of [v0.3.1](https://github.com/chadjosewski/ion/releases/download/v0.3.1/qualification.md) and [v0.3.0](https://github.com/chadjosewski/ion/releases/download/v0.3.0/qualification.md) names.
 
-| Platform | Package | Engine | v0.3.0 |
+| Platform | Package | Engine | Current release |
 | --- | --- | --- | --- |
-| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | released; v0.3.0 smoke-tested on Windows 11 with an administrator account and on a clean PC (Windows Sandbox), the standard account last for v0.1.0 |
-| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; last smoke-tested for v0.2.0, on macOS 27 |
-| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; last smoke-tested for v0.2.0, on Fedora 45 |
-| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; last smoke-tested for v0.1.0, on Ubuntu 26.04 LTS; see the [known issues](docs/install.md#known-issues) |
-| Linux (NVIDIA) | – | vLLM | planned; not in v0.3.0 |
+| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | v0.3.0; smoke-tested on Windows 11 with an administrator account and on a clean PC (Windows Sandbox), the standard account last for v0.1.0 |
+| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | v0.3.1; last smoke-tested in full for v0.2.0, on macOS 27 |
+| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | v0.3.1; last smoke-tested for v0.2.0, on Fedora 45 |
+| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | v0.3.1; last smoke-tested for v0.1.0, on Ubuntu 26.04 LTS; see the [known issues](docs/install.md#known-issues) |
+| Linux (NVIDIA) | – | vLLM | planned; not in v0.3.1 |
 
 Native checks still open are listed in [outstanding native checks](docs/platform-parity.md#outstanding-native-checks).
 
@@ -132,7 +132,7 @@ see the [install guide](docs/install.md#windows) and the
 [Windows guide](docs/windows-autostart.md#upgrade-and-uninstall).
 
 Release builds come only from `.github/workflows/release.yml`, run by a `v*` tag
-on a commit of `main` whose CI passed. It stops unless each build produced
+on a commit of `main`, or of the version's `release/X.Y` branch, whose CI passed. It stops unless each build produced
 exactly its installers, named for the tag's version, gives them their published
 names (`ion_v<version>_x64-setup.exe`), and creates a draft release with them,
 `SHA256SUMS.txt`, `THIRD-PARTY-NOTICES.md` and `qualification.md`, which
