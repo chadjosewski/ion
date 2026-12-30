@@ -16,6 +16,15 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 | **Testing** | CI on Windows, Linux and macOS (on the v0.3.1 commit: 1,101, 1,085 and 962 Rust tests, 738 frontend tests each); written smoke-test checklists on real hardware; a qualification file per release |
 | **More** | Project page with screenshots: <https://aia-portfolio.cjosewski.workers.dev/projects/ion> · design study: <https://aia-portfolio.cjosewski.workers.dev/posts/ion> |
 
+![ion's Home screen with a Llama 3.3 70B model running, the server log below and the list of downloaded models on the right](docs/images/home.png)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ion-tests-dark.svg">
+  <img alt="Bar chart of tests CI ran on the v0.3.0 commit: Windows 1,098 Rust and 738 frontend, Linux 1,082 and 738, macOS 957 and 738." src="docs/images/ion-tests-light.svg" width="800">
+</picture>
+
+*Test counts from the CI run on the v0.3.0 commit, one hosted runner per platform. Real-hardware smoke tests are separate; see Status.*
+
 ## Status
 
 v0.3.1 is the current release for macOS and Linux; v0.1.0 was the first. v0.3.1 has no Windows installer, because Microsoft Defender blocked it in our check (see [known issues](docs/install.md#known-issues)). Its one fix is for macOS, so on Windows [v0.3.0](https://github.com/chadjosewski/ion/releases/tag/v0.3.0) stays the current release. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware for this release or an earlier one; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on. No checklist was run in full for v0.3.1: on macOS a short check of installing, starting and stopping took its place, and the Linux packages passed only the automated tests. For v0.3.0 the checklists were run on Windows only, with an administrator account and on a clean PC. The maintainer approved exceptions for the rest, which `qualification.md` of [v0.3.1](https://github.com/chadjosewski/ion/releases/download/v0.3.1/qualification.md) and [v0.3.0](https://github.com/chadjosewski/ion/releases/download/v0.3.0/qualification.md) names.
