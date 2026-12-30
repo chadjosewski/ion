@@ -6,12 +6,13 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
-Before going back to v0.3.0, close ion and copy `presets.json`. v0.3.0 starts
+Before going back to v0.3.1, close ion and copy `presets.json`. v0.3.1 starts
 your presets without their Model name, Thinking, Thinking limit, Repeated text
 and Picture file, at sign-in too, and says nothing about it. The first time you
 start a server from Home there, or save or change a preset, it also removes
 these values from every preset and from the options last used with each model.
-And v0.3.0 does not limit which web pages may read a server's answers.
+And v0.3.1 does not limit which web pages may read a server's answers. On a Mac,
+do not go back further: v0.3.0 and earlier have the problem that v0.3.1 fixes.
 
 ### Added
 
@@ -114,6 +115,37 @@ And v0.3.0 does not limit which web pages may read a server's answers.
   llama-server before b10010 does not have it; it starts as before, and the log
   says that web pages are not limited. See
   [Web pages that may read the answers](docs/configuration.md#web-pages-that-may-read-the-answers).
+
+## [0.3.1] - 2026-12-29
+
+A security fix for ion on macOS. **If you use ion on a Mac, install this version
+and start your server again.** On Windows and Linux nothing changes: ion runs
+llama.cpp there, not MLX.
+
+### Security
+
+- A request to the MLX server can no longer make it download a model. The
+  server loads whatever model a request names. In v0.3.0 and earlier it
+  downloaded one that was not on the disk, and with mlx-lm before 0.32, which
+  includes the recommended 0.31.2, a model can run Python code of its own as it
+  loads. A program on the Mac could use that, and so could a web page where the
+  browser lets it send the request. Other computers could not reach it directly,
+  because ion never lets the MLX server listen beyond the Mac; a port you forward
+  yourself is the exception. ion now starts the server without
+  downloads (`HF_HUB_OFFLINE=1`), at sign-in too. A server that is already
+  running gets this when it is started again.
+  - A client that names another model now gets an error unless that model is on
+    the disk. Download it in ion, then give the client its folder.
+  - A `--draft-model` in Extra arguments must be a folder, or be in the Hugging
+    Face cache already. With `--trust-remote-code`, so must tokenizer code that
+    a model takes from another repository.
+  - A model that is already on the disk is still loaded when a request names it,
+    and its Python code can still run with mlx-lm before 0.32, or with any
+    version under `--trust-remote-code`. Keep only model folders whose source
+    you trust.
+
+  See [MLX runs without downloads](docs/configuration.md#mlx-runs-without-downloads)
+  and [SECURITY.md](SECURITY.md).
 
 ## [0.3.0] - 2026-12-28
 
