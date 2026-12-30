@@ -151,8 +151,20 @@ pub(crate) fn validate_prepared_command(
 }
 
 /// Autostart cannot ask a user at sign-in. Re-read the preset and require its
-/// persisted confirmation to match the host being launched on every run.
+/// persisted confirmation to match the host being launched on every run. What
+/// its options turn on needs an answer too (`option_guard`).
 pub(crate) fn validate_preset_for_autostart(
+    root: &DataRoot,
+    preset: &Preset,
+    config: &ServerConfig,
+) -> IonResult<()> {
+    validate_preset_binding(root, preset, config)?;
+    crate::option_guard::validate_for_autostart(root, preset)
+}
+
+/// The network part alone, for the launcher: it checks the options on the
+/// prepared command, once the drives with its files are there.
+pub(crate) fn validate_preset_binding(
     root: &DataRoot,
     preset: &Preset,
     config: &ServerConfig,

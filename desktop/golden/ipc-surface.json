@@ -289,7 +289,7 @@
       "args": [
         "id"
       ],
-      "returns": "IonResult<DefaultPresetSaved>"
+      "returns": "IonResult<DefaultPresetResult>"
     },
     {
       "name": "get_settings",
@@ -385,11 +385,11 @@
     },
     {
       "name": "check_extra_args",
-      "async": false,
+      "async": true,
       "args": [
         "value"
       ],
-      "returns": "ExtraArgsCheck"
+      "returns": "IonResult<ExtraArgsCheck>"
     },
     {
       "name": "check_web_pages",

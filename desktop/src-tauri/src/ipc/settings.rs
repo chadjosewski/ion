@@ -81,8 +81,11 @@ pub async fn get_environment_info(state: State<'_, AppState>) -> IonResult<Envir
 }
 
 #[tauri::command]
-pub fn check_extra_args(value: String) -> ExtraArgsCheck {
-    settings::check_extra_args(value)
+pub async fn check_extra_args(
+    value: String,
+    state: State<'_, AppState>,
+) -> IonResult<ExtraArgsCheck> {
+    settings::check_extra_args(state.inner().clone(), value).await
 }
 
 #[tauri::command]

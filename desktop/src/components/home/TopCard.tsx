@@ -1216,6 +1216,7 @@ export function TopCardContainer(props: {
   const previous = kept.previous;
   const bind = useBindConfirmation({ rowId, startable: card.kind === "config", currentKey, hasInvalid, previous, pathsBusy, pathsRevision });
   const currentConfirmation = bind.current;
+  const short = useShortWindow();
   const { settingsConflictState, handleAction, chooseSettingsConflict } = useDecisionAction({
     current, currentKey, currentRef, rowId, editConfig, outcome,
   });
@@ -1266,7 +1267,7 @@ export function TopCardContainer(props: {
   useAskingReport(currentConfirmation !== null, props.onAsking);
   const { saving, defaultNote, writePreset, handleUpdate, handleCreate, handleSetDefault } = usePresetSave({
     current, currentKey, currentRef, rowId, presetId, setupName, name: rowName, decisionKey, queue, bind,
-    outcome, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
+    outcome, edited: unsaved.length > 0, showGiveUp, leaving, setDefault: props.setDefault, onSaved, onCreated: props.onCreated,
   });
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
@@ -1354,9 +1355,12 @@ export function TopCardContainer(props: {
   const notices: Notice[] = [];
   if (currentConfirmation) {
     const action = currentConfirmation.action === "save" ? "save" : "start";
+    const confirmText = bindText(action, currentConfirmation.config.host, currentConfirmation.config.port, currentConfirmation.question);
     notices.push({
-      id: "bind", rank: NOTICE_RANK.bind, label: "Network access", tone: "text-orange-200", role: "alert",
-      text: bindText(action, currentConfirmation.config.host, currentConfirmation.config.port),
+      id: "bind", rank: NOTICE_RANK.bind, label: currentConfirmation.question ? "Allow options" : "Network access", tone: "text-orange-200", role: "alert",
+      text: confirmText,
+      // Held to the lines the network question has, so that Fit check is no higher for it.
+      detail: currentConfirmation.question && <FullText lines={short ? 2 : 3} text={confirmText} className="text-orange-200" />,
       actions: (
         <BindActions action={action} busy={serverBusy || saving}
           onConfirm={() => {

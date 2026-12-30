@@ -35,6 +35,12 @@ Preserve unrelated local changes.
   127/8, `::1`, `[::1]` and case-insensitive `localhost`. Remote binding requires
   explicit confirmation and effective engine authentication; MLX remains on
   loopback. A saved approval is tied to the host that was confirmed.
+- Options with which a model or a client can run programs, change files, reach
+  other servers or open this computer to others need a confirmation too, on
+  every start and save (`engine/risky_options.rs` lists them, `option_guard.rs`
+  asks). The final command is what counts, with launch policy extensions'
+  additions. Read a new engine release's options for more of this kind, and add
+  them to that list. ion's question, launch record and log never hold a value that can hold keys.
 - A download never writes to a model file's own name. Bytes go to
   `<name>.part`, count only once their content is checked
   (`commands/models/checked.rs`), and move into place in one rename or, when
@@ -345,7 +351,8 @@ rules apply to Home and its components.
   This applies to confirmations that destroy nothing, too. The backend mirrors
   it with two-phase commands that return a `confirm_*` status or take a
   `confirm_*` argument (`confirm_nonloopback` for a start or a setup save
-  beyond loopback, `confirm_conflict` for autostart, `confirm_migration` for
+  beyond loopback, `confirm_options` for one with options that act on this
+  computer, which covers network access too when both apply, `confirm_conflict` for autostart, `confirm_migration` for
   path changes, `confirm_all` with the reviewed `plan` for a whole-repository
   download, the `autostart` answer for deleting a preset that auto-start
   starts, which names the reviewed facts); later two-phase commands follow the

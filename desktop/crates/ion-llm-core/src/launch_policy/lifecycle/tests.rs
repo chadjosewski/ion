@@ -269,6 +269,7 @@ async fn replacement_preview_and_save_do_not_prepare_a_start() {
             config: LaunchView::for_test().config,
             purpose,
             replacing: Some(ReplacedServer::new(4, Some(10), None)),
+            confirmed: Default::default(),
         };
         let decision = check_detailed(
             &ext,

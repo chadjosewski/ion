@@ -77,22 +77,8 @@ pub(crate) const PAGES: LlamaOptions = LlamaOptions {
 /// The options with which llama-server allows only pages of this computer
 /// unless `PAGES` are given (b13111; b12110 not yet for the MCP proxy).
 pub(crate) const TOOLS: LlamaOptions = LlamaOptions {
-    names: &[
-        "--tools",
-        "-ag",
-        "--agent",
-        "--mcp-servers-config",
-        "--mcp-servers-json",
-        "--ui-mcp-proxy",
-        "--webui-mcp-proxy",
-    ],
-    variables: &[
-        "LLAMA_ARG_TOOLS",
-        "LLAMA_ARG_AGENT",
-        "LLAMA_ARG_MCP_SERVERS_CONFIG",
-        "LLAMA_ARG_MCP_SERVERS_JSON",
-        "LLAMA_ARG_UI_MCP_PROXY",
-    ],
+    names: &super::risky_options::LOCAL_NAMES,
+    variables: &super::risky_options::LOCAL_VARIABLES,
 };
 
 /// What the launch record says about ion's own value.
@@ -327,7 +313,7 @@ impl LlamaOptions {
 /// The most ion reads of a config.ini or of mlx-lm's server source.
 const READ_LIMIT: u64 = 4 * 1024 * 1024;
 
-fn read_bounded(path: &Path) -> Option<String> {
+pub(super) fn read_bounded(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?

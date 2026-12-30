@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
 use std::process::{ExitStatus, Stdio};
@@ -17,6 +18,7 @@ use crate::launch_policy::pipeline::{self, Request, Verdict};
 use crate::launch_policy::watch::{start_watches, WatchSet};
 use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
 use crate::logging::{self, Component, RefusalStage};
+use crate::option_guard::{self, Admission, OptionsQuestion};
 use crate::paths::DataRoot;
 use crate::state::{
     AppState, ReadinessGap, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode,
@@ -79,7 +81,9 @@ const SIGBUS: i32 = if cfg!(target_os = "linux") { 7 } else { 10 };
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
-    /// A preset to compare for display; never an admission authority.
+    /// The saved setup to compare with for display, and whose kept answer
+    /// `option_guard` reads; the setup's values are never started in place of
+    /// these.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
     pub model_path: String,
@@ -109,6 +113,9 @@ pub enum StartStatus {
         server_id: u64,
     },
     ConfirmNonloopback,
+    /// The launch turns on options the user has not confirmed for it, and may
+    /// need the network confirmation too; nothing was spawned.
+    ConfirmOptions(crate::option_guard::OptionsQuestion),
     /// Refused before start; nothing was spawned.
     Refused {
         decision: Decision,
@@ -535,23 +542,38 @@ pub async fn start_server(
     let preset_id = select_preset(&mut config, preset_id);
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
+    // Nor may one that turns on options nobody confirmed (`option_guard`),
+    // which can take the engine's --help to tell, hence the longer time.
+    let confirmed = confirmed.unwrap_or(false);
     let guard_config = config.clone();
-    let guard_root = state.data_root.clone();
-    let decision = tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || {
-        crate::net::validate_launch(&guard_root, &guard_config, confirmed.unwrap_or(false))
+    let guard_state = state.clone();
+    let decision = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
+        let root = &guard_state.data_root;
+        let kept = option_guard::kept_with(root, guard_config.preset_id.as_deref());
+        option_guard::admission(root, &guard_config, confirmed, kept.as_ref(), &guard_state.asked)
     }))
     .await
     .map_err(|_| IonError::upstream("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into(), true))?
     .map_err(|e| IonError::internal(format!("Bind admission stopped: {e}. Restart ion and try again.")))??;
-    if decision == crate::net::GuardDecision::ConfirmNonloopback {
-        return Ok(StartStatus::ConfirmNonloopback);
-    }
+    let allowed = match decision {
+        Admission::Allowed(allowed) => allowed,
+        Admission::ConfirmNonloopback => return Ok(StartStatus::ConfirmNonloopback),
+        Admission::ConfirmOptions(question) => return Ok(StartStatus::ConfirmOptions(question)),
+    };
     let admission = state.admit_paths().await?;
     let blocked = state.server.lock().await.start_blocker();
-    if let Some(reason) = blocked {
-        return Err(IonError::conflict(reason.into()));
+    let occupied = match blocked {
+        Some(reason) => Err(IonError::conflict(reason.into())),
+        None => ensure_port_free(&config.host, config.port).await,
+    };
+    if occupied.is_err() {
+        // A switch asks before it stops the running server, which may be the
+        // sign-in task's on this port.
+        if let Some(question) = extension_question(&state, &config, &allowed).await? {
+            return Ok(StartStatus::ConfirmOptions(question));
+        }
     }
-    ensure_port_free(&config.host, config.port).await?;
+    occupied?;
     // Before the slot is locked: resolving llama-server and reading its
     // --help (once per binary; with the Recommended flags toggle off, only for
     // a server bound beyond loopback or when launch policy providers need its
@@ -572,6 +594,7 @@ pub async fn start_server(
         config: config.clone(),
         purpose: Purpose::Start,
         replacing: None,
+        confirmed: allowed,
     };
     let (verdict, stage) =
         pipeline::admit_with_stage(&state.extensions, Arc::clone(&resolved), request).await;
@@ -592,6 +615,22 @@ pub async fn start_server(
                 Level::ERROR,
                 Component::Server,
                 "Server launch could not be prepared.",
+                None,
+            );
+            return Err(e);
+        }
+        // More than the check above knew of: what an extension adds, or what
+        // changed since.
+        Verdict::Unconfirmed(needs) => {
+            return Ok(StartStatus::ConfirmOptions(
+                state.asked.ask(&config, &needs),
+            ));
+        }
+        Verdict::Unreadable(e) => {
+            logging::event(
+                Level::ERROR,
+                Component::Server,
+                "Could not check what the server's options turn on.",
                 None,
             );
             return Err(e);
@@ -639,6 +678,7 @@ pub async fn start_server(
     let launch = admitted.launch();
     logging::launch_arguments(Component::Server, None, &launch.record.args);
     let decision = admitted.decision().clone();
+    let needs = admitted.needs().clone();
     // From the final command, so later changes to Settings do not matter.
     // The engine starts in ion's working folder.
     let model_files = crate::commands::models::model_files::launched_files(
@@ -742,13 +782,48 @@ pub async fn start_server(
         spawn_watch_stop(sink.clone(), state.clone(), id, watches);
     }
     spawn_readiness_probe(sink.clone(), state.clone(), id, config.clone(), 1);
-    // The server has started, so a record that cannot be written costs only Home's memory of it.
+    // The server has started, so a record that cannot be written costs only
+    // the same question again, or Home's memory of it.
+    if let Some(preset) = preset_id.clone().filter(|_| confirmed) {
+        let (root, started) = (state.data_root.clone(), config.clone());
+        let record = move || {
+            crate::commands::presets::record_started_options(&root, &preset, &started, &needs)
+        };
+        let what = "what you confirmed with this setup";
+        if let Some(line) = record_failure(what, LAST_USED_DEADLINE, record).await {
+            emit_server_log(&state.log, &*sink, id, "stderr", line);
+        }
+    }
     let root = state.data_root.clone();
     let record = move || crate::commands::presets::record_last_used(&root, &config, preset_id);
-    if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
+    let what = "the last started configuration";
+    if let Some(line) = record_failure(what, LAST_USED_DEADLINE, record).await {
         emit_server_log(&state.log, &*sink, id, "stderr", line);
     }
     Ok(StartStatus::Started { server_id: id })
+}
+
+/// What launch policy extensions would add to `config` that is not `allowed`,
+/// as a question. `allowed` already covers what it turns on by itself.
+async fn extension_question(
+    state: &AppState,
+    config: &ServerConfig,
+    allowed: &BTreeSet<String>,
+) -> IonResult<Option<OptionsQuestion>> {
+    if state.extensions.advisors.is_empty() {
+        return Ok(None);
+    }
+    let replacing = state.server.lock().await.replaced();
+    let checked = check_config_detailed(
+        &state.extensions,
+        &state.data_root,
+        config.clone(),
+        Purpose::Check,
+        replacing,
+    )
+    .await?;
+    let open = checked.needs.filter(|needs| !needs.covered(allowed));
+    Ok(open.map(|needs| state.asked.ask(config, &needs)))
 }
 
 /// The config selector is the one preview checked. The older command argument
@@ -780,22 +855,21 @@ mod preset_selector_tests {
 }
 
 /// Runs `record` on a blocking thread for at most `limit`, and gives the
-/// `[ion]` log line for a record that failed or did not finish in time. A
-/// late record still finishes in the background.
-async fn last_used_failure(
+/// `[ion]` log line for a record of `what` that failed or did not finish in
+/// time. A late record still finishes in the background.
+async fn record_failure(
+    what: &str,
     limit: Duration,
     record: impl FnOnce() -> IonResult<()> + Send + 'static,
 ) -> Option<String> {
     let detail = match tokio::time::timeout(limit, tokio::task::spawn_blocking(record)).await {
         Ok(Ok(Ok(()))) => return None,
         Ok(Ok(Err(e))) => e.detail(),
-        Ok(Err(e)) => format!("last-used record stopped: {e}"),
+        Ok(Err(e)) => format!("the record stopped: {e}"),
         Err(_) => format!("the presets file did not answer within {limit:?}."),
     };
     let detail = crate::launch_policy::decision::plain_inline(&detail);
-    Some(format!(
-        "[ion] Could not record the last started configuration: {detail}"
-    ))
+    Some(format!("[ion] Could not record {what}: {detail}"))
 }
 
 /// Stops server `id` for the first stop its watches ask for, or that ion
@@ -909,6 +983,7 @@ pub(crate) async fn check_config_detailed(
         config,
         purpose,
         replacing,
+        confirmed: Default::default(),
     };
     Ok(pipeline::check_detailed(ext, Arc::new(resolved?), request).await)
 }
@@ -965,6 +1040,18 @@ pub struct LaunchCheck {
     /// absent when no provider checks launches or the check ended earlier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch: Option<crate::launch_policy::LaunchRecord>,
+    /// What a start would ask about first; absent when it would not ask
+    /// about options. A check asks nothing itself, so a start still does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<OptionsQuestion>,
+    /// Whether the question asked last about this launch held all of
+    /// `question`, so that a confirmed start asks nothing more. A switch
+    /// reads it before it stops the running server.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub question_answered: bool,
+    /// What `question` is about: the grants the setup has no answer for.
+    #[serde(skip)]
+    pub(crate) open: BTreeSet<String>,
 }
 
 impl From<pipeline::Checked> for LaunchCheck {
@@ -973,6 +1060,9 @@ impl From<pipeline::Checked> for LaunchCheck {
             decision: checked.decision,
             applied: checked.applied,
             launch: checked.record,
+            question: None,
+            question_answered: false,
+            open: BTreeSet::new(),
         }
     }
 }
@@ -1019,11 +1109,33 @@ pub(crate) async fn check_launch_in(
         return Ok(pipeline::Checked::only(refusal).into());
     }
     let replacing = replacement(own, signed_in.as_ref());
-    Ok(
-        check_config_detailed(ext, root, config, Purpose::Check, replacing)
-            .await?
-            .into(),
-    )
+    let mut checked =
+        check_config_detailed(ext, root, config.clone(), Purpose::Check, replacing).await?;
+    if checked.decision.is_refusal() {
+        return Ok(checked.into());
+    }
+    let (root, needs) = (root.clone(), checked.needs.take());
+    let asks = tokio::task::spawn_blocking(move || {
+        let needs =
+            needs.unwrap_or_else(|| option_guard::needs_of(&root, &config).unwrap_or_default());
+        if let Some(why) = needs.unreadable {
+            return Err(why);
+        }
+        let kept = option_guard::kept_with(&root, config.preset_id.as_deref());
+        let open = needs.open(&option_guard::confirmed_on(kept.as_ref(), &config.host));
+        let question = (!open.is_empty()).then(|| option_guard::question(&config, &needs));
+        Ok((question, open))
+    });
+    match tokio::time::timeout(PREPARE_TIMEOUT, asks).await {
+        Ok(Ok(Ok((question, open)))) => Ok(LaunchCheck {
+            question,
+            open,
+            ..checked.into()
+        }),
+        Ok(Ok(Err(why))) => Ok(pipeline::Checked::only(Decision::refuse(why)).into()),
+        // The start asks, or fails with the reason.
+        Ok(Err(_)) | Err(_) => Ok(checked.into()),
+    }
 }
 
 /// What starting `config` would decide, for the UI to show while the user
@@ -1035,16 +1147,18 @@ pub async fn check_launch(
     config: ServerConfig,
     replacing_current: Option<bool>,
 ) -> IonResult<LaunchCheck> {
-    check_launch_in(
+    let mut check = check_launch_in(
         &state.extensions,
         &state.data_root,
         &state.server,
         &state.setup,
         &state.sign_in,
-        config,
+        config.clone(),
         replacing_current == Some(true),
     )
-    .await
+    .await?;
+    check.question_answered = check.question.is_some() && state.asked.answers(&config, &check.open);
+    Ok(check)
 }
 
 /// The sign-in task's server as Home shows it. `since` is the engine's
@@ -2324,9 +2438,11 @@ mod tests {
             );
         }
 
-        let line = last_used_failure(Duration::from_secs(5), || {
-            Err(IonError::internal("no presets file".into()))
-        })
+        let line = record_failure(
+            "the last started configuration",
+            Duration::from_secs(5),
+            || Err(IonError::internal("no presets file".into())),
+        )
         .await
         .expect("a failed record is logged");
         assert!(
@@ -3934,10 +4050,14 @@ mod tests {
         const PREFIX: &str = "[ion] Could not record the last started configuration: ";
         let (release, parked) = std::sync::mpsc::channel::<()>();
         let asked = std::time::Instant::now();
-        let line = last_used_failure(Duration::from_millis(100), move || {
-            let _ = parked.recv();
-            Ok(())
-        })
+        let line = record_failure(
+            "the last started configuration",
+            Duration::from_millis(100),
+            move || {
+                let _ = parked.recv();
+                Ok(())
+            },
+        )
         .await;
         assert!(
             asked.elapsed() < Duration::from_secs(2),
@@ -3952,11 +4072,14 @@ mod tests {
             "{line}"
         );
         assert_eq!(
-            last_used_failure(LAST_USED_DEADLINE, || Ok(())).await,
+            record_failure("the last started configuration", LAST_USED_DEADLINE, || Ok(
+                ()
+            ))
+            .await,
             None,
             "a written record logs nothing"
         );
-        let failed = last_used_failure(LAST_USED_DEADLINE, || {
+        let failed = record_failure("the last started configuration", LAST_USED_DEADLINE, || {
             Err(IonError::internal("cannot write\nforged".into()))
         })
         .await
@@ -3966,7 +4089,7 @@ mod tests {
             "{failed}"
         );
         // The log line is read by a person: a Windows path keeps its single backslashes.
-        let path = last_used_failure(LAST_USED_DEADLINE, || {
+        let path = record_failure("the last started configuration", LAST_USED_DEADLINE, || {
             Err(IonError::internal(r"cannot write D:\h\presets.json".into()))
         })
         .await
@@ -4214,6 +4337,62 @@ mod tests {
         assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
         assert_eq!(check.decision.findings[0].text, "llama-server not found.");
         assert!(check.applied.is_empty() && check.launch.is_none());
+    }
+
+    /// A check says what a start would ask about, and asks nothing itself.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_check_carries_the_question_until_the_setup_has_the_answer() {
+        let (root_dir, root) = crate::paths::root_tests::temp_root("check-options");
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let check = async |extra: &str| {
+            on_a_free_port(async |port| {
+                let mut config = config_on("0.0.0.0", port);
+                config.extra_args = Some(extra.into());
+                config.preset_id = Some("fixture".into());
+                let checked = check_launch_in(
+                    &ext,
+                    &root,
+                    &slot,
+                    &fine_setup(),
+                    &no_sign_in(),
+                    config,
+                    false,
+                )
+                .await
+                .unwrap();
+                (!reports_the_port_taken(&checked)).then_some(checked)
+            })
+            .await
+        };
+        assert_eq!(check("--temp 1").await.question, None);
+        let tools = "--tools get_datetime";
+        let asked = check(tools).await;
+        assert!(!asked.decision.is_refusal());
+        let question = asked.question.expect("no question");
+        assert!(question.network && question.options[0].option == "--tools");
+        let store = serde_json::json!({ "default_id": null, "presets": [{
+            "id": "fixture", "name": "Fixture", "model_path": "x", "host": "0.0.0.0",
+            "port": 8080, "created_at": 0, "options_confirmed": {
+                "confirmed_at": "2026-01-02T03:04:05Z", "host": "0.0.0.0",
+                "grants": ["--tools=get_datetime", "--tools-runtime="],
+            },
+        }]});
+        let config_dir = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
+        assert_eq!(check(tools).await.question, None);
+        assert!(check("--tools all").await.question.is_some());
+        let unreadable = check("--mcp-servers-config /ion-llm-test/no-such.json").await;
+        assert!(unreadable.decision.is_refusal() && unreadable.question.is_none());
+        // What Settings turn on and the setup switches off again asks nothing.
+        let engine = crate::engine::llamacpp::plant_b12110(root_dir.path());
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": "--agent" });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        assert_eq!(check("--metrics --no-agent").await.question, None);
+        assert!(check("--metrics").await.question.is_some());
     }
 
     struct Counts(Arc<std::sync::atomic::AtomicUsize>);
@@ -4928,6 +5107,273 @@ mod tests {
         stalled.release();
         // The Start that gave up holds nothing: the next one is admitted.
         state.admit_paths().await.expect("admission is free again");
+    }
+
+    /// A start without the answer is refused by the backend: before it waits
+    /// for path work, probes the port or looks at the running server. A setup
+    /// with the answer is not asked about.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_start_with_unconfirmed_options_asks_before_anything_else_happens() {
+        use crate::events::RecordingSink;
+        use crate::paths::root_tests::{files, temp_root};
+        let (dir, root) = temp_root("start-options");
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root)
+            .with_path_wait(Duration::from_millis(40));
+        let _path_work = state.path_change_lock.clone().lock_owned().await;
+        let sink = Arc::new(RecordingSink::default());
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": dir.path().join("absent.gguf"), "host": "127.0.0.1", "port": 8080,
+            "preset_id": "fixture", "extra_args": "--tools get_datetime"
+        }))
+        .unwrap();
+        let start = |confirmed| {
+            let config = config.clone();
+            start_server(state.clone(), sink.clone(), config, confirmed, None)
+        };
+        // `confirmed` alone, without a question before it, is no answer.
+        for confirmed in [Some(true), None, Some(false)] {
+            let Ok(StartStatus::ConfirmOptions(question)) = start(confirmed).await else {
+                panic!("{confirmed:?} passed the question")
+            };
+            assert_eq!(question.options[0].option, "--tools");
+            assert!(!question.network);
+        }
+        assert!(sink.take().is_empty() && files(dir.path()).is_empty());
+        // With the answer it goes on, here to the path work it cannot pass.
+        let busy = |started: IonResult<StartStatus>| {
+            let error = started.map(|_| ()).expect_err("path work is under way");
+            assert_eq!(
+                error.conflict_kind(),
+                Some(crate::error::ConflictKind::PathsBusy)
+            );
+        };
+        busy(start(Some(true)).await);
+        let needs = option_guard::needs_of(&state.data_root, &config).unwrap();
+        let store = serde_json::json!({ "default_id": null, "presets": [{
+            "id": "fixture", "name": "Fixture", "model_path": "x", "host": "127.0.0.1",
+            "port": 8080, "created_at": 0, "options_confirmed": {
+                "confirmed_at": "2026-01-02T03:04:05Z", "host": "127.0.0.1", "grants": needs.grants,
+            },
+        }]});
+        let config_dir = state.data_root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
+        busy(start(None).await);
+    }
+
+    /// What a switch to a setup asks, driven as the desktop drives it: a check
+    /// first, then a start that asks, until the check's question is answered.
+    /// `extension` names a registered advisor, and whether it adds an option.
+    #[cfg(not(target_os = "macos"))]
+    async fn questions_of_a_switch(
+        extension: Option<bool>,
+        host: &str,
+        settings: &str,
+        extra: &str,
+        kept: bool,
+    ) -> Vec<String> {
+        struct Shares(bool);
+        impl crate::launch_policy::Provider for Shares {
+            fn extension_id(&self) -> &str {
+                "example.shares"
+            }
+            fn surface_version(&self) -> u32 {
+                1
+            }
+        }
+        impl crate::launch_policy::LaunchAdvisor for Shares {
+            fn propose(
+                &self,
+                _: &crate::launch_policy::LaunchView,
+            ) -> Vec<crate::launch_policy::Proposal> {
+                let adds = |adds: bool| {
+                    adds.then(|| {
+                        let folder = vec!["/pictures".into()];
+                        crate::launch_policy::Proposal::new("--media-path", folder, "Example.")
+                    })
+                };
+                adds(self.0).into_iter().collect()
+            }
+        }
+        let (dir, root) = crate::paths::root_tests::temp_root("switch-questions");
+        let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+        let model = dir.path().join("model.gguf");
+        std::fs::write(&model, b"fixture").unwrap();
+        let config_dir = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": settings });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        // The setup may have the answer for the extension's part already.
+        let folder = std::path::absolute("/pictures").unwrap();
+        let grants = kept.then(|| format!("--media-path={}", folder.display()));
+        let kept: Vec<String> = grants.into_iter().collect();
+        let store = serde_json::json!({ "default_id": null, "presets": [{
+            "id": "fixture", "name": "Fixture", "model_path": "x", "host": host, "port": 1,
+            "created_at": 0, "options_confirmed": {
+                "confirmed_at": "2026-01-02T03:04:05Z", "host": host, "grants": kept,
+            },
+        }]});
+        std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
+        let mut ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        if let Some(adds) = extension {
+            ext = ext.with_advisor(Arc::new(Shares(adds)));
+        }
+        let state = AppState::with_data_root(ext, root).with_checks(fine_setup(), no_sign_in());
+        let (slot, _kill, _exited) = running_slot();
+        *state.server.lock().await = slot.into_inner();
+        let mut config = config_on(host, 1);
+        config.model_path = model.to_string_lossy().into_owned();
+        config.extra_args = Some(extra.into());
+        config.preset_id = Some("fixture".into());
+        let start = |confirmed| {
+            let sink = Arc::new(crate::events::RecordingSink::default());
+            start_server(state.clone(), sink, config.clone(), confirmed, None)
+        };
+        let (mut said, mut confirmed) = (Vec::new(), false);
+        while said.len() < 5 {
+            if confirmed || crate::net::is_loopback(host) {
+                let check = check_launch(state.clone(), config.clone(), Some(true));
+                let check = check.await.unwrap();
+                assert!(!check.decision.is_refusal(), "{:?}", check.decision);
+                if check.question.is_none() || (confirmed && check.question_answered) {
+                    // Nothing is left to ask, so the start after the stop does
+                    // not: here it fails, as the other server still runs.
+                    assert!(start(Some(confirmed)).await.is_err());
+                    return said;
+                }
+            }
+            said.push(match start(Some(confirmed)).await {
+                Ok(StartStatus::ConfirmOptions(question)) => {
+                    let names = question.options.iter().map(|on| on.option.as_str());
+                    let network = question.network.then_some("network");
+                    names.chain(network).collect::<Vec<_>>().join(" ")
+                }
+                Ok(StartStatus::ConfirmNonloopback) => "network".into(),
+                other => panic!("neither a question nor the switch: {other:?}"),
+            });
+            confirmed = true;
+        }
+        panic!("the switch asks for ever: {said:?}")
+    }
+
+    /// Each question of a switch is answered once, also when an extension adds
+    /// to what the setup itself needs confirmed.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_switch_comes_to_the_end_of_its_questions() {
+        let here = "127.0.0.1";
+        let everyone = "0.0.0.0";
+        let off = "--metrics --no-agent";
+        let and_a_folder = format!("{off} --path /p");
+        let (own, both) = ("--path /p", "--media-path --path");
+        for (extension, host, settings, extra, kept, asked) in [
+            (None, here, "", "--temp 1", false, &[][..]),
+            (None, here, "", own, false, &["--path"]),
+            (Some(true), here, "", own, false, &["--path", both]),
+            (
+                Some(true),
+                everyone,
+                "",
+                "--temp 1",
+                false,
+                &["network", "--media-path network"],
+            ),
+            (Some(false), here, "--agent", off, false, &[]),
+            (
+                Some(false),
+                here,
+                "--agent",
+                &and_a_folder,
+                false,
+                &["--path"],
+            ),
+            (Some(true), here, "", own, true, &["--path"]),
+        ] {
+            let said = questions_of_a_switch(extension, host, settings, extra, kept).await;
+            assert_eq!(
+                said, asked,
+                "{extension:?} {host} {settings} {extra} {kept}"
+            );
+        }
+    }
+
+    /// While a server runs, a start answers with what an extension would add,
+    /// so that a switch asks before it stops anything.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_start_beside_a_running_server_asks_about_what_an_extension_adds() {
+        struct Shares;
+        impl crate::launch_policy::Provider for Shares {
+            fn extension_id(&self) -> &str {
+                "example.shares"
+            }
+            fn surface_version(&self) -> u32 {
+                1
+            }
+        }
+        impl crate::launch_policy::LaunchAdvisor for Shares {
+            fn propose(
+                &self,
+                _: &crate::launch_policy::LaunchView,
+            ) -> Vec<crate::launch_policy::Proposal> {
+                vec![crate::launch_policy::Proposal::new(
+                    "--media-path",
+                    vec!["/pictures".into()],
+                    "Example.",
+                )]
+            }
+        }
+        let (dir, root) = crate::paths::root_tests::temp_root("switch-options");
+        let engine = dir.path().join("llama-server.exe");
+        let model = dir.path().join("model.gguf");
+        for file in [&engine, &model] {
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let help = include_str!("../engine/fixtures/llama-server-help-b12110.txt");
+        crate::engine::llamacpp::as_probed(&engine, help);
+        let config_dir = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": engine });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        let ext = crate::launch_policy::Extensions::none()
+            .without_machine_policy()
+            .with_advisor(Arc::new(Shares));
+        let state = AppState::with_data_root(ext, root);
+        let (slot, _kill, _exited) = running_slot();
+        *state.server.lock().await = slot.into_inner();
+        let sink = Arc::new(crate::events::RecordingSink::default());
+        let mut config = config_on("127.0.0.1", 1);
+        config.model_path = model.to_string_lossy().into_owned();
+        let start = |confirmed| {
+            let config = config.clone();
+            start_server(state.clone(), sink.clone(), config, confirmed, None)
+        };
+        let question = match start(None).await {
+            Ok(StartStatus::ConfirmOptions(question)) => question,
+            other => panic!("the extension's option was not asked about: {other:?}"),
+        };
+        assert_eq!(question.options[0].option, "--media-path");
+        assert_eq!(question.options[0].place, "a launch policy extension");
+        // Confirmed, it is refused because the other server still runs.
+        let error = start(Some(true)).await.map(|_| ()).unwrap_err();
+        assert!(error.conflict_kind().is_none(), "{error:?}");
+        assert!(sink.take().is_empty());
+        assert_eq!(state.server.lock().await.snapshot().pid, Some(4242));
+        // The sign-in task's server is in no slot; it holds the port.
+        *state.server.lock().await = ServerSlot::default();
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        config.port = holder.local_addr().unwrap().port();
+        let started = start_server(state.clone(), sink.clone(), config, None, None).await;
+        assert!(
+            matches!(started, Ok(StartStatus::ConfirmOptions(_))),
+            "{started:?}"
+        );
     }
 
     /// A start's preparation that stalls (here on Settings, while a read of

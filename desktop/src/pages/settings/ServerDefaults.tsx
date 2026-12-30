@@ -187,8 +187,9 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                 </div>
               </div>
               <div>
-                <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Extra arguments</label>
                 <ExtraArgsField
+                  label="Extra arguments"
+                  everySetup
                   value={settings.extra_args}
                   placeholder={EXTRA_ARGS_EXAMPLE}
                   onChange={(extra_args) => setSettings({ ...settings, extra_args })}

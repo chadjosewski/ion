@@ -376,6 +376,7 @@ mod scenario {
     use std::time::{Duration, Instant};
 
     use ion_llm_core::commands::models::delete_model;
+    use ion_llm_core::commands::presets::list_presets;
     use ion_llm_core::launch_policy::{
         Decision, EngineProcess, LaunchEnd, LaunchLifecycle, LaunchView, PreparedStart, Provider,
         ServerConfig,
@@ -626,7 +627,18 @@ mod scenario {
             )
             .map_err(|e| format!("cannot write settings.json: {e}"))
         };
-        write_settings(&format!("--model-draft '{}'", draft.display()))?;
+        // `--media-path` needs the user's answer; the engine here ignores it.
+        write_settings(&format!(
+            "--model-draft '{}' --media-path media",
+            draft.display()
+        ))?;
+        let presets = root.join("config").join("presets.json");
+        let preset = serde_json::json!({ "default_id": null, "presets": [{
+            "id": PRESET, "name": "Fixture", "model_path": model.to_string_lossy(),
+            "host": "127.0.0.1", "port": 8080, "created_at": 0,
+        }]});
+        std::fs::write(&presets, preset.to_string())
+            .map_err(|e| format!("cannot write presets.json: {e}"))?;
         let data_root = DataRoot::Fixed {
             config: root.join("config"),
             local_data: root.join("local"),
@@ -676,6 +688,8 @@ mod scenario {
             .events()
             .iter()
             .any(|e| matches!(e, IonEvent::ServerReady(_)));
+        let answered =
+            std::fs::read_to_string(&presets).map_err(|e| format!("cannot read presets.json: {e}"));
         // The running server keeps the draft it was started with, whatever
         // Settings name now, and the projector its environment names.
         let settings_changed = write_settings("");
@@ -707,6 +721,13 @@ mod scenario {
             ready_after.as_secs_f64()
         );
         settings_changed?;
+        let answered = answered?;
+        if !answered.contains("--media-path=") {
+            return Err(format!(
+                "the confirmed start did not keep its answer with the preset: {answered}"
+            ));
+        }
+        println!("lifecycle: the confirmed start kept its answer with the preset");
         for (what, delete) in ["draft model", "projector"].into_iter().zip(deletes) {
             match delete {
                 Err(error) if error.to_string().contains("ion's server is running it") => {
@@ -860,6 +881,9 @@ mod scenario {
         Ok(())
     }
 
+    /// The saved setup the scenario starts.
+    const PRESET: &str = "fixture";
+
     /// One start while `gate` refuses at attach, after the spawn. The refusal
     /// must leave `get_server_state`'s bytes unchanged, every preparation note
     /// it pushed must carry one allocated `server_id` with `id` null, and no
@@ -889,6 +913,12 @@ mod scenario {
             }
         }
         let after = state_bytes()?;
+        let kept = list_presets(state.clone());
+        let kept = runtime.block_on(kept).map_err(|e| e.to_string())?;
+        let kept = serde_json::to_string(&kept).map_err(|e| e.to_string())?;
+        if kept.contains("options_confirmed") {
+            return Err(format!("a refused start kept an answer: {kept}"));
+        }
         if after != before {
             return Err(format!(
                 "get_server_state changed across the refused start:\n  before {before}\n  after  {after}"
@@ -934,9 +964,11 @@ mod scenario {
         Ok(server_id)
     }
 
-    /// One `start_server` call on a free loopback port, retried once with a
-    /// new port when another process takes the port first. A refusal by this
-    /// computer's machine launch policy is an environment failure.
+    /// One start on a free loopback port, retried once with a new port when
+    /// another process takes the port first. Settings turn on an option that
+    /// needs the user's answer, and the preset has none, so each start asks
+    /// before it is confirmed. A refusal by this computer's machine launch
+    /// policy is an environment failure.
     fn start(
         runtime: &tokio::runtime::Runtime,
         state: &AppState,
@@ -947,14 +979,20 @@ mod scenario {
         loop {
             let port = free_port()?;
             let config = server_config(model, port)?;
-            let started: IonResult<StartStatus> = runtime.block_on(start_server(
-                state.clone(),
-                sink.clone(),
-                config,
-                None,
-                None,
-            ));
-            match started {
+            let begin = |confirmed| -> IonResult<StartStatus> {
+                runtime.block_on(start_server(
+                    state.clone(),
+                    sink.clone(),
+                    config.clone(),
+                    confirmed,
+                    Some(PRESET.into()),
+                ))
+            };
+            match begin(None) {
+                Ok(StartStatus::ConfirmOptions(_)) => {}
+                other => return Err(format!("the start did not ask first: {other:?}")),
+            }
+            match begin(Some(true)) {
                 Ok(StartStatus::Refused { decision })
                     if decision.headline.starts_with(MACHINE_POLICY) =>
                 {

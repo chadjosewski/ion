@@ -15,6 +15,7 @@ import {
 import { Tabs } from "../components/ui/Tabs";
 import { FullText } from "../components/ui/FullText";
 import { lastLauncherRefusal } from "../lib/launchPolicy";
+import { isConfirmation, optionsQuestion } from "../lib/bindGuard";
 import { conflictKind } from "../lib/conflictKind";
 import { formatError, ionErrorDetail } from "../lib/errorText";
 import { changedExtensions } from "../lib/extensionChanges";
@@ -578,7 +579,9 @@ export function Settings() {
     setRebindNote(null);
     try {
       const saved = await api.setDefaultPreset(st.defaultPresetId);
-      setRebindNote(saved.note);
+      setRebindNote(isConfirmation(saved)
+        ? `Not re-bound: the default preset turns on ${[...new Set((optionsQuestion(saved)?.options ?? []).map((o) => o.option))].join(", ")}, and nobody has confirmed that. Choose it on Home, press Start and confirm once, then choose Re-bind to default again.`
+        : saved.note);
       setAgent(await api.getAutostartStatus());
     } catch (e) {
       setError(formatError(e, "ion could not complete this Settings action. Try again."));

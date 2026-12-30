@@ -415,6 +415,7 @@ fn status(installed: bool, id: Option<&str>) -> AutostartStatus {
         recovery: false,
         failed_exit_code: None,
         problem: None,
+        unconfirmed_options: Vec::new(),
     }
 }
 
@@ -562,6 +563,7 @@ fn a_record_without_a_job_is_cleared_before_the_delete_without_asking() {
 fn problem(problem: AutostartProblem) -> AutostartStatus {
     AutostartStatus {
         problem: Some(problem),
+        unconfirmed_options: Vec::new(),
         ..status(false, Some("a"))
     }
 }
@@ -720,6 +722,13 @@ fn a_re_bind_is_checked_before_the_scheduler_is_reached() {
     remote.host = "0.0.0.0".into();
     let error = check_rebind(&root, &remote, |_| panic!("asked launch policy")).unwrap_err();
     assert!(error.detail().contains("no confirmation for this host"));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut tools = preset("b");
+        tools.extra_args = Some("--tools get_datetime".into());
+        let error = check_rebind(&root, &tools, |_| panic!("asked launch policy")).unwrap_err();
+        assert!(error.detail().contains("turns on --tools"));
+    }
     let refusal = || Decision::refuse("The model is not allowed.").blocking_save();
     let error = check_rebind(&root, &preset("b"), |_| Ok(Some(refusal()))).unwrap_err();
     assert!(error

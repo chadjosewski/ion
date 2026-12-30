@@ -181,13 +181,39 @@ export interface ServerConfig extends LlamaOptions {
   port: number;
 }
 
+/** One option of a launch with which a model or a client can act on this computer. */
+export interface TurnedOnOption {
+  /** "--tools". */
+  option: string;
+  /** Its value on one line; null for an option without one, and for one whose value may hold keys. */
+  value: string | null;
+  /** Where it is set: "Extra arguments in Settings". */
+  place: string;
+  /** What it allows, as one sentence. */
+  allows: string;
+}
+
+/** What ion asks before a launch with such options. ion's backend remembers what it asked:
+ *  `confirmed` answers that. */
+export interface OptionsQuestion {
+  /** Whether the same question is about network access on `host` too. */
+  network: boolean;
+  host: string;
+  options: TurnedOnOption[];
+}
+
+/** A start or a save that waits on the user. */
+export type ConfirmStatus =
+  | { status: "confirm_nonloopback" }
+  | ({ status: "confirm_options" } & OptionsQuestion);
+
 export type StartStatus =
   | { status: "started"; server_id: number }
-  | { status: "confirm_nonloopback" }
+  | ConfirmStatus
   | { status: "refused"; decision: Decision };
 export type PresetWriteResult =
   | Preset
-  | { status: "confirm_nonloopback" }
+  | ConfirmStatus
   | { status: "refused"; decision: Decision };
 
 /** Launch policy extension values: extension id, then key. */
@@ -259,6 +285,11 @@ export interface LaunchCheck extends Decision {
   applied?: AppliedProposal[];
   /** The launch the providers decided on, secrets redacted; absent with no providers. */
   launch?: LaunchRecord;
+  /** What a start would ask about first; absent when it would not ask about options. */
+  question?: OptionsQuestion;
+  /** Whether the question asked last about this launch held all of `question`, so that a confirmed
+   *  start asks nothing more; absent for no. */
+  question_answered?: boolean;
 }
 
 /** The sign-in task's server ion recognises (Windows only). No process id
@@ -729,6 +760,8 @@ export interface ExtraArgsCheck {
   /** Set when Start splits it into other words than at whitespace alone, as ion did before
    *  quotes counted: a value saved back then may mean something else now. */
   resplit: Resplit | null;
+  /** The options among them ion asks about before a start; absent when there are none. */
+  allows?: string[];
 }
 
 export interface Resplit {
@@ -813,6 +846,9 @@ export interface AutostartStatus {
   /** Scheduled task: the task under ion's name is not the one ion registered, or ion's record says
    *  installed but no task is registered. `installed` is false then. */
   problem?: "not_ions" | "missing" | null;
+  /** The bound preset's options that nobody has confirmed, so the next sign-in start is refused;
+   *  absent when there are none. */
+  unconfirmed_options?: string[];
 }
 
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */
@@ -1001,8 +1037,9 @@ export const api = {
   deletePreset: (id: string, autostart?: AutostartAnswer) =>
     invoke<PresetRemoval>("delete_preset", autostart ? { id, autostart } : { id }),
 
+  /** `confirm_options`: the preset turns on options nobody has confirmed, so nothing was saved. */
   setDefaultPreset: (id: string | null) =>
-    invoke<{ rebound: boolean; note: string | null }>("set_default_preset", { id }),
+    invoke<{ rebound: boolean; note: string | null } | ConfirmStatus>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
   /** A Save writes the fields `settings` changed from the copy its `revision` names, and drops

@@ -536,3 +536,34 @@ it("drops the refusal, not the unit's failure, when its log can no longer be rea
   expect(autostartSection().textContent).toContain(FAILED);
   expect(pageError()).toBeNull();
 });
+
+it("says which options keep the bound preset from starting at sign-in, once, and what to do", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, failed_exit_code: 4, unconfirmed_options: ["--tools", "--path"] });
+  await act(async () => { root.render(<Settings />); });
+
+  const note = container.querySelector("[data-autostart-unconfirmed]");
+  expect(note?.textContent).toBe('ion does not start "New" at sign-in: it turns on --tools, --path, and nobody has confirmed that. Choose it on Home, press Start and confirm once.');
+  expect(container.textContent).not.toContain("exit code 4");
+});
+
+it("says a run ion refused for its preset (exit 4) is refused again, not that the next sign-in serves", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, failed_exit_code: 4 });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.querySelector("[data-autostart-unconfirmed]")).toBeNull();
+  expect(container.textContent).toContain("ion refused the last auto-start run before it started (exit code 4)");
+  expect(container.textContent).not.toContain("until your next sign-in");
+});
+
+it("does not re-bind to a default whose options nobody has confirmed, and says how to confirm", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_id: "old", bound_preset_name: "Old" });
+  const options = [{ option: "--tools", value: "all", place: "Extra arguments in Settings", allows: "Example." }];
+  const set = vi.spyOn(api, "setDefaultPreset").mockResolvedValue({ status: "confirm_options", network: false, host: "127.0.0.1", options });
+  await act(async () => { root.render(<Settings />); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => { Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Re-bind to default")!.click(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+  expect(set).toHaveBeenCalledWith("new");
+  expect(container.textContent).toContain("Not re-bound: the default preset turns on --tools, and nobody has confirmed that.");
+});

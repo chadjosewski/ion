@@ -379,6 +379,9 @@ pub(crate) enum RefusalStage {
     Admission,
     /// The final command failed ion's key check.
     KeyCheck,
+    /// The final command turns on options that nobody confirmed
+    /// (`option_guard`).
+    Options,
     /// A lifecycle provider refused while the engine was prepared or
     /// started.
     Start,

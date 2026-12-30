@@ -24,6 +24,7 @@ fn request(purpose: Purpose, model: &Path, picture: Option<&Path>) -> Request {
         config,
         purpose,
         replacing: None,
+        confirmed: Default::default(),
     }
 }
 

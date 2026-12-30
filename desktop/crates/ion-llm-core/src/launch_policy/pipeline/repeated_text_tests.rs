@@ -48,6 +48,7 @@ fn request(purpose: Purpose, on: bool) -> Request {
         config,
         purpose,
         replacing: None,
+        confirmed: Default::default(),
     }
 }
 

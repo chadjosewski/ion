@@ -9,6 +9,9 @@ import { SectionCard } from "./SectionCard";
 /** The launcher's exit code for a launch refused before start (SDD-01 FR-16): by a launch policy, or
  *  again at every launch while a policy stop stands. */
 const EXIT_REFUSED = 6;
+/** The launcher's exit code for a preset ion refuses to start as it is: network access or options nobody
+ *  confirmed, or a key ion does not allow (SDD-01 FR-16). */
+const EXIT_PRESET_REFUSED = 4;
 /** The launcher's exit code for a run a launch policy extension stopped (SDD-01 FR-16). */
 const EXIT_POLICY_STOP = 7;
 
@@ -65,6 +68,7 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
     agent?.installed && agent.unit && isFailing(agent.unit)
       ? describeFailure(agent, agent.unit, launcherRefusal)
       : null;
+  const unconfirmed = agent?.installed && agent.unconfirmed_options?.length ? unconfirmedNote(agent, presets, agent.unconfirmed_options) : null;
   // The last install's refusal or note, or Stop's. It shows even when the status could not be read.
   const installAnswer = (
     <>
@@ -173,7 +177,12 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
               </FullText>
             </div>
           )}
-          {lastRunFailed(agent) && (
+          {unconfirmed !== null && (
+            <div role="alert" data-autostart-unconfirmed className={`${ORANGE_NOTE} mb-2 short:mb-1.5`}>
+              <FullText lines={3} text={unconfirmed} />
+            </div>
+          )}
+          {lastRunFailed(agent) && !(unconfirmed !== null && agent.failed_exit_code === EXIT_PRESET_REFUSED) && (
             <div className={ROSE_NOTE}>
               <FullText lines={2} text={failedRunNote(agent.failed_exit_code!)} />
             </div>
@@ -288,6 +297,13 @@ function mismatch(agent: AutostartStatus, presets: Preset[], preset: Preset): st
     : `Auto-start is bound to "${name}" but the default preset is now "${preset.name}".`;
 }
 
+/** Why the bound preset does not start at sign-in, and how to put that right: once, as the answer is
+ *  kept with the preset. */
+function unconfirmedNote(agent: AutostartStatus, presets: Preset[], options: string[]): string {
+  return `ion does not start "${boundName(agent, presets)}" at sign-in: it turns on ${options.join(", ")}, and nobody has confirmed that. `
+    + "Choose it on Home, press Start and confirm once.";
+}
+
 /** What a failed scheduled-task or LaunchAgent run means for the next sign-in. A launch a launch policy
  *  refused or stopped is no failure that a sign-in clears: the launcher refuses it again until the policy
  *  allows it, the stop is acknowledged or the configuration changes. */
@@ -297,6 +313,9 @@ function failedRunNote(code: number): string {
   }
   if (code === EXIT_REFUSED) {
     return `A launch policy refused the last auto-start run before it started (exit code ${code}). Sign-in launches are refused the same way while the policy refuses this preset or a policy stop stands; Fit check on Home shows what the policy allows, and ion's log records why.`;
+  }
+  if (code === EXIT_PRESET_REFUSED) {
+    return `ion refused the last auto-start run before it started (exit code ${code}), and refuses it at sign-in too until the preset is put right. Start it on Home to see what it needs; ion's log records why.`;
   }
   return `The last auto-start run failed (exit code ${code}) and the server stays stopped until your next sign-in. ion's log records why.`;
 }

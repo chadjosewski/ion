@@ -491,6 +491,10 @@ pub struct AutostartStatus {
     pub failed_exit_code: Option<i32>,
     /// Scheduled task: why auto-start needs the user; `installed` is false then.
     pub problem: Option<AutostartProblem>,
+    /// The bound preset's options that nobody has confirmed, so the next
+    /// sign-in start is refused. Filled in by the auto-start commands.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_options: Vec<String>,
 }
 
 /// A scheduled task that does not fit ion's record. ion changes neither.
@@ -2435,6 +2439,10 @@ pub struct ExtraArgsCheck {
     /// Set when Start splits it into other words than at whitespace alone,
     /// as ion split extra arguments before quotes counted.
     pub resplit: Option<Resplit>,
+    /// The options among them with which a model or a client can act on this
+    /// computer (`option_guard`), so ion asks before a start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allows: Vec<String>,
 }
 
 /// The words of a value that splits otherwise since quotes count.
@@ -2451,8 +2459,14 @@ pub struct Resplit {
 /// typed and what was saved, so a value that worked before quotes were
 /// honoured (bare JSON) is flagged before a launch fails, and a saved one
 /// that splits otherwise now is pointed out.
-pub fn check_extra_args(value: String) -> ExtraArgsCheck {
-    extra_args_check(&value)
+pub async fn check_extra_args(state: AppState, value: String) -> IonResult<ExtraArgsCheck> {
+    blocking(move || {
+        Ok(ExtraArgsCheck {
+            allows: crate::option_guard::turned_on_by(&state.data_root, &value),
+            ..extra_args_check(&value)
+        })
+    })
+    .await
 }
 
 /// How a start reads the allowed web pages in Settings (`check_web_pages`).
@@ -2486,11 +2500,12 @@ fn extra_args_check(value: &str) -> ExtraArgsCheck {
     match extra_args_words(value) {
         Err(why) => ExtraArgsCheck {
             problem: Some(why),
-            resplit: None,
+            ..Default::default()
         },
         Ok(_) => ExtraArgsCheck {
             problem: None,
             resplit: resplit(value).map(|(now, before)| Resplit { now, before }),
+            allows: Vec::new(),
         },
     }
 }
@@ -2500,7 +2515,7 @@ fn extra_args_check(value: &str) -> ExtraArgsCheck {
 fn extra_args_check(value: &str) -> ExtraArgsCheck {
     ExtraArgsCheck {
         problem: crate::engine::mlx_options::words(value).err(),
-        resplit: None,
+        ..Default::default()
     }
 }
 
@@ -2562,10 +2577,26 @@ fn recovery_for(root: &DataRoot, installed: bool) -> bool {
 async fn with_recovery(root: &DataRoot, mut status: AutostartStatus) -> AutostartStatus {
     let root = root.clone();
     let installed = status.installed;
-    status.recovery = blocking(move || Ok(recovery_for(&root, installed)))
-        .await
-        .unwrap_or(false);
+    let bound = status.bound_preset_id.clone().filter(|_| installed);
+    (status.recovery, status.unconfirmed_options) = blocking(move || {
+        let options = bound.map(|id| unconfirmed_options(&root, &id));
+        Ok((recovery_for(&root, installed), options.unwrap_or_default()))
+    })
+    .await
+    .unwrap_or_default();
     status
+}
+
+/// The options of the setup `id` without the answer; empty also when ion
+/// cannot tell.
+fn unconfirmed_options(root: &DataRoot, id: &str) -> Vec<String> {
+    let preset = presets::list_presets_readonly(root)
+        .ok()
+        .and_then(|store| store.presets.into_iter().find(|preset| preset.id == id));
+    preset
+        .and_then(|preset| crate::option_guard::unanswered(root, &preset).ok()?)
+        .map(|needs| needs.names())
+        .unwrap_or_default()
 }
 
 /// `outcome` with `recovery` filled in on the status it carries.
@@ -2646,7 +2677,7 @@ pub async fn install_autostart(
     // Every platform applies the persisted bind confirmation before writing or
     // registering an auto-start job. Every launcher repeats it at sign-in.
     let root = state.data_root.clone();
-    let config = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(move || {
+    let config = tokio::time::timeout(crate::commands::server::PREPARE_TIMEOUT, blocking(move || {
         let store = presets::list_presets_readonly(&root)?;
         let id = store.default_id.ok_or_else(|| IonError::not_found("There is no default preset. Set a default preset before installing auto-start.".into()))?;
         let preset = store.presets.into_iter().find(|preset| preset.id == id)
@@ -2654,7 +2685,7 @@ pub async fn install_autostart(
         let config = preset.server_config();
         crate::net::validate_preset_for_autostart(&root, &preset, &config)?;
         Ok(config)
-    })).await.map_err(|_| IonError::internal("The auto-start bind check timed out. Check that the presets file is accessible and try again.".into()))??;
+    })).await.map_err(|_| IonError::internal("The check of the auto-start preset timed out. Check that the presets file and the engine are accessible and try again.".into()))??;
     // Outside the timeout above: a check may take PREPARE_TIMEOUT plus PROVIDER_TIMEOUT.
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();
@@ -3238,6 +3269,7 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         recovery: false,
         failed_exit_code: None,
         problem: None,
+        unconfirmed_options: Vec::new(),
     })
 }
 
@@ -3398,6 +3430,64 @@ pub(crate) mod serving {
 
 #[cfg(test)]
 mod tests {
+    /// The auto-start status names what the bound setup still needs confirmed.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_status_names_the_bound_setups_unconfirmed_options() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("status-options");
+        let store = |answer: serde_json::Value| {
+            let store = serde_json::json!({ "default_id": null, "presets": [{
+                "id": "a", "name": "A", "model_path": "x", "host": "127.0.0.1", "port": 8080,
+                "created_at": 0, "extra_args": "--tools get_datetime", "options_confirmed": answer,
+            }]});
+            std::fs::create_dir_all(root.config_dir().unwrap()).unwrap();
+            let path = root.config_dir().unwrap().join("presets.json");
+            std::fs::write(path, store.to_string()).unwrap();
+        };
+        store(serde_json::Value::Null);
+        assert_eq!(super::unconfirmed_options(&root, "a"), ["--tools"]);
+        assert!(super::unconfirmed_options(&root, "gone").is_empty());
+        store(serde_json::json!({
+            "confirmed_at": "2026-01-02T03:04:05Z", "host": "127.0.0.1",
+            "grants": ["--tools=get_datetime", "--tools-runtime="],
+        }));
+        assert!(super::unconfirmed_options(&root, "a").is_empty());
+    }
+
+    /// An option that the setup switches off again needs no answer, and the
+    /// note beside Settings' own text reads it the same way.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn the_status_names_no_option_that_the_setup_switches_off() {
+        let (dir, root) = crate::paths::root_tests::temp_root("status-off");
+        let engine = crate::engine::llamacpp::plant_b12110(dir.path());
+        let config_dir = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let store = serde_json::json!({ "default_id": null, "presets": [{
+            "id": "a", "name": "A", "model_path": "x", "host": "127.0.0.1", "port": 8080,
+            "created_at": 0, "extra_args": "--metrics --no-agent",
+        }]});
+        std::fs::write(config_dir.join("presets.json"), store.to_string()).unwrap();
+        let settings = serde_json::json!({ "llama_server_path": engine, "extra_args": "--agent" });
+        std::fs::write(config_dir.join("settings.json"), settings.to_string()).unwrap();
+        assert!(super::unconfirmed_options(&root, "a").is_empty());
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        for (text, allows) in [
+            ("--agent --metrics", &["--agent"][..]),
+            ("--agent --metrics --no-agent", &[]),
+        ] {
+            let check = super::check_extra_args(state.clone(), text.into()).await;
+            let check = check.unwrap();
+            assert_eq!(
+                (check.problem, &*check.allows),
+                (
+                    None,
+                    &*allows.iter().map(|a| a.to_string()).collect::<Vec<_>>()
+                )
+            );
+        }
+    }
+
     #[test]
     fn a_refused_install_carries_its_decision() {
         let autostart = super::AutostartStatus {
@@ -3415,6 +3505,7 @@ mod tests {
             recovery: false,
             failed_exit_code: None,
             problem: None,
+            unconfirmed_options: Vec::new(),
         };
         let v = serde_json::to_value(super::refused_install(
             crate::launch_policy::Decision::refuse("No."),

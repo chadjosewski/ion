@@ -662,6 +662,7 @@ mod tests {
             config: config.clone(),
             purpose: Purpose::Start,
             replacing: None,
+            confirmed: Default::default(),
         };
         // Not about the deadline: a busy machine must not reach it.
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -700,6 +701,7 @@ mod tests {
             config,
             purpose: Purpose::Start,
             replacing: None,
+            confirmed: Default::default(),
         };
         // Not about the deadline: a busy machine must not reach it.
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -782,6 +784,7 @@ mod tests {
             config: config.clone(),
             purpose: Purpose::Start,
             replacing: None,
+            confirmed: Default::default(),
         };
         // Not about the deadline: a busy machine must not reach it.
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(60);

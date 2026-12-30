@@ -28,7 +28,9 @@ task from a development build binds it to that development executable.
    right-click the preset (or open its **⋯** menu) and choose **Set as
    auto-start default**. A non-loopback
    host needs explicit confirmation for its current value and engine
-   authentication before it can be used by autostart.
+   authentication before it can be used by autostart. So do options that act
+   on this computer; see [Setups that need an answer
+   first](#setups-that-need-an-answer-first).
 3. In **Settings → Auto-start on login**, choose **Install**. ion registers
    `ion Server (<username>)` for that user's sign-in, using the interactive
    user token and least privilege. It does not store an account password.
@@ -111,8 +113,8 @@ crashed server when **Settings → Auto-start on login → Restart the server
 after a crash** is on. The setting is off for a new install. It allows at most
 3 restarts, 60 seconds apart; the count resets after the server has run for
 600 seconds. The launcher never restarts after exit code 0, 2, 4, 5, 6 or 7
-(a normal stop, a missing preset or invalid arguments, a refused
-non-loopback binding, unconfirmed engine cleanup, a refusal before start or a
+(a normal stop, a missing preset or invalid arguments, a preset without the
+confirmation or key it needs, unconfirmed engine cleanup, a refusal before start or a
 stop by policy).
 
 A task installed by v0.1.0 still carries the scheduler's own restart setting
@@ -146,7 +148,7 @@ read that does not answer in time is logged and the run serves once, without
 restarts. **Stop task** during that read ends the launcher at once. A preset
 binding check that cannot finish within its 10 seconds, or cannot read
 Settings, exits 1, a failure the launcher may restart, rather than 4, the
-refused binding. Network paths must
+refusal of a preset without its confirmation. Network paths must
 be accessible to the signed-in account; ion does not establish NAS credentials
 or mount a share. Missing files produce a logged failure. The task XML does not
 restart the launcher; crash recovery is the launcher's own, described under
@@ -159,6 +161,43 @@ containment. An occupied endpoint refuses launch. A non-loopback preset whose
 current host lacks confirmation or effective authentication is refused. See
 [Windows serving](windows-serving.md) and [process lifecycle](windows-process-lifecycle.md)
 for the underlying contracts and evidence boundaries.
+
+### Setups that need an answer first
+
+Some engine options let a model or a client run programs, change files, reach
+other servers or open this computer to others: `--tools`, `--agent`,
+`--mcp-servers-config`, `--connect` and others, listed under [Options that act on
+this computer](configuration.md#options-that-act-on-this-computer). Nobody can
+answer a question at sign-in, so the launcher does not start a preset that turns
+one on without your saved answer. It exits with code 4 and ion's log says that
+nobody has confirmed the options, without their names or values.
+
+**After the update to the version that asks, this holds for the presets you
+already have.** If your auto-start preset uses such an option, it does not start
+at the next sign-in until you confirm once:
+
+1. **Settings → Auto-start on login** names the preset and the options, also
+   before the first sign-in that would fail.
+2. On Home, choose the preset and press **Start server**. The installer ended the
+   auto-start server, so nothing else is running then.
+3. Read the question and choose **Confirm start**. The answer stays with the
+   preset; you can stop the server again. When you have changes to save anyway,
+   **Confirm save** gives the same answer without a start.
+
+A later change of the preset, of Settings, of a `LLAMA_ARG_*` variable, of
+`config.ini` or of the file that `--mcp-servers-config` names needs a new answer
+when it allows more than you confirmed; any change of the host or of the MCP
+servers' file or JSON does too. **Install**, **Re-bind to default** and
+**Set as auto-start default** need the answer too; the last one asks for it.
+
+When the launcher cannot read the file that `--mcp-servers-config` names, or a
+llama.cpp `config.ini`, it exits with code 1, because the file can be on a drive
+that is not there yet; with **Restart the server after a crash** on, it tries
+again.
+
+What a launch policy extension adds is seen only at the launch. Settings cannot
+name it beforehand: such a preset is refused at sign-in until you confirm a
+start of it on Home.
 
 ## Status, stop and removal
 
@@ -265,7 +304,8 @@ A `Launch refused.` record names the check that refused the launch (`stage`),
 whether it names one launch policy extension as its source and the sources of the values
 involved, never the policy's own text or which extension. A refusal by the
 preset binding check, of the preset's picture file or for an occupied endpoint
-has its own message instead. The launch
+has its own message instead; one for unconfirmed options has its own message and
+a `Launch refused.` record with the stage `options`. The launch
 arguments record keeps a few reviewed option names, such as `--port` and
 `--ctx-size`, and each word's source, and writes every other word as
 `[redacted]`. ion's log never holds an API key, a token, a prompt,

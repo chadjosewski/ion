@@ -6,6 +6,7 @@ import { api, type EnvironmentInfo } from "../api/tauri";
 import { QUOTING_HINT } from "../components/ExtraArgsField";
 import { WEB_PAGES_HINT } from "../components/WebPagesField";
 import { useAppStore } from "../store/appStore";
+import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { Settings } from "./Settings";
 
 // Unrelated IPC reads stay pending while the Settings view renders.
@@ -239,4 +240,40 @@ it("holds an MLX saved value's resplit warning to its lines in Server defaults",
   const block = container.querySelector<HTMLElement>('[data-settings-section="defaults"] [data-field-block]')!;
   expect(block).not.toBeNull();
   expect(block.querySelector<HTMLElement>("[data-full-text]")?.title).toContain("[--alias] [a b]");
+});
+
+it("says beside Extra arguments what the options ion asks about mean, on the label's line, and keeps the hint", async () => {
+  vi.spyOn(api, "getSettings").mockResolvedValue({
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--tools all --path /srv", recommended_flags: false, allowed_web_pages: null, metrics: false,
+  });
+  const check = vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: null, allows: ["--tools", "--path"] });
+  const defaults = async () => {
+    await act(async () => { root.render(<Settings />); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    return container.querySelector<HTMLElement>('[data-settings-section="defaults"]')!;
+  };
+  const labelLine = (section: HTMLElement) =>
+    Array.from(section.querySelectorAll("label")).find((l) => l.textContent === "Extra arguments")!.parentElement!.textContent;
+  const hint = (section: HTMLElement) =>
+    Array.from(section.querySelectorAll<HTMLElement>("[data-full-text]")).filter((text) => text.title.startsWith("Split like a shell")).length;
+  let shown = await defaults();
+  expect(labelLine(shown)).toBe("Extra arguments--tools, --path let models or clients act on this computer, for every setup. "
+    + "ion asks once for each setup, and starts none at sign-in without that answer.");
+  expect(hint(shown)).toBe(1);
+
+  check.mockResolvedValue({ problem: null, resplit: null });
+  await act(async () => { root.unmount(); });
+  root = createRoot(container);
+  shown = await defaults();
+  expect(labelLine(shown)).toBe("Extra arguments");
+});
+
+it("says it in MLX's defaults too, and not beside a setup's own arguments", async () => {
+  vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: null, allows: ["--trust-remote-code"] });
+  for (const defaults of [true, false]) {
+    await act(async () => { root.render(<MlxOptionsFields key={String(defaults)} options={{ extra_args: "--trust-remote-code" }} onChange={() => {}} onValidity={() => {}} defaults={defaults} />); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(container.textContent!.includes("--trust-remote-code lets models or clients act on this computer, for every setup."), String(defaults)).toBe(defaults);
+  }
 });

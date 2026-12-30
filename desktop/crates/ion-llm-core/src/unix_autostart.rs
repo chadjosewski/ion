@@ -699,6 +699,7 @@ mod runtime {
                 .and_then(|native| launchd_last_exit(&native.details))
                 .and_then(crate::launcher::failed_exit_code),
             problem: None,
+            unconfirmed_options: Vec::new(),
         })
     }
 
@@ -1086,7 +1087,7 @@ mod runtime {
         let _mutation = MUTATION.lock().await;
         let root = state.data_root.clone();
         let preset = tokio::time::timeout(
-            Duration::from_secs(10),
+            crate::commands::server::PREPARE_TIMEOUT,
             blocking(move || {
                 let store = presets::list_presets_readonly(&root)?;
                 let id = store

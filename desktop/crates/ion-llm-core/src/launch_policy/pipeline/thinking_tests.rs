@@ -56,6 +56,7 @@ async fn an_extension_cannot_switch_thinking_behind_the_field() {
                 config,
                 purpose,
                 replacing: None,
+                confirmed: Default::default(),
             };
             let deadline = Instant::now() + Duration::from_secs(5);
             let decision = check_by(&ext, Arc::clone(&resolved), request, deadline).await;

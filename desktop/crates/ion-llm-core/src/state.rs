@@ -420,6 +420,8 @@ pub struct AppStateInner {
     pub(crate) data_root: DataRoot,
     /// The Settings copies this state served, which a save is compared with.
     pub(crate) settings_bases: std::sync::Mutex<crate::commands::settings::SettingsBases>,
+    /// The option questions asked last, which `confirmed` answers.
+    pub(crate) asked: crate::option_guard::Asked,
 }
 
 impl std::ops::Deref for AppState {
@@ -452,6 +454,7 @@ impl AppState {
             log_window_size: std::sync::Mutex::new(None),
             data_root,
             settings_bases: Default::default(),
+            asked: Default::default(),
         }))
     }
 
@@ -462,6 +465,15 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("the path wait is set before the state is shared")
             .path_wait = wait;
+        self
+    }
+
+    /// This state with `setup` and `sign_in` in place of this computer's, for
+    /// tests of `check_launch`. Call it before cloning.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(crate) fn with_checks(mut self, setup: Setup, sign_in: SignIn) -> Self {
+        let inner = Arc::get_mut(&mut self.0).expect("set before the state is shared");
+        (inner.setup, inner.sign_in) = (setup, sign_in);
         self
     }
 

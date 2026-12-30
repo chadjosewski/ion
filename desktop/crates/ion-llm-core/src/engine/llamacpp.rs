@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::launch::{
-    flatten, inherited_env, llama_config_candidates, router_child_notes, ArgGroup, EnvChange,
-    KeyPlan, ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
+    flatten, inherited_env, llama_config_files, router_child_notes, ArgGroup, EnvChange, KeyPlan,
+    ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
 };
 use super::option_grammar::{definition, OptionGrammar};
 use super::{origins, InferenceEngine, Readiness};
@@ -961,6 +961,13 @@ pub(crate) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog
     Ok(probe.catalog)
 }
 
+/// `bin`'s option list, read from its `--help` as for a launch (`probed`),
+/// whatever the switches in Settings say. It can run the engine, so call it
+/// on a blocking thread.
+pub(crate) fn option_list(bin: &Path) -> Option<Arc<OptionGrammar>> {
+    probed(bin).grammar
+}
+
 fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_grammar: bool) -> Probe {
     if !(settings.launch_reads_help(&config.host) || want_grammar) {
         return Probe::default();
@@ -1285,14 +1292,7 @@ impl InferenceEngine for LlamaCpp {
             .then(|| add_metrics(&mut groups, grammar.as_deref()))
             .flatten();
         let mut inherited = inherited_env(Self::KIND, env::vars_os());
-        let config_files: Vec<(PathBuf, bool)> =
-            llama_config_candidates(cfg!(windows), |name| env::var_os(name))
-                .into_iter()
-                .map(|path| {
-                    let present = path.is_file();
-                    (path, present)
-                })
-                .collect();
+        let config_files = llama_config_files();
         let pages_warning = limit_pages(
             &mut groups,
             config.port,
@@ -1571,6 +1571,20 @@ pub(crate) fn as_probed(bin: &Path, help: &str) {
     let known = (meta.modified().ok(), meta.len(), probe, None);
     let cache = FLAG_CACHE.get_or_init(Default::default);
     cache.lock().unwrap().insert(bin.to_path_buf(), known);
+}
+
+/// An engine file in `dir` that offers b12110's options and cannot run.
+#[cfg(test)]
+pub(crate) fn plant_b12110(dir: &Path) -> PathBuf {
+    let bin = dir.join("llama-server.exe");
+    fs::write(&bin, b"fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    as_probed(&bin, include_str!("fixtures/llama-server-help-b12110.txt"));
+    bin
 }
 
 #[cfg(test)]

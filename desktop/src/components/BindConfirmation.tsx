@@ -1,3 +1,4 @@
+import type { OptionsQuestion } from "../api/tauri";
 import { isLoopbackHost } from "../lib/bindGuard";
 import { formatEndpoint } from "../store/appStore";
 
@@ -12,27 +13,52 @@ export function NonLoopbackWarning({ host, isMlx = false }: { host: string; isMl
   );
 }
 
-/** What the confirmation asks, whole. */
-export function bindText(action: "start" | "save", host: string, port: number): string {
-  return `${action === "start" ? "Allow network access to the model? The server will listen on " : "Save a preset with network access? This preset will listen on "}${formatEndpoint(host, port)}. `
+/** The options a question names, each once: "--tools, --path". */
+function optionNames(question: OptionsQuestion): string {
+  return [...new Set(question.options.map((o) => o.option))].join(", ");
+}
+
+/** What a start or a save waits on, by name. `question` is null for network access alone. */
+function subject(host: string, port: number, question: OptionsQuestion | null): string {
+  const network = `network access (${formatEndpoint(host, port)})`;
+  if (question === null) return network;
+  return question.network ? `${optionNames(question)} and ${network}` : optionNames(question);
+}
+
+/** What the confirmation asks, whole. With `question` it is about the options that let a model or a
+ *  client act on this computer, and about network access too where the question says so: the options'
+ *  names first, as the panel's line cuts it short, then each on a line of its own, where it is set and
+ *  what it allows. The lines show in the whole text on focus. */
+export function bindText(action: "start" | "save", host: string, port: number, question: OptionsQuestion | null = null): string {
+  const listens = `${action === "start" ? "The server" : "This preset"} will listen on ${formatEndpoint(host, port)}. `
     + "Other machines may reach this endpoint where the network permits it. Requests require the engine API key.";
+  if (question === null) {
+    return `${action === "start" ? "Allow network access to the model?" : "Save a preset with network access?"} ${listens}`;
+  }
+  const names = `${optionNames(question)}${question.network ? " and network access" : ""}`;
+  const each = question.options.map((o) => `${o.option}${o.value === null ? "" : ` ${o.value}`} (${o.place}): ${o.allows}`);
+  return [
+    action === "start" ? `Allow ${names}?` : `Save a preset with ${names}?`,
+    ...each,
+    ...(question.network ? [`Network access: ${listens}`] : []),
+  ].join("\n");
 }
 
 /** Said in place of a save's confirmation when its answer came too late to ask on the row `row` it was
  *  made on: the preset `name` was not saved, why, and what to do. `asDefault`: Set as auto-start default. */
-export function bindNotSavedText(name: string, host: string, port: number, row: string, asDefault = false): string {
-  return `Not saved: saving "${name}" with network access (${formatEndpoint(host, port)}) needs your confirmation. `
+export function bindNotSavedText(name: string, host: string, port: number, question: OptionsQuestion | null, row: string, asDefault = false): string {
+  return `Not saved: saving "${name}" with ${subject(host, port, question)} needs your confirmation. `
     + `Select ${row} and ${asDefault ? "set it as the auto-start default" : "save it"} again.`;
 }
 
 /** The same for a Start of the row `row`. */
-export function bindNotStartedText(host: string, port: number, row: string): string {
-  return `Not started: starting ${row} with network access (${formatEndpoint(host, port)}) needs your confirmation. Select ${row} and start it again.`;
+export function bindNotStartedText(host: string, port: number, question: OptionsQuestion | null, row: string): string {
+  return `Not started: starting ${row} with ${subject(host, port, question)} needs your confirmation. Select ${row} and start it again.`;
 }
 
 /** The same for a Start of the previous configuration, once it is no longer on offer. */
-export function bindPreviousNotStartedText(host: string, port: number, model: string): string {
-  return `Not started: starting the previous configuration (${model}) with network access (${formatEndpoint(host, port)}) needs your confirmation. Select its row and start it there.`;
+export function bindPreviousNotStartedText(host: string, port: number, question: OptionsQuestion | null, model: string): string {
+  return `Not started: starting the previous configuration (${model}) with ${subject(host, port, question)} needs your confirmation. Select its row and start it there.`;
 }
 
 /** The confirmation's buttons, one line high: they sit beside its text (`bindText`) in the server

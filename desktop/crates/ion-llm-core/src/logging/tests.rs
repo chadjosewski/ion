@@ -321,6 +321,7 @@ fn refusals_carry_only_closed_cause_fields() {
             RefusalStage::MachinePolicy,
             RefusalStage::PolicyStop,
             RefusalStage::KeyCheck,
+            RefusalStage::Options,
         ] {
             launch_refused(Component::Launcher, None, "Launch refused.", stage, None);
         }
@@ -356,7 +357,8 @@ fn refusals_carry_only_closed_cause_fields() {
             json!("registration"),
             json!("machine_policy"),
             json!("policy_stop"),
-            json!("key_check")
+            json!("key_check"),
+            json!("options")
         ]
     );
     assert!(entries[2..]
