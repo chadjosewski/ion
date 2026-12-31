@@ -487,8 +487,9 @@ counts as turned on, so ion asks.
 
 **The question.** **Start server**, **Switch to this**, **Start the previous
 configuration** and saving a setup ask in the server panel, on the line where
-ion asks about network access. It names the options; point at it, or move to it
-with the Tab key, to read each one's value, where it is set and what it allows.
+ion asks about network access. It names the options, and then says what each one
+allows, with its value and where it is set. The line is cut when it is too long;
+point at it, or move to it with the Tab key, to read all of it.
 ion shows the value of `--mcp-servers-json` and the code of `--connect-code`
 neither in the question nor in the launch arguments, and does not write them to
 its own log. With `--connect`, llama-server itself writes the code to its output,
