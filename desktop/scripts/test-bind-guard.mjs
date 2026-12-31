@@ -76,8 +76,8 @@ for (const action of ["start", "save"]) {
   assert.match(html, new RegExp(`^<button type="button"[^>]*>Confirm ${action}</button><button type="button"[^>]*>Cancel</button>$`));
   assert.match(renderToStaticMarkup(createElement(BindActions, { action, busy: true, onConfirm() {}, onCancel() {} })), /^<button type="button" disabled=""[^>]*>Confirm [a-z]+<\/button><button type="button" disabled=""/);
 }
-// With options, their names come first, and network access joins the same question when it needs one.
+// With options, their names come first, then what each allows before its value and place, and network access joins the same question when it needs one.
 const question = { network: true, host: "0.0.0.0", options: [...options, { option: "--connect", value: null, place: "the variable LLAMA_ARG_CONNECT", allows: "Second." }] };
-assert.match(bindText("start", "0.0.0.0", 18081, question), /^Allow --tools, --connect and network access\?\n--tools read_file \(Extra arguments in Settings\): Example\.\n--connect \(the variable LLAMA_ARG_CONNECT\): Second\.\nNetwork access: The server will listen on 0\.0\.0\.0:18081\. /);
+assert.match(bindText("start", "0.0.0.0", 18081, question), /^Allow --tools, --connect and network access\?\nExample: --tools read_file \(Extra arguments in Settings\)\nSecond: --connect \(the variable LLAMA_ARG_CONNECT\)\nNetwork access: The server will listen on 0\.0\.0\.0:18081\. /);
 assert.doesNotMatch(bindText("save", "127.0.0.1", 18081, { ...question, network: false }), /network|18081/i);
 console.log("Bind guard checks passed: strict loopback cases, additive IPC confirmation defaults, and warning/confirmation rendering.");
