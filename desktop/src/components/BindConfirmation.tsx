@@ -37,7 +37,7 @@ export function bindText(action: "start" | "save", host: string, port: number, q
     return `${action === "start" ? "Allow network access to the model?" : "Save a preset with network access?"} ${listens}`;
   }
   const names = `${optionNames(question)}${question.network ? " and network access" : ""}`;
-  const each = question.options.map((o) => `${o.allows.replace(/\.$/, "")}: ${o.option}${o.value === null ? "" : ` ${o.value}`} (${o.place})`);
+  const each = question.options.map((o) => `${o.allows.replace(/\.$/, "")}: ${o.option}${o.value === null ? "" : ` ${o.value}`} (${o.place}).`);
   return [
     action === "start" ? `Allow ${names}?` : `Save a preset with ${names}?`,
     ...each,

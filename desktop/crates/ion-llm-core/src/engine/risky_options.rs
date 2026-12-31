@@ -458,7 +458,7 @@ impl State {
                 add(
                     runtime,
                     Some(shown(&runtime.value)),
-                    "The tools run there, or in a running container or on a computer reached over SSH if a request names one."
+                    "The tools run in the place this option names, or in a running container or on a computer reached over SSH if a request names one."
                         .into(),
                 );
             }
@@ -1158,6 +1158,10 @@ mod tests {
         assert!(elsewhere.options[0]
             .allows
             .ends_with("read files where --tools-runtime says."));
+        // The question shows the value after the sentence.
+        assert!(elsewhere.options[1]
+            .allows
+            .starts_with("The tools run in the place this option names, or "));
         assert!(elsewhere.options[1]
             .allows
             .ends_with("if a request names one."));

@@ -106,7 +106,7 @@ const press = (label: string) => settle(() => {
   found.click();
 });
 const notice = (id: string) => container.querySelector(`[data-notice="${id}"]`)?.textContent ?? null;
-const ASKED = "Allow --tools?\nThe model can read files on this computer: --tools read_file (Extra arguments of this setup)";
+const ASKED = "Allow --tools?\nThe model can read files on this computer: --tools read_file (Extra arguments of this setup).";
 
 describe("a Start", () => {
   it("asks once with the options, their places and what they allow, and then starts", async () => {
@@ -126,8 +126,8 @@ describe("a Start", () => {
     await show({ card: { ...FIRST, config: { ...cfg, host: "0.0.0.0" } } });
     await press("Start server");
     expect(notice("bind")).toBe(
-      "Allow --tools, --mcp-servers-json and network access?\nThe model can read files on this computer: --tools read_file (Extra arguments of this setup)\n"
-      + "Starts the programs its JSON names: --mcp-servers-json (Extra arguments in Settings)\n"
+      "Allow --tools, --mcp-servers-json and network access?\nThe model can read files on this computer: --tools read_file (Extra arguments of this setup).\n"
+      + "Starts the programs its JSON names: --mcp-servers-json (Extra arguments in Settings).\n"
       + "Network access: The server will listen on 0.0.0.0:8080. Other machines may reach this endpoint where the network permits it. Requests require the engine API key.",
     );
     await press("Confirm start");

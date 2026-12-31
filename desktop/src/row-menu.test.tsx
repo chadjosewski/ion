@@ -290,7 +290,7 @@ it("asks before renaming a preset with options that act on this computer, naming
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
   await flush();
-  expect(row("setup:p1").textContent).toContain("Save a preset with --tools?\nExample: --tools all (Extra arguments in Settings)");
+  expect(row("setup:p1").textContent).toContain("Save a preset with --tools?\nExample: --tools all (Extra arguments in Settings).");
 });
 
 it("sets a model as the auto-start default from its menu through the panel's own path", async () => {
