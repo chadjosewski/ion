@@ -122,13 +122,16 @@ pub struct ServerBinary {
     /// Binaries passed over on the way, as "<binary>: <reason>", e.g. a
     /// build in a world-writable folder.
     pub skipped: Vec<String>,
+    /// What ion's engines folder holds that cannot be used as it is, as
+    /// "<path>: <reason>". Setting such a path in Settings is no way out.
+    pub unusable: Vec<String>,
 }
 
-/// "<path> (<source>)", then any skipped binaries.
+/// "<path> (<source>)", then what cannot be used and any skipped binaries.
 impl fmt::Display for ServerBinary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.path.display(), self.source.label())?;
-        for note in &self.skipped {
+        for note in self.unusable.iter().chain(&self.skipped) {
             write!(f, "; skipped {note}")?;
         }
         Ok(())
@@ -236,6 +239,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
             path,
             source: ServerSource::Settings,
             skipped: Vec::new(),
+            unusable: Vec::new(),
         });
     }
 
@@ -246,14 +250,14 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
         }
         None => EnginesFolder::default(),
     };
-    let unusable = engines.unusable.len();
-    let mut skipped = engines.unusable;
-    skipped.extend(engines.passed_over);
+    let unusable = engines.unusable;
+    let mut skipped = engines.passed_over;
     if let Some((path, build)) = engines.found {
         return Ok(ServerBinary {
             path,
             source: ServerSource::Engines { build },
             skipped,
+            unusable,
         });
     }
     #[cfg(not(windows))]
@@ -264,6 +268,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                     path,
                     source: ServerSource::LlamaManager,
                     skipped,
+                    unusable,
                 });
             }
         }
@@ -281,6 +286,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                 path,
                 source: ServerSource::LocalBin,
                 skipped,
+                unusable,
             });
         }
     }
@@ -289,6 +295,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
             path,
             source: ServerSource::Path,
             skipped,
+            unusable,
         });
     }
     if let Some(home) = &search.home {
@@ -297,6 +304,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                 path,
                 source: ServerSource::HomeBuild,
                 skipped,
+                unusable,
             });
         }
     }
@@ -321,14 +329,13 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
          %LOCALAPPDATA%\\com.ion-llm.app\\engines\\llama.cpp\\b{PINNED_BUILD}-win-cuda-13.4-x64, \
          or set the executable path in Settings."
     );
-    let (unusable, passed_over) = skipped.split_at(unusable);
     if !unusable.is_empty() {
         msg.push_str(&format!(" Not usable: {}.", unusable.join("; ")));
     }
-    if !passed_over.is_empty() {
+    if !skipped.is_empty() {
         msg.push_str(&format!(
             " Passed over: {}. To use one of them anyway, set its path in Settings.",
-            passed_over.join("; ")
+            skipped.join("; ")
         ));
     }
     Err(IonError::dependency(msg))
@@ -448,16 +455,23 @@ fn installed_engine(local: &Path) -> EnginesFolder {
     } in builds
     {
         if let Some(path) = too_deep {
+            // The archives for other graphics cards have the same top folder.
+            let cuda = path.with_file_name("libggml-cuda.so").is_file();
+            let why = if cuda {
+                " With the CUDA libraries in another folder it would run without the graphics \
+                 cards."
+            } else {
+                ""
+            };
             let target = if build_folder(&folder).is_some() {
                 folder
-            } else if build == PINNED_BUILD {
+            } else if cuda && build == PINNED_BUILD {
                 documented.clone()
             } else {
                 format!("b{build}")
             };
             result.unusable.push(format!(
-                "{}: it was unpacked one folder too deep. With the CUDA libraries in another \
-                 folder it would run without the graphics cards. Unpack its files again with \
+                "{}: it was unpacked one folder too deep.{why} Unpack its files again with \
                  tar --strip-components=1 into {}",
                 path.display(),
                 root.join(target).display()
@@ -921,8 +935,19 @@ fn launch_notes(binary: &ServerBinary) -> Vec<String> {
     let mut notes = vec![format!("llama-server: {binary}")];
     if let ServerSource::Engines { build } = binary.source {
         if build != PINNED_BUILD {
-            notes.push(format!("warning: the pinned b{PINNED_BUILD} engine is unavailable; using the installed b{build} folder. Run Doctor to verify this build."));
+            // Only Doctor on Windows compares the build with the pinned one.
+            let verify = if cfg!(windows) {
+                " Run Doctor to verify this build."
+            } else {
+                ""
+            };
+            notes.push(format!("warning: the pinned b{PINNED_BUILD} engine is unavailable; using the installed b{build} folder.{verify}"));
         }
+    }
+    if !binary.unusable.is_empty() {
+        notes.push(
+            "warning: ion could not use what is noted above about its engines folder.".into(),
+        );
     }
     if !binary.skipped.is_empty() {
         notes.push(
@@ -2973,6 +2998,7 @@ mod tests {
             skipped: vec![
                 "/h/Llama-Manager/Linux-AMD/build/bin/llama-server: /h is world-writable".into(),
             ],
+            unusable: Vec::new(),
         };
         let notes = launch_notes(&picked);
         assert_eq!(notes.len(), 2);
@@ -2987,6 +3013,7 @@ mod tests {
         assert!(notes[1].starts_with("warning: "), "{}", notes[1]);
         let clean = ServerBinary {
             skipped: Vec::new(),
+            unusable: Vec::new(),
             ..picked
         };
         assert_eq!(launch_notes(&clean).len(), 1);
@@ -3271,8 +3298,9 @@ mod tests {
         search.path_var = Some(env::join_paths([&bin]).unwrap());
         let found = resolve_in(None, &search).unwrap();
         assert_eq!(found.source, ServerSource::Path);
-        assert_eq!(found.skipped.len(), 1, "{found}");
-        assert!(found.skipped[0].starts_with(&format!("{}: ", engines.display())));
+        assert!(found.skipped.is_empty(), "{found}");
+        assert_eq!(found.unusable.len(), 1, "{found}");
+        assert!(found.unusable[0].starts_with(&format!("{}: ", engines.display())));
     }
 
     #[test]
@@ -3516,24 +3544,36 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn an_engine_unpacked_one_folder_too_deep_is_named_and_not_used() {
-        for (wrong, target) in [
+        for (wrong, target, cuda) in [
             (
                 "b12110-ubuntu-cuda-13.4-x64/llama-b12110",
                 "b12110-ubuntu-cuda-13.4-x64",
+                true,
             ),
-            ("b12200-mine/llama-b12200", "b12200-mine"),
-            ("llama-b12110", "b12110-ubuntu-cuda-13.4-x64"),
+            ("b12200-mine/llama-b12200", "b12200-mine", true),
+            ("llama-b12110", "b12110-ubuntu-cuda-13.4-x64", true),
             (
                 "llama-b12110-bin-ubuntu-cuda-13.4-x64/llama-b12110",
                 "b12110-ubuntu-cuda-13.4-x64",
+                true,
             ),
-            ("llama-b12200", "b12200"),
+            ("llama-b12200", "b12200", true),
+            // The Vulkan archive has the same top folder.
+            ("llama-b12110", "b12110", false),
+            (
+                "llama-b12110-bin-ubuntu-vulkan-x64/llama-b12110",
+                "b12110",
+                false,
+            ),
         ] {
             let dir = TempDir::new("engines-too-deep");
             let mut search = search_from(&dir.path().join("home"));
             let engines = engines_of(&search);
             let nested = engines.join(wrong).join(SERVER_EXE);
             plant(&nested);
+            if cuda {
+                write_file(&nested.with_file_name("libggml-cuda.so"), 1);
+            }
             let advice = format!(
                 "Unpack its files again with tar --strip-components=1 into {}",
                 engines.join(target).display()
@@ -3547,6 +3587,7 @@ mod tests {
                 "{text}"
             );
             assert!(text.contains(&format!("{advice}.")), "{text}");
+            assert_eq!(text.contains("the CUDA libraries"), cuda, "{text}");
             assert!(!text.contains("To use one of them anyway"), "{text}");
 
             // Another engine is used, and the note stays.
@@ -3555,14 +3596,21 @@ mod tests {
             search.path_var = Some(env::join_paths([&bin]).unwrap());
             let found = resolve_in(None, &search).unwrap();
             assert_eq!(found.source, ServerSource::Path);
-            assert_eq!(found.skipped.len(), 1, "{found}");
-            assert!(found.skipped[0].ends_with(&advice), "{found}");
+            assert_eq!(found.unusable.len(), 1, "{found}");
+            assert!(found.unusable[0].ends_with(&advice), "{found}");
+            let notes = launch_notes(&found);
+            assert!(notes[0].contains(&advice), "{notes:?}");
+            assert!(notes[1].contains("could not use"), "{notes:?}");
+            assert!(
+                notes.iter().all(|note| !note.contains("set its path")),
+                "{notes:?}"
+            );
 
             // So it does beside an older build in the engines folder.
             plant(&engines.join("b8702").join(SERVER_EXE));
             let found = resolve_in(None, &search).unwrap();
             assert_eq!(found.source, ServerSource::Engines { build: 8702 });
-            assert_eq!(found.skipped.len(), 1, "{found}");
+            assert_eq!(found.unusable.len(), 1, "{found}");
 
             // Once the files are in the right place, what is left of the
             // first try is not mentioned.
@@ -3570,7 +3618,7 @@ mod tests {
             plant(&right);
             let found = resolve_in(None, &search).unwrap();
             assert_eq!(found.path, right);
-            assert!(found.skipped.is_empty(), "{found}");
+            assert!(found.unusable.is_empty(), "{found}");
         }
     }
 
@@ -4234,10 +4282,10 @@ mod tests {
                 (found.source, &found.path),
                 (ServerSource::LocalBin, &local)
             );
-            assert_eq!(found.skipped.len(), 1, "{found}");
+            assert_eq!(found.unusable.len(), 1, "{found}");
             assert!(
-                found.skipped[0].starts_with(&format!("{}: ", engines.display()))
-                    && found.skipped[0].contains("Permission denied"),
+                found.unusable[0].starts_with(&format!("{}: ", engines.display()))
+                    && found.unusable[0].contains("Permission denied"),
                 "{found}"
             );
         }
