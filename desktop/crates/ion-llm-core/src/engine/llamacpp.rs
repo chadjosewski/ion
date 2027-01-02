@@ -85,8 +85,7 @@ const LLAMA_MANAGER_BUILDS: [&str; 2] = ["Linux-AMD/build/bin", "Linux-AMD/llama
 pub enum ServerSource {
     /// The path set in Settings.
     Settings,
-    /// A versioned installation under ion's local engines folder (Windows and
-    /// Linux).
+    /// A versioned installation under ion's local engines folder.
     Engines { build: u32 },
     /// A legacy build tree: Linux-AMD/build/bin or the older
     /// Linux-AMD/llama.cpp/build/bin.
@@ -138,12 +137,12 @@ impl fmt::Display for ServerBinary {
 
 /// Resolve the llama-server binary, in this order:
 /// 1. the Settings path, which must be an executable file (an error if not);
-/// 2. On Windows and Linux, engines/llama.cpp in ion's local data folder,
-///    pinned build first, otherwise the highest numbered build;
-/// 3. Except on Windows, the legacy build trees, Linux-AMD/build/bin then the
+/// 2. engines/llama.cpp in ion's local data folder, pinned build first,
+///    otherwise the highest numbered build;
+/// 3. On Linux, the legacy build trees, Linux-AMD/build/bin then the
 ///    older Linux-AMD/llama.cpp/build/bin, in the folders above the executable
 ///    and the working directory;
-/// 4. Except on Windows, ~/.local/bin, unless PATH names it;
+/// 4. On Linux, ~/.local/bin, unless PATH names it;
 /// 5. PATH;
 /// 6. ~/llama.cpp/build/bin.
 ///
@@ -167,8 +166,7 @@ pub fn find_llama_server(root: &DataRoot, configured: Option<&str>) -> Option<Pa
 /// What the search looks at, so tests can point it at temp folders.
 struct SearchEnv {
     home: Option<PathBuf>,
-    /// ion's local data folder, whose engines folder is searched. None on
-    /// macOS, which has no such folder for llama.cpp.
+    /// ion's local data folder, whose engines folder is searched.
     local_data: Option<PathBuf>,
     #[cfg_attr(windows, allow(dead_code))]
     exe: Option<PathBuf>,
@@ -181,11 +179,7 @@ impl SearchEnv {
     fn current(root: &DataRoot) -> Self {
         Self {
             home: dirs::home_dir(),
-            local_data: if cfg!(target_os = "macos") {
-                None
-            } else {
-                root.local_data_dir().ok()
-            },
+            local_data: root.local_data_dir().ok(),
             exe: env::current_exe().ok(),
             cwd: env::current_dir().ok(),
             path_var: env::var_os("PATH"),
@@ -318,7 +312,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
         "llama-server not found. Build it as docs/install.md describes, or set its path in \
          Settings.",
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     msg.push_str(&ready_made_files(search.local_data.as_deref()));
     #[cfg(windows)]
     let mut msg = format!(
@@ -342,7 +336,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
 
 /// Where the ready-made files for NVIDIA cards go, for the text that says no
 /// llama-server was found.
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 fn ready_made_files(local: Option<&Path>) -> String {
     let folder = local
         .unwrap_or(Path::new("~/.local/share/com.ion-llm.app"))
@@ -3239,7 +3233,7 @@ mod tests {
     }
 
     #[test]
-    fn the_search_uses_the_data_folder_in_use_except_on_macos() {
+    fn the_search_uses_the_data_folder_in_use() {
         let dir = TempDir::new("engines-data-root");
         let local = dir.path().join("moved");
         let root = DataRoot::Fixed {
@@ -3251,13 +3245,7 @@ mod tests {
             .join(PIN_FOLDER)
             .join(SERVER_EXE);
         plant(&binary);
-        let searched = SearchEnv::current(&root).local_data;
-        if cfg!(target_os = "macos") {
-            assert_eq!(searched, None);
-        } else {
-            assert_eq!(searched, Some(local));
-            assert_eq!(resolve_llama_server(&root, None).unwrap().path, binary);
-        }
+        assert_eq!(resolve_llama_server(&root, None).unwrap().path, binary);
     }
 
     /// A file where the engines folder should be cannot be read as one.
@@ -3586,7 +3574,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     #[test]
     fn not_found_names_the_ready_made_files_and_the_folder_in_use() {
         let dir = TempDir::new("engines-not-found");
