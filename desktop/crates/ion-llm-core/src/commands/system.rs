@@ -1,8 +1,11 @@
 use serde::Serialize;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
@@ -17,8 +20,9 @@ pub use nvidia::GpuInfo;
 
 #[derive(Debug, Serialize)]
 pub struct HardwareInfo {
-    /// Individually detected NVIDIA cards on Windows or DRM cards on Linux.
-    /// Empty on macOS (unified Apple memory) and names-only probe fallbacks.
+    /// NVIDIA cards as nvidia-smi reports them, in its order, then on Linux the other DRM cards.
+    /// `index` is nvidia-smi's number or the DRM card's. Empty on macOS (unified Apple memory)
+    /// and for Windows' names-only fallback.
     pub gpus: Vec<GpuInfo>,
     /// Full CPU / SoC brand string.
     pub cpu_name: String,
@@ -29,7 +33,7 @@ pub struct HardwareInfo {
     pub os_version: String,
     pub memory_bandwidth: Option<String>,
     pub gpu_name: Option<String>,
-    /// Dedicated VRAM (all NVIDIA cards on Windows; primary DRM GPU on Linux).
+    /// Dedicated VRAM: all NVIDIA cards, or on Linux the primary DRM GPU when one reports its own.
     pub gpu_memory_bytes: Option<u64>,
     /// GPU-addressable system memory (amdgpu mem_info_gtt_total).
     pub gpu_gtt_bytes: Option<u64>,
@@ -287,20 +291,21 @@ fn platform_details(_sys: &System) -> PlatformDetails {
 
     let (os_name, os_version) = read_os_release();
     let detected = read_drm_gpus();
-    let gpu = primary_drm_gpu(&detected).cloned().unwrap_or_default();
-    let gpus = detected.iter().map(DrmGpu::inventory_entry).collect();
+    let nvidia = nvidia::cached(false);
+    let gpus = linux_inventory(&detected, &nvidia.gpus);
+    let gpu = linux_gpu_memory(&detected, &nvidia);
     let probe = vulkan_probe();
     let devices = match probe.as_ref() {
         VulkanProbe::Devices(devices) => devices.as_slice(),
         _ => &[],
     };
-    let gpu_name = gpu_summary(&detected).or_else(|| {
+    let gpu_name = gpu_summary(&gpus).or_else(|| {
         devices
             .iter()
             .find(|device| !device.is_software() && !device.name.is_empty())
             .map(|device| device.name.clone())
     });
-    let vendors: Vec<u32> = detected.iter().map(|gpu| gpu.vendor).collect();
+    let vendors = linux_vendors(&detected, &nvidia.gpus);
     let gpu_notice = linux_gpu_notice(&vendors, devices).map(str::to_owned);
 
     // Strix Halo (Ryzen AI Max) is the unified-memory part ion targets on Linux.
@@ -344,6 +349,10 @@ fn read_os_release() -> (String, String) {
             .unwrap_or_else(|| "Unknown".into()),
     )
 }
+
+/// NVIDIA's PCI vendor id.
+#[cfg(any(target_os = "linux", test))]
+const NVIDIA_VENDOR: u32 = 0x10de;
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Default)]
@@ -393,17 +402,70 @@ fn primary_drm_gpu(gpus: &[DrmGpu]) -> Option<&DrmGpu> {
     })
 }
 
+/// Every card once: nvidia-smi's rows first, which carry memory, driver and capability, then the
+/// DRM cards it does not list. The two are matched by PCI address. An NVIDIA card whose driver
+/// does not answer stays listed by its DRM entry.
 #[cfg(any(target_os = "linux", test))]
-fn gpu_summary(gpus: &[DrmGpu]) -> Option<String> {
-    let names: Vec<&str> = gpus.iter().filter_map(|gpu| gpu.name.as_deref()).collect();
-    let first = *names.first()?;
-    Some(
-        if names.len() > 1 && names.iter().all(|name| *name == first) {
-            format!("{} × {first}", names.len())
-        } else {
-            names.join(" + ")
-        },
-    )
+fn linux_inventory(detected: &[DrmGpu], nvidia: &[GpuInfo]) -> Vec<GpuInfo> {
+    let known: Vec<_> = nvidia
+        .iter()
+        .filter_map(|gpu| nvidia::pci_address(&gpu.pci_bus_id))
+        .collect();
+    let others = detected.iter().filter(|gpu| {
+        nvidia::pci_address(&gpu.pci_bus_id).is_none_or(|address| !known.contains(&address))
+    });
+    nvidia
+        .iter()
+        .cloned()
+        .chain(others.map(DrmGpu::inventory_entry))
+        .collect()
+}
+
+/// The PCI vendors of all cards. WSL2 has no DRM card for an NVIDIA GPU; nvidia-smi alone
+/// names it there.
+#[cfg(any(target_os = "linux", test))]
+fn linux_vendors(detected: &[DrmGpu], nvidia: &[GpuInfo]) -> Vec<u32> {
+    let listed = detected.iter().map(|gpu| gpu.vendor);
+    listed
+        .chain((!nvidia.is_empty()).then_some(NVIDIA_VENDOR))
+        .collect()
+}
+
+/// The GPU whose memory the report's totals give: the primary DRM card when a card's driver
+/// reports its memory there (amdgpu), else the NVIDIA cards together, whose memory is not taken
+/// for a part of RAM.
+#[cfg(any(target_os = "linux", test))]
+fn linux_gpu_memory(detected: &[DrmGpu], nvidia: &nvidia::NvidiaProbe) -> DrmGpu {
+    let primary = primary_drm_gpu(detected).cloned().unwrap_or_default();
+    if primary.vram_bytes.is_some() || nvidia.gpus.is_empty() {
+        return primary;
+    }
+    DrmGpu {
+        vendor: NVIDIA_VENDOR,
+        vram_bytes: nvidia.memory_total_bytes(),
+        integrated: Some(false),
+        ..DrmGpu::default()
+    }
+}
+
+/// The cards' names, equal ones counted: "2 × NVIDIA GeForce RTX 5070 Ti + Intel GPU".
+#[cfg(any(target_os = "linux", test))]
+fn gpu_summary(gpus: &[GpuInfo]) -> Option<String> {
+    let mut names: Vec<(&str, usize)> = Vec::new();
+    for gpu in gpus {
+        match names.iter_mut().find(|(name, _)| *name == gpu.name) {
+            Some((_, count)) => *count += 1,
+            None => names.push((&gpu.name, 1)),
+        }
+    }
+    let parts: Vec<String> = names
+        .into_iter()
+        .map(|(name, count)| match count {
+            1 => name.to_owned(),
+            _ => format!("{count} × {name}"),
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" + "))
 }
 
 /// What the status bar and Doctor say on a Linux host whose GPUs ion does not support.
@@ -417,7 +479,6 @@ pub(crate) const LINUX_NVIDIA_NOTICE: &str =
 #[cfg(any(target_os = "linux", test))]
 fn linux_gpu_notice(drm_vendors: &[u32], vulkan: &[vulkan::VulkanDevice]) -> Option<&'static str> {
     const AMD: u32 = 0x1002;
-    const NVIDIA: u32 = 0x10de;
     let vendors: Vec<u32> = drm_vendors
         .iter()
         .copied()
@@ -428,7 +489,7 @@ fn linux_gpu_notice(drm_vendors: &[u32], vulkan: &[vulkan::VulkanDevice]) -> Opt
                 .filter_map(|device| device.vendor_id),
         )
         .collect();
-    (vendors.contains(&NVIDIA) && !vendors.contains(&AMD)).then_some(LINUX_NVIDIA_NOTICE)
+    (vendors.contains(&NVIDIA_VENDOR) && !vendors.contains(&AMD)).then_some(LINUX_NVIDIA_NOTICE)
 }
 
 /// Read every DRM card once. Connector and render-node entries are not GPUs,
@@ -447,7 +508,6 @@ fn read_drm_gpus() -> Vec<DrmGpu> {
 
 #[cfg(any(target_os = "linux", test))]
 fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) -> Vec<DrmGpu> {
-    use std::collections::BTreeSet;
     use std::fs;
     use std::path::PathBuf;
 
@@ -667,11 +727,46 @@ pub(crate) mod vulkan {
 // Bounded diagnostic helper commands
 // ========================================================================
 
+/// Helper programs that did not end when they were killed. Linux keeps a process that waits for a
+/// broken driver (nvidia-smi, vulkaninfo) until the driver answers, which may be never.
+static STUCK: Mutex<BTreeSet<OsString>> = Mutex::new(BTreeSet::new());
+
+/// How long a killed helper may take to end before the caller goes on without it.
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
+/// Wait for a killed helper, but no longer than `grace`. After that a thread of its own waits for
+/// it, and `run_with_timeout` does not start the program again until it has ended.
+fn reap(mut child: Child, program: OsString, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        let stuck = || STUCK.lock().unwrap_or_else(|error| error.into_inner());
+        stuck().insert(program.clone());
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            stuck().remove(&program);
+        });
+        return;
+    }
+}
+
 /// Run a helper command with stdin closed and its output captured. It is
-/// killed once `timeout` passes, which gives Ok(None). Blocking.
+/// killed once `timeout` passes, which gives Ok(None), as does a program whose
+/// last run is still stuck. Blocking.
 pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     use std::io::Read;
 
+    let program = cmd.get_program().to_owned();
+    if STUCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&program)
+    {
+        return Ok(None);
+    }
     crate::process::hide_console(cmd);
 
     // Both pipes are read while waiting, so a chatty child cannot fill one and stall.
@@ -702,12 +797,12 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Resu
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();
-                let _ = child.wait();
+                reap(child, program, KILL_GRACE);
                 return Ok(None);
             }
             Err(e) => {
                 let _ = child.kill();
-                let _ = child.wait();
+                reap(child, program, KILL_GRACE);
                 return Err(e);
             }
         }
@@ -1006,7 +1101,8 @@ mod tests {
             primary.vram_used_bytes,
         );
         assert_eq!((figures.total_gb, figures.used_gb), (32, 4));
-        assert!(gpu_summary(&gpus).unwrap().contains("NVIDIA GPU"));
+        let listed = linux_inventory(&gpus, &[]);
+        assert!(gpu_summary(&listed).unwrap().contains("NVIDIA GPU"));
         // Each card keeps its PCI vendor; with an AMD card present there is no notice.
         assert_eq!(
             gpus.iter().map(|gpu| gpu.vendor).collect::<Vec<_>>(),
@@ -1018,6 +1114,90 @@ mod tests {
             linux_gpu_notice(&vendors[1..], &[]),
             Some(LINUX_NVIDIA_NOTICE)
         );
+    }
+
+    fn drm(index: u32, vendor: u32, address: &str, name: &str) -> DrmGpu {
+        DrmGpu {
+            index,
+            vendor,
+            pci_bus_id: address.into(),
+            name: Some(name.into()),
+            ..DrmGpu::default()
+        }
+    }
+
+    fn two_nvidia_cards() -> nvidia::NvidiaProbe {
+        let text = "0, NVIDIA GeForce RTX 5070 Ti, GPU-a, 00000000:02:00.0, 621.47, 16303, 0, 12.0, 15995\n\
+                    1, NVIDIA GeForce RTX 5070 Ti, GPU-b, 00000000:04:00.0, 621.47, 16303, 3609, 12.0, 12387\n";
+        nvidia::NvidiaProbe {
+            gpus: nvidia::parse_csv(text).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn linux_lists_an_nvidia_card_once_with_nvidia_smis_figures() {
+        let probe = two_nvidia_cards();
+        // The kernel numbers the cards another way round than nvidia-smi.
+        let detected = [
+            drm(0, 0x8086, "0000:00:02.0", "Intel GPU"),
+            drm(1, 0x10de, "0000:04:00.0", "NVIDIA GPU"),
+            drm(2, 0x10de, "0000:02:00.0", "NVIDIA GPU"),
+        ];
+        let gpus = linux_inventory(&detected, &probe.gpus);
+        assert_eq!(gpus[..2], probe.gpus[..]);
+        assert_eq!(gpus.len(), 3);
+        assert_eq!(gpus[2].name, "Intel GPU");
+        assert_eq!(
+            gpu_summary(&gpus).unwrap(),
+            "2 × NVIDIA GeForce RTX 5070 Ti + Intel GPU"
+        );
+        // WSL2 has no DRM card at all.
+        assert_eq!(linux_inventory(&[], &probe.gpus), probe.gpus);
+        assert_eq!(linux_vendors(&[], &probe.gpus), [0x10de]);
+        assert_eq!(linux_vendors(&detected[..1], &[]), [0x8086]);
+        // A card whose driver does not answer keeps its name from the kernel's list.
+        let gpus = linux_inventory(&detected, &probe.gpus[..1]);
+        assert_eq!(
+            gpus.iter().map(|gpu| gpu.name.as_str()).collect::<Vec<_>>(),
+            ["NVIDIA GeForce RTX 5070 Ti", "Intel GPU", "NVIDIA GPU"]
+        );
+        // Without a PCI address nothing is taken for the same card.
+        let unplaced = [drm(0, 0x1002, "", "AMD GPU")];
+        assert_eq!(linux_inventory(&unplaced, &probe.gpus).len(), 3);
+    }
+
+    #[test]
+    fn linux_counts_nvidia_memory_as_graphics_memory_and_never_as_ram() {
+        let probe = two_nvidia_cards();
+        let ram = |gpu: &DrmGpu| {
+            memory_figures(
+                64 * GIB,
+                8 * GIB,
+                gpu.integrated,
+                gpu.vram_bytes,
+                gpu.vram_used_bytes,
+            )
+        };
+        let mut intel = drm(0, 0x8086, "0000:00:02.0", "Intel GPU");
+        intel.integrated = Some(true);
+        let gpu = linux_gpu_memory(&[intel], &probe);
+        assert_eq!(gpu.vram_bytes, Some(2 * 16303 * 1024 * 1024));
+        assert_eq!(gpu.integrated, Some(false));
+        assert_eq!(ram(&gpu).total_gb, 64);
+
+        // An AMD processor's graphics keep their share of RAM in the total.
+        let mut amd = drm(0, 0x1002, "0000:c4:00.0", "AMD GPU");
+        (amd.integrated, amd.vram_bytes) = (Some(true), Some(4 * GIB));
+        let gpu = linux_gpu_memory(&[amd], &probe);
+        assert_eq!(gpu.vendor, 0x1002);
+        assert_eq!(ram(&gpu).total_gb, 68);
+
+        // No card at all, and one that reports nothing.
+        let none = nvidia::NvidiaProbe::default();
+        assert_eq!(linux_gpu_memory(&[], &none).vram_bytes, None);
+        let silent = [drm(0, 0x10de, "0000:02:00.0", "NVIDIA GPU")];
+        assert_eq!(linux_gpu_memory(&silent, &none).integrated, None);
     }
 
     #[test]
@@ -1120,7 +1300,9 @@ mod tests {
         let gpus = read_drm_gpus_at(root.path(), &parse_summary(STRIX_HALO_SUMMARY));
         assert_eq!(gpus.iter().map(|gpu| gpu.index).collect::<Vec<_>>(), [1]);
         assert!(gpus[0].name.as_deref().unwrap().contains("8060S"));
-        assert!(!gpu_summary(&gpus).unwrap().contains("Unknown GPU"));
+        assert!(!gpu_summary(&linux_inventory(&gpus, &[]))
+            .unwrap()
+            .contains("Unknown GPU"));
     }
 
     #[cfg(unix)]
@@ -1255,6 +1437,42 @@ GPU1:
         let mut cmd = Command::new("ion-llm-test-no-such-binary");
         let err = run_with_timeout(&mut cmd, Duration::from_secs(1)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_outlives_its_kill_holds_nobody_up_and_is_not_started_twice() {
+        use crate::commands::models::test_dirs::TempDir;
+        let _forking = crate::commands::server::FORKS.blocking_read();
+        // A name of its own: other tests run /bin/sh at the same time.
+        let root = TempDir::new("stuck-helper");
+        let program = root.path().join("sh");
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+        // Stands for a process that a signal cannot end: it is simply not sent one.
+        let child = Command::new(&program)
+            .args(["-c", "exec sleep 2"])
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        reap(child, program.clone().into(), Duration::from_millis(50));
+        let again = || {
+            let mut cmd = Command::new(&program);
+            cmd.args(["-c", "echo ran"]);
+            run_with_timeout(&mut cmd, Duration::from_secs(10)).unwrap()
+        };
+        assert!(again().is_none(), "the first one still runs");
+        assert!(started.elapsed() < Duration::from_millis(1500));
+
+        // Once it has ended, the program is available again.
+        let output = loop {
+            if let Some(output) = again() {
+                break output;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(output.stdout, b"ran\n");
+        assert!(started.elapsed() >= Duration::from_millis(1500));
     }
 
     #[cfg(unix)]

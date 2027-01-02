@@ -313,7 +313,8 @@ Remove the environment, models and token separately if nothing else uses them.
 ion for Linux serves GGUF models with llama.cpp on AMD GPUs through Vulkan.
 NVIDIA GPUs are not supported on Linux yet: on a PC with an NVIDIA GPU and no
 AMD GPU, the status bar and Doctor's Hardware column say so. ion reads the
-GPU vendors from `/sys/class/drm` and from `vulkaninfo` (vulkan-tools).
+GPU vendors from `/sys/class/drm`, from `vulkaninfo` (vulkan-tools) and from
+`nvidia-smi`, which comes with NVIDIA's driver.
 The smoke tests ran the rpm on Fedora 45 (v0.1.0 and v0.2.0) and the deb on
 Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU; for v0.3.0 and v0.3.1 neither checklist was run. What was
 checked for v0.4.0 is in the release's `qualification.md`. On
