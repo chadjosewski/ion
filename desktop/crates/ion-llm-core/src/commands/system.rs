@@ -1,8 +1,11 @@
 use serde::Serialize;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
@@ -302,12 +305,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
             .find(|device| !device.is_software() && !device.name.is_empty())
             .map(|device| device.name.clone())
     });
-    // WSL2 has no DRM card for an NVIDIA GPU; nvidia-smi alone names it there.
-    let vendors: Vec<u32> = detected
-        .iter()
-        .map(|gpu| gpu.vendor)
-        .chain((!nvidia.gpus.is_empty()).then_some(NVIDIA_VENDOR))
-        .collect();
+    let vendors = linux_vendors(&detected, &nvidia.gpus);
     let gpu_notice = linux_gpu_notice(&vendors, devices).map(str::to_owned);
 
     // Strix Halo (Ryzen AI Max) is the unified-memory part ion targets on Linux.
@@ -423,9 +421,19 @@ fn linux_inventory(detected: &[DrmGpu], nvidia: &[GpuInfo]) -> Vec<GpuInfo> {
         .collect()
 }
 
+/// The PCI vendors of all cards. WSL2 has no DRM card for an NVIDIA GPU; nvidia-smi alone
+/// names it there.
+#[cfg(any(target_os = "linux", test))]
+fn linux_vendors(detected: &[DrmGpu], nvidia: &[GpuInfo]) -> Vec<u32> {
+    let listed = detected.iter().map(|gpu| gpu.vendor);
+    listed
+        .chain((!nvidia.is_empty()).then_some(NVIDIA_VENDOR))
+        .collect()
+}
+
 /// The GPU whose memory the report's totals give: the primary DRM card when a card's driver
-/// reports its memory there (amdgpu), else the NVIDIA cards together. These are never integrated,
-/// so they add nothing to RAM.
+/// reports its memory there (amdgpu), else the NVIDIA cards together, whose memory is not taken
+/// for a part of RAM.
 #[cfg(any(target_os = "linux", test))]
 fn linux_gpu_memory(detected: &[DrmGpu], nvidia: &nvidia::NvidiaProbe) -> DrmGpu {
     let primary = primary_drm_gpu(detected).cloned().unwrap_or_default();
@@ -500,7 +508,6 @@ fn read_drm_gpus() -> Vec<DrmGpu> {
 
 #[cfg(any(target_os = "linux", test))]
 fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) -> Vec<DrmGpu> {
-    use std::collections::BTreeSet;
     use std::fs;
     use std::path::PathBuf;
 
@@ -720,11 +727,46 @@ pub(crate) mod vulkan {
 // Bounded diagnostic helper commands
 // ========================================================================
 
+/// Helper programs that did not end when they were killed. Linux keeps a process that waits for a
+/// broken driver (nvidia-smi, vulkaninfo) until the driver answers, which may be never.
+static STUCK: Mutex<BTreeSet<OsString>> = Mutex::new(BTreeSet::new());
+
+/// How long a killed helper may take to end before the caller goes on without it.
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
+/// Wait for a killed helper, but no longer than `grace`. After that a thread of its own waits for
+/// it, and `run_with_timeout` does not start the program again until it has ended.
+fn reap(mut child: Child, program: OsString, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        let stuck = || STUCK.lock().unwrap_or_else(|error| error.into_inner());
+        stuck().insert(program.clone());
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            stuck().remove(&program);
+        });
+        return;
+    }
+}
+
 /// Run a helper command with stdin closed and its output captured. It is
-/// killed once `timeout` passes, which gives Ok(None). Blocking.
+/// killed once `timeout` passes, which gives Ok(None), as does a program whose
+/// last run is still stuck. Blocking.
 pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     use std::io::Read;
 
+    let program = cmd.get_program().to_owned();
+    if STUCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&program)
+    {
+        return Ok(None);
+    }
     crate::process::hide_console(cmd);
 
     // Both pipes are read while waiting, so a chatty child cannot fill one and stall.
@@ -755,12 +797,12 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Resu
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();
-                let _ = child.wait();
+                reap(child, program, KILL_GRACE);
                 return Ok(None);
             }
             Err(e) => {
                 let _ = child.kill();
-                let _ = child.wait();
+                reap(child, program, KILL_GRACE);
                 return Err(e);
             }
         }
@@ -1112,6 +1154,8 @@ mod tests {
         );
         // WSL2 has no DRM card at all.
         assert_eq!(linux_inventory(&[], &probe.gpus), probe.gpus);
+        assert_eq!(linux_vendors(&[], &probe.gpus), [0x10de]);
+        assert_eq!(linux_vendors(&detected[..1], &[]), [0x8086]);
         // A card whose driver does not answer keeps its name from the kernel's list.
         let gpus = linux_inventory(&detected, &probe.gpus[..1]);
         assert_eq!(
@@ -1393,6 +1437,42 @@ GPU1:
         let mut cmd = Command::new("ion-llm-test-no-such-binary");
         let err = run_with_timeout(&mut cmd, Duration::from_secs(1)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_outlives_its_kill_holds_nobody_up_and_is_not_started_twice() {
+        use crate::commands::models::test_dirs::TempDir;
+        let _forking = crate::commands::server::FORKS.blocking_read();
+        // A name of its own: other tests run /bin/sh at the same time.
+        let root = TempDir::new("stuck-helper");
+        let program = root.path().join("sh");
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+        // Stands for a process that a signal cannot end: it is simply not sent one.
+        let child = Command::new(&program)
+            .args(["-c", "exec sleep 2"])
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        reap(child, program.clone().into(), Duration::from_millis(50));
+        let again = || {
+            let mut cmd = Command::new(&program);
+            cmd.args(["-c", "echo ran"]);
+            run_with_timeout(&mut cmd, Duration::from_secs(10)).unwrap()
+        };
+        assert!(again().is_none(), "the first one still runs");
+        assert!(started.elapsed() < Duration::from_millis(1500));
+
+        // Once it has ended, the program is available again.
+        let output = loop {
+            if let Some(output) = again() {
+                break output;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(output.stdout, b"ran\n");
+        assert!(started.elapsed() >= Duration::from_millis(1500));
     }
 
     #[cfg(unix)]

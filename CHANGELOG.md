@@ -8,9 +8,15 @@ All notable changes to ion are recorded here. The format follows
 
 ### Added
 
-- On Linux, ion reads NVIDIA cards with `nvidia-smi` and lists each card with its
-  name, memory and driver, also in WSL2. Serving on NVIDIA cards is still not
+- On Linux, ion reads NVIDIA cards with `nvidia-smi`, also in WSL2: Doctor names
+  each model and gives the cards' memory. Serving on NVIDIA cards is still not
   supported on Linux.
+
+### Fixed
+
+- On Linux, a diagnostic program that hangs in a broken graphics driver no longer
+  stops ion's memory display and Doctor until ion is restarted.
+- One NVIDIA card that cannot report a value no longer hides the other cards.
 
 ## [0.4.0] - 2027-01-02
 

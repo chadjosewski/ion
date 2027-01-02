@@ -27,7 +27,7 @@ export interface GpuInfo {
 }
 
 export interface HardwareInfo {
-  /** NVIDIA cards on Windows or DRM cards on Linux; empty for Apple unified memory and names-only fallbacks. */
+  /** NVIDIA cards, on Linux followed by the other DRM cards; empty for Apple unified memory and names-only fallbacks. */
   gpus: GpuInfo[];
   cpu_name: string;
   platform_family: string;

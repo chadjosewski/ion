@@ -61,8 +61,10 @@ impl NvidiaProbe {
 
 fn available(value: &str) -> Option<&str> {
     let value = value.trim();
-    (!value.is_empty() && !matches!(value, "N/A" | "[N/A]" | "[Not Supported]" | "Not Supported"))
-        .then_some(value)
+    // nvidia-smi puts the reason for a missing value in brackets: [N/A], [GPU is lost],
+    // [Insufficient Permissions]. One such value must not cost the other cards their rows.
+    let reason = value.starts_with('[') && value.ends_with(']');
+    (!value.is_empty() && !reason && !matches!(value, "N/A" | "Not Supported")).then_some(value)
 }
 
 fn memory_bytes(value: &str) -> Result<Option<u64>, String> {
@@ -124,7 +126,11 @@ pub fn parse_csv(text: &str) -> Result<Vec<GpuInfo>, String> {
         if !indices.insert(index) {
             return Err(invalid("duplicate GPU index"));
         }
-        let name = available(&fields[1]).ok_or_else(|| invalid("missing GPU name"))?;
+        let name = match available(&fields[1]) {
+            Some(name) => name,
+            None if fields[1].is_empty() => return Err(invalid("missing GPU name")),
+            None => "NVIDIA GPU",
+        };
         let reported_total =
             memory_bytes(&fields[5]).map_err(|_| invalid("invalid total memory"))?;
         // A zero capacity is an unavailable measurement, not a usable GPU.
@@ -237,21 +243,29 @@ struct SmiRun {
     text: String,
 }
 
-/// The first of `LINUX_TOOLS` that exists decides; `run` starts one, and None means it timed out.
+/// The first of `LINUX_TOOLS` that starts decides; `run` starts one, and None means it timed out.
 /// Without a working tool the cards' names still come from /sys/class/drm.
 #[cfg(any(target_os = "linux", test))]
 fn detect_linux(run: impl Fn(&str) -> std::io::Result<Option<SmiRun>>) -> NvidiaProbe {
+    let mut refused = None;
     let found = LINUX_TOOLS.iter().find_map(|tool| match run(tool) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        result => Some(result),
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                refused.get_or_insert(error);
+            }
+            None
+        }
+        Ok(answer) => Some(answer),
     });
     let gpus = match found {
-        None => Err("nvidia-smi is not installed".to_string()),
-        Some(Err(error)) => Err(format!("nvidia-smi could not run: {error}")),
-        Some(Ok(None)) => Err("nvidia-smi did not answer in time".to_string()),
-        Some(Ok(Some(run))) if run.success => parse_csv(&run.text),
+        None => Err(match refused {
+            Some(error) => format!("nvidia-smi could not run: {error}"),
+            None => "nvidia-smi is not installed".to_string(),
+        }),
+        Some(None) => Err("nvidia-smi did not answer in time".to_string()),
+        Some(Some(run)) if run.success => parse_csv(&run.text),
         // It says on stdout why it cannot reach the driver.
-        Some(Ok(Some(run))) => Err(
+        Some(Some(run)) => Err(
             match run.text.lines().map(str::trim).find(|l| !l.is_empty()) {
                 Some(line) => format!("nvidia-smi failed: {line}"),
                 None => "nvidia-smi failed".to_string(),
@@ -584,6 +598,23 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_gives_reasons_for_its_values_leaves_the_other_cards_alone() {
+        let text = "0, [Unknown Error], [GPU is lost], 00000000:02:00.0, 621.47, [GPU is lost], \
+                    [Insufficient Permissions], [GPU is lost], [GPU is lost]\n\
+                    1, NVIDIA GeForce RTX 5070 Ti, GPU-b, 00000000:04:00.0, 621.47, 16303, 3609, 12.0, 12387\n";
+        let gpus = parse_csv(text).unwrap();
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(gpus[0].name, "NVIDIA GPU");
+        assert_eq!(gpus[0].uuid, "");
+        assert_eq!(gpus[0].memory_total_bytes, None);
+        assert_eq!(gpus[0].memory_used_bytes, None);
+        assert_eq!(gpus[0].memory_free_bytes, None);
+        assert_eq!(gpus[0].compute_capability, None);
+        assert_eq!(gpus[1].name, "NVIDIA GeForce RTX 5070 Ti");
+        assert_eq!(gpus[1].memory_free_bytes, Some(12387 * 1024 * 1024));
+    }
+
+    #[test]
     fn linux_takes_nvidia_smi_from_path_and_otherwise_from_wsls_folder() {
         let asked = std::cell::RefCell::new(Vec::new());
         let on_path = detect_linux(|tool| {
@@ -626,12 +657,18 @@ mod tests {
             "nvidia-smi returned no GPUs",
             "a run without cards is no answer"
         );
-        // A tool that is there and cannot run is not passed over for the next one.
-        let denied = error(&|tool| match tool {
+        // One that may not run leaves the next its turn, and is named when there is none.
+        let denied = |tool: &str| match tool {
             "nvidia-smi" => Err(std::io::ErrorKind::PermissionDenied.into()),
+            _ => missing(),
+        };
+        let reason = error(&denied);
+        assert!(reason.starts_with("nvidia-smi could not run: "), "{reason}");
+        let next = detect_linux(|tool| match tool {
+            "nvidia-smi" => denied(tool),
             _ => smi(true, TWO_GPUS),
         });
-        assert!(denied.starts_with("nvidia-smi could not run: "), "{denied}");
+        assert_eq!((next.gpus.len(), next.error), (2, None));
     }
 
     #[test]
