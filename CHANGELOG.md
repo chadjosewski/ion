@@ -6,6 +6,12 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On Linux, ion reads NVIDIA cards with `nvidia-smi` and lists each card with its
+  name, memory and driver, also in WSL2. Serving on NVIDIA cards is still not
+  supported on Linux.
+
 ## [0.4.0] - 2027-01-02
 
 This release lets clients send pictures to models that can look at them, brings
