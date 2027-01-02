@@ -17,8 +17,9 @@ pub use nvidia::GpuInfo;
 
 #[derive(Debug, Serialize)]
 pub struct HardwareInfo {
-    /// Individually detected NVIDIA cards on Windows or DRM cards on Linux.
-    /// Empty on macOS (unified Apple memory) and names-only probe fallbacks.
+    /// NVIDIA cards as nvidia-smi reports them, in its order, then on Linux the other DRM cards.
+    /// `index` is nvidia-smi's number or the DRM card's. Empty on macOS (unified Apple memory)
+    /// and for Windows' names-only fallback.
     pub gpus: Vec<GpuInfo>,
     /// Full CPU / SoC brand string.
     pub cpu_name: String,
@@ -29,7 +30,7 @@ pub struct HardwareInfo {
     pub os_version: String,
     pub memory_bandwidth: Option<String>,
     pub gpu_name: Option<String>,
-    /// Dedicated VRAM (all NVIDIA cards on Windows; primary DRM GPU on Linux).
+    /// Dedicated VRAM: all NVIDIA cards, or on Linux the primary DRM GPU when one reports its own.
     pub gpu_memory_bytes: Option<u64>,
     /// GPU-addressable system memory (amdgpu mem_info_gtt_total).
     pub gpu_gtt_bytes: Option<u64>,
@@ -287,20 +288,26 @@ fn platform_details(_sys: &System) -> PlatformDetails {
 
     let (os_name, os_version) = read_os_release();
     let detected = read_drm_gpus();
-    let gpu = primary_drm_gpu(&detected).cloned().unwrap_or_default();
-    let gpus = detected.iter().map(DrmGpu::inventory_entry).collect();
+    let nvidia = nvidia::cached(false);
+    let gpus = linux_inventory(&detected, &nvidia.gpus);
+    let gpu = linux_gpu_memory(&detected, &nvidia);
     let probe = vulkan_probe();
     let devices = match probe.as_ref() {
         VulkanProbe::Devices(devices) => devices.as_slice(),
         _ => &[],
     };
-    let gpu_name = gpu_summary(&detected).or_else(|| {
+    let gpu_name = gpu_summary(&gpus).or_else(|| {
         devices
             .iter()
             .find(|device| !device.is_software() && !device.name.is_empty())
             .map(|device| device.name.clone())
     });
-    let vendors: Vec<u32> = detected.iter().map(|gpu| gpu.vendor).collect();
+    // WSL2 has no DRM card for an NVIDIA GPU; nvidia-smi alone names it there.
+    let vendors: Vec<u32> = detected
+        .iter()
+        .map(|gpu| gpu.vendor)
+        .chain((!nvidia.gpus.is_empty()).then_some(NVIDIA_VENDOR))
+        .collect();
     let gpu_notice = linux_gpu_notice(&vendors, devices).map(str::to_owned);
 
     // Strix Halo (Ryzen AI Max) is the unified-memory part ion targets on Linux.
@@ -344,6 +351,10 @@ fn read_os_release() -> (String, String) {
             .unwrap_or_else(|| "Unknown".into()),
     )
 }
+
+/// NVIDIA's PCI vendor id.
+#[cfg(any(target_os = "linux", test))]
+const NVIDIA_VENDOR: u32 = 0x10de;
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Default)]
@@ -393,17 +404,60 @@ fn primary_drm_gpu(gpus: &[DrmGpu]) -> Option<&DrmGpu> {
     })
 }
 
+/// Every card once: nvidia-smi's rows first, which carry memory, driver and capability, then the
+/// DRM cards it does not list. The two are matched by PCI address. An NVIDIA card whose driver
+/// does not answer stays listed by its DRM entry.
 #[cfg(any(target_os = "linux", test))]
-fn gpu_summary(gpus: &[DrmGpu]) -> Option<String> {
-    let names: Vec<&str> = gpus.iter().filter_map(|gpu| gpu.name.as_deref()).collect();
-    let first = *names.first()?;
-    Some(
-        if names.len() > 1 && names.iter().all(|name| *name == first) {
-            format!("{} × {first}", names.len())
-        } else {
-            names.join(" + ")
-        },
-    )
+fn linux_inventory(detected: &[DrmGpu], nvidia: &[GpuInfo]) -> Vec<GpuInfo> {
+    let known: Vec<_> = nvidia
+        .iter()
+        .filter_map(|gpu| nvidia::pci_address(&gpu.pci_bus_id))
+        .collect();
+    let others = detected.iter().filter(|gpu| {
+        nvidia::pci_address(&gpu.pci_bus_id).is_none_or(|address| !known.contains(&address))
+    });
+    nvidia
+        .iter()
+        .cloned()
+        .chain(others.map(DrmGpu::inventory_entry))
+        .collect()
+}
+
+/// The GPU whose memory the report's totals give: the primary DRM card when a card's driver
+/// reports its memory there (amdgpu), else the NVIDIA cards together. These are never integrated,
+/// so they add nothing to RAM.
+#[cfg(any(target_os = "linux", test))]
+fn linux_gpu_memory(detected: &[DrmGpu], nvidia: &nvidia::NvidiaProbe) -> DrmGpu {
+    let primary = primary_drm_gpu(detected).cloned().unwrap_or_default();
+    if primary.vram_bytes.is_some() || nvidia.gpus.is_empty() {
+        return primary;
+    }
+    DrmGpu {
+        vendor: NVIDIA_VENDOR,
+        vram_bytes: nvidia.memory_total_bytes(),
+        integrated: Some(false),
+        ..DrmGpu::default()
+    }
+}
+
+/// The cards' names, equal ones counted: "2 × NVIDIA GeForce RTX 5070 Ti + Intel GPU".
+#[cfg(any(target_os = "linux", test))]
+fn gpu_summary(gpus: &[GpuInfo]) -> Option<String> {
+    let mut names: Vec<(&str, usize)> = Vec::new();
+    for gpu in gpus {
+        match names.iter_mut().find(|(name, _)| *name == gpu.name) {
+            Some((_, count)) => *count += 1,
+            None => names.push((&gpu.name, 1)),
+        }
+    }
+    let parts: Vec<String> = names
+        .into_iter()
+        .map(|(name, count)| match count {
+            1 => name.to_owned(),
+            _ => format!("{count} × {name}"),
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" + "))
 }
 
 /// What the status bar and Doctor say on a Linux host whose GPUs ion does not support.
@@ -417,7 +471,6 @@ pub(crate) const LINUX_NVIDIA_NOTICE: &str =
 #[cfg(any(target_os = "linux", test))]
 fn linux_gpu_notice(drm_vendors: &[u32], vulkan: &[vulkan::VulkanDevice]) -> Option<&'static str> {
     const AMD: u32 = 0x1002;
-    const NVIDIA: u32 = 0x10de;
     let vendors: Vec<u32> = drm_vendors
         .iter()
         .copied()
@@ -428,7 +481,7 @@ fn linux_gpu_notice(drm_vendors: &[u32], vulkan: &[vulkan::VulkanDevice]) -> Opt
                 .filter_map(|device| device.vendor_id),
         )
         .collect();
-    (vendors.contains(&NVIDIA) && !vendors.contains(&AMD)).then_some(LINUX_NVIDIA_NOTICE)
+    (vendors.contains(&NVIDIA_VENDOR) && !vendors.contains(&AMD)).then_some(LINUX_NVIDIA_NOTICE)
 }
 
 /// Read every DRM card once. Connector and render-node entries are not GPUs,
@@ -1006,7 +1059,8 @@ mod tests {
             primary.vram_used_bytes,
         );
         assert_eq!((figures.total_gb, figures.used_gb), (32, 4));
-        assert!(gpu_summary(&gpus).unwrap().contains("NVIDIA GPU"));
+        let listed = linux_inventory(&gpus, &[]);
+        assert!(gpu_summary(&listed).unwrap().contains("NVIDIA GPU"));
         // Each card keeps its PCI vendor; with an AMD card present there is no notice.
         assert_eq!(
             gpus.iter().map(|gpu| gpu.vendor).collect::<Vec<_>>(),
@@ -1018,6 +1072,88 @@ mod tests {
             linux_gpu_notice(&vendors[1..], &[]),
             Some(LINUX_NVIDIA_NOTICE)
         );
+    }
+
+    fn drm(index: u32, vendor: u32, address: &str, name: &str) -> DrmGpu {
+        DrmGpu {
+            index,
+            vendor,
+            pci_bus_id: address.into(),
+            name: Some(name.into()),
+            ..DrmGpu::default()
+        }
+    }
+
+    fn two_nvidia_cards() -> nvidia::NvidiaProbe {
+        let text = "0, NVIDIA GeForce RTX 5070 Ti, GPU-a, 00000000:02:00.0, 621.47, 16303, 0, 12.0, 15995\n\
+                    1, NVIDIA GeForce RTX 5070 Ti, GPU-b, 00000000:04:00.0, 621.47, 16303, 3609, 12.0, 12387\n";
+        nvidia::NvidiaProbe {
+            gpus: nvidia::parse_csv(text).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn linux_lists_an_nvidia_card_once_with_nvidia_smis_figures() {
+        let probe = two_nvidia_cards();
+        // The kernel numbers the cards another way round than nvidia-smi.
+        let detected = [
+            drm(0, 0x8086, "0000:00:02.0", "Intel GPU"),
+            drm(1, 0x10de, "0000:04:00.0", "NVIDIA GPU"),
+            drm(2, 0x10de, "0000:02:00.0", "NVIDIA GPU"),
+        ];
+        let gpus = linux_inventory(&detected, &probe.gpus);
+        assert_eq!(gpus[..2], probe.gpus[..]);
+        assert_eq!(gpus.len(), 3);
+        assert_eq!(gpus[2].name, "Intel GPU");
+        assert_eq!(
+            gpu_summary(&gpus).unwrap(),
+            "2 × NVIDIA GeForce RTX 5070 Ti + Intel GPU"
+        );
+        // WSL2 has no DRM card at all.
+        assert_eq!(linux_inventory(&[], &probe.gpus), probe.gpus);
+        // A card whose driver does not answer keeps its name from the kernel's list.
+        let gpus = linux_inventory(&detected, &probe.gpus[..1]);
+        assert_eq!(
+            gpus.iter().map(|gpu| gpu.name.as_str()).collect::<Vec<_>>(),
+            ["NVIDIA GeForce RTX 5070 Ti", "Intel GPU", "NVIDIA GPU"]
+        );
+        // Without a PCI address nothing is taken for the same card.
+        let unplaced = [drm(0, 0x1002, "", "AMD GPU")];
+        assert_eq!(linux_inventory(&unplaced, &probe.gpus).len(), 3);
+    }
+
+    #[test]
+    fn linux_counts_nvidia_memory_as_graphics_memory_and_never_as_ram() {
+        let probe = two_nvidia_cards();
+        let ram = |gpu: &DrmGpu| {
+            memory_figures(
+                64 * GIB,
+                8 * GIB,
+                gpu.integrated,
+                gpu.vram_bytes,
+                gpu.vram_used_bytes,
+            )
+        };
+        let mut intel = drm(0, 0x8086, "0000:00:02.0", "Intel GPU");
+        intel.integrated = Some(true);
+        let gpu = linux_gpu_memory(&[intel], &probe);
+        assert_eq!(gpu.vram_bytes, Some(2 * 16303 * 1024 * 1024));
+        assert_eq!(gpu.integrated, Some(false));
+        assert_eq!(ram(&gpu).total_gb, 64);
+
+        // An AMD processor's graphics keep their share of RAM in the total.
+        let mut amd = drm(0, 0x1002, "0000:c4:00.0", "AMD GPU");
+        (amd.integrated, amd.vram_bytes) = (Some(true), Some(4 * GIB));
+        let gpu = linux_gpu_memory(&[amd], &probe);
+        assert_eq!(gpu.vendor, 0x1002);
+        assert_eq!(ram(&gpu).total_gb, 68);
+
+        // No card at all, and one that reports nothing.
+        let none = nvidia::NvidiaProbe::default();
+        assert_eq!(linux_gpu_memory(&[], &none).vram_bytes, None);
+        let silent = [drm(0, 0x10de, "0000:02:00.0", "NVIDIA GPU")];
+        assert_eq!(linux_gpu_memory(&silent, &none).integrated, None);
     }
 
     #[test]
@@ -1120,7 +1256,9 @@ mod tests {
         let gpus = read_drm_gpus_at(root.path(), &parse_summary(STRIX_HALO_SUMMARY));
         assert_eq!(gpus.iter().map(|gpu| gpu.index).collect::<Vec<_>>(), [1]);
         assert!(gpus[0].name.as_deref().unwrap().contains("8060S"));
-        assert!(!gpu_summary(&gpus).unwrap().contains("Unknown GPU"));
+        assert!(!gpu_summary(&linux_inventory(&gpus, &[]))
+            .unwrap()
+            .contains("Unknown GPU"));
     }
 
     #[cfg(unix)]

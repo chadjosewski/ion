@@ -1,5 +1,5 @@
-//! NVIDIA inventory parsing is platform-neutral; only Windows runs the probes.
-//! CIM names adapters but never supplies memory capacity.
+//! NVIDIA inventory parsing is platform-neutral; Windows and Linux run nvidia-smi.
+//! CIM (Windows) names adapters but never supplies memory capacity.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -225,7 +225,70 @@ pub fn parse_cim(text: &str) -> Result<Vec<Adapter>, String> {
     Ok(adapters)
 }
 
-#[cfg(windows)]
+/// Where Linux has nvidia-smi: on PATH, or in the folder WSL2 shares with Windows, which a PATH
+/// without the login shell's additions leaves out.
+#[cfg(any(target_os = "linux", test))]
+const LINUX_TOOLS: [&str; 2] = ["nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"];
+
+/// What one nvidia-smi run gave: whether it succeeded, and its text.
+#[cfg(any(target_os = "linux", test))]
+struct SmiRun {
+    success: bool,
+    text: String,
+}
+
+/// The first of `LINUX_TOOLS` that exists decides; `run` starts one, and None means it timed out.
+/// Without a working tool the cards' names still come from /sys/class/drm.
+#[cfg(any(target_os = "linux", test))]
+fn detect_linux(run: impl Fn(&str) -> std::io::Result<Option<SmiRun>>) -> NvidiaProbe {
+    let found = LINUX_TOOLS.iter().find_map(|tool| match run(tool) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        result => Some(result),
+    });
+    let gpus = match found {
+        None => Err("nvidia-smi is not installed".to_string()),
+        Some(Err(error)) => Err(format!("nvidia-smi could not run: {error}")),
+        Some(Ok(None)) => Err("nvidia-smi did not answer in time".to_string()),
+        Some(Ok(Some(run))) if run.success => parse_csv(&run.text),
+        // It says on stdout why it cannot reach the driver.
+        Some(Ok(Some(run))) => Err(
+            match run.text.lines().map(str::trim).find(|l| !l.is_empty()) {
+                Some(line) => format!("nvidia-smi failed: {line}"),
+                None => "nvidia-smi failed".to_string(),
+            },
+        ),
+    };
+    match gpus {
+        Ok(gpus) => NvidiaProbe {
+            gpus,
+            ..Default::default()
+        },
+        Err(error) => NvidiaProbe {
+            error: Some(error),
+            ..Default::default()
+        },
+    }
+}
+
+/// A PCI address in one form: nvidia-smi writes the domain with eight digits (00000000:02:00.0),
+/// Linux with four (0000:02:00.0). None when `text` is not an address.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn pci_address(text: &str) -> Option<(u32, u8, u8, u8)> {
+    let mut parts = text.trim().split(':');
+    let (domain, bus, rest) = (parts.next()?, parts.next()?, parts.next()?);
+    let (device, function) = rest.split_once('.')?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((
+        u32::from_str_radix(domain, 16).ok()?,
+        u8::from_str_radix(bus, 16).ok()?,
+        u8::from_str_radix(device, 16).ok()?,
+        u8::from_str_radix(function, 16).ok()?,
+    ))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 mod probe {
     use super::*;
     use std::process::Command;
@@ -234,11 +297,14 @@ mod probe {
 
     const CACHE_TTL: Duration = Duration::from_secs(60);
     const SMI_TIMEOUT: Duration = Duration::from_secs(5);
+    #[cfg(windows)]
     const CIM_TIMEOUT: Duration = Duration::from_secs(10);
     const QUERY: &str = "--query-gpu=index,name,uuid,pci.bus_id,driver_version,memory.total,memory.used,compute_cap,memory.free";
+    #[cfg(windows)]
     const CIM: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); Get-CimInstance -ClassName Win32_VideoController -Property Name,PNPDeviceID,DriverVersion,ConfigManagerErrorCode | Select-Object Name,PNPDeviceID,DriverVersion,ConfigManagerErrorCode | ConvertTo-Json -Compress";
     static CACHE: Mutex<Option<(Instant, Arc<NvidiaProbe>)>> = Mutex::new(None);
 
+    #[cfg(windows)]
     fn run(tool: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
         let path = crate::process::system32(tool)
             .map_err(|_| format!("Cannot resolve {tool} in System32"))?;
@@ -259,6 +325,20 @@ mod probe {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn detect() -> NvidiaProbe {
+        detect_linux(|tool| {
+            let mut command = Command::new(tool);
+            command.args([QUERY, "--format=csv,noheader,nounits"]);
+            let output = super::super::run_with_timeout(&mut command, SMI_TIMEOUT)?;
+            Ok(output.map(|output| SmiRun {
+                success: output.status.success(),
+                text: String::from_utf8_lossy(&output.stdout).into_owned(),
+            }))
+        })
+    }
+
+    #[cfg(windows)]
     fn detect() -> NvidiaProbe {
         match run(
             "nvidia-smi.exe",
@@ -343,6 +423,7 @@ mod probe {
             assert_eq!(calls.load(Ordering::SeqCst), 3);
         }
 
+        #[cfg(windows)]
         #[test]
         fn windows_diagnostic_helper_timeout_is_bounded_and_missing_tools_fail() {
             let mut command = Command::new(
@@ -370,7 +451,7 @@ mod probe {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use probe::cached;
 
 #[cfg(test)]
@@ -489,5 +570,85 @@ mod tests {
         assert!(!adapters[1].nvidia_driver_missing);
         assert!(parse_cim("null").unwrap().is_empty());
         assert!(parse_cim("not JSON").is_err());
+    }
+
+    fn smi(success: bool, text: &str) -> std::io::Result<Option<SmiRun>> {
+        Ok(Some(SmiRun {
+            success,
+            text: text.into(),
+        }))
+    }
+
+    fn missing() -> std::io::Result<Option<SmiRun>> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+
+    #[test]
+    fn linux_takes_nvidia_smi_from_path_and_otherwise_from_wsls_folder() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let on_path = detect_linux(|tool| {
+            asked.borrow_mut().push(tool.to_owned());
+            smi(true, TWO_GPUS)
+        });
+        assert_eq!(on_path.gpus.len(), 2);
+        assert_eq!(on_path.error, None);
+        assert_eq!(*asked.borrow(), ["nvidia-smi"], "one answer is enough");
+
+        let in_wsl = detect_linux(|tool| match tool {
+            "/usr/lib/wsl/lib/nvidia-smi" => smi(true, TWO_GPUS),
+            _ => missing(),
+        });
+        assert_eq!(in_wsl.gpus, on_path.gpus);
+    }
+
+    #[test]
+    fn linux_says_why_nvidia_smi_gave_no_cards() {
+        let error = |run: &dyn Fn(&str) -> std::io::Result<Option<SmiRun>>| {
+            let probe = detect_linux(run);
+            assert!(probe.gpus.is_empty());
+            probe.error.expect("a reason")
+        };
+        assert_eq!(error(&|_| missing()), "nvidia-smi is not installed");
+        assert_eq!(error(&|_| Ok(None)), "nvidia-smi did not answer in time");
+        assert_eq!(
+            error(&|_| {
+                smi(
+                false,
+                "\nNVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\nMore.\n"
+            )
+            }),
+            "nvidia-smi failed: NVIDIA-SMI has failed because it couldn't communicate with the \
+             NVIDIA driver."
+        );
+        assert_eq!(error(&|_| smi(false, "")), "nvidia-smi failed");
+        assert_eq!(
+            error(&|_| smi(true, "")),
+            "nvidia-smi returned no GPUs",
+            "a run without cards is no answer"
+        );
+        // A tool that is there and cannot run is not passed over for the next one.
+        let denied = error(&|tool| match tool {
+            "nvidia-smi" => Err(std::io::ErrorKind::PermissionDenied.into()),
+            _ => smi(true, TWO_GPUS),
+        });
+        assert!(denied.starts_with("nvidia-smi could not run: "), "{denied}");
+    }
+
+    #[test]
+    fn pci_addresses_of_nvidia_smi_and_linux_compare_equal() {
+        assert_eq!(pci_address("00000000:02:00.0"), pci_address("0000:02:00.0"));
+        assert_eq!(pci_address("0000:C4:00.1"), Some((0, 0xc4, 0, 1)));
+        assert_ne!(pci_address("0000:02:00.0"), pci_address("0000:04:00.0"));
+        assert_ne!(pci_address("0001:02:00.0"), pci_address("0000:02:00.0"));
+        for bad in [
+            "",
+            "0000",
+            "02:00.0",
+            "0000:02:00",
+            "0000:02:00.0:1",
+            "0000:zz:00.0",
+        ] {
+            assert_eq!(pci_address(bad), None, "{bad}");
+        }
     }
 }
