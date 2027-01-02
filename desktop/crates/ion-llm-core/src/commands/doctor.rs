@@ -59,7 +59,7 @@ pub async fn run_doctor_checks(state: crate::AppState) -> IonResult<DoctorReport
             // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
             #[cfg(target_os = "linux")]
             system::refresh_vulkan_probe();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             system::nvidia::cached(true);
             let dependencies = check_dependencies(&root, app_settings.as_ref());
             #[cfg(not(target_os = "macos"))]
