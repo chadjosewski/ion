@@ -757,6 +757,19 @@ fn reap(mut child: Child, program: OsString, grace: Duration) {
 /// killed once `timeout` passes, which gives Ok(None), as does a program whose
 /// last run is still stuck. Blocking.
 pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
+    run_killed_by(cmd, timeout, KILL_GRACE, |child| {
+        let _ = child.kill();
+    })
+}
+
+/// `run_with_timeout` with its way to kill the helper and the time the helper then gets to end,
+/// so that a test can have one that no kill ends.
+fn run_killed_by(
+    cmd: &mut Command,
+    timeout: Duration,
+    grace: Duration,
+    kill: impl Fn(&mut Child),
+) -> io::Result<Option<Output>> {
     use std::io::Read;
 
     let program = cmd.get_program().to_owned();
@@ -796,13 +809,13 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Resu
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
-                let _ = child.kill();
-                reap(child, program, KILL_GRACE);
+                kill(&mut child);
+                reap(child, program, grace);
                 return Ok(None);
             }
             Err(e) => {
-                let _ = child.kill();
-                reap(child, program, KILL_GRACE);
+                kill(&mut child);
+                reap(child, program, grace);
                 return Err(e);
             }
         }
@@ -1448,13 +1461,14 @@ GPU1:
         let root = TempDir::new("stuck-helper");
         let program = root.path().join("sh");
         std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
-        // Stands for a process that a signal cannot end: it is simply not sent one.
-        let child = Command::new(&program)
-            .args(["-c", "exec sleep 2"])
-            .spawn()
-            .unwrap();
+        let mut cmd = Command::new(&program);
+        cmd.args(["-c", "exec sleep 2"]);
         let started = Instant::now();
-        reap(child, program.clone().into(), Duration::from_millis(50));
+        // Stands for a process that a signal cannot end: it is simply not sent one.
+        let moment = Duration::from_millis(50);
+        assert!(run_killed_by(&mut cmd, moment, moment, |_| ())
+            .unwrap()
+            .is_none());
         let again = || {
             let mut cmd = Command::new(&program);
             cmd.args(["-c", "echo ran"]);
