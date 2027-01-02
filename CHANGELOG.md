@@ -8,6 +8,9 @@ All notable changes to ion are recorded here. The format follows
 
 ### Added
 
+- On Linux, ion also finds a llama-server in its own engines folder,
+  `~/.local/share/com.ion-llm.app/engines/llama.cpp/b<number>…/`, before the
+  other places it searches.
 - On Linux, ion reads NVIDIA cards with `nvidia-smi`, also in WSL2: Doctor names
   each model and gives the cards' memory. Serving on NVIDIA cards is still not
   supported on Linux.

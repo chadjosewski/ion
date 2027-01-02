@@ -859,8 +859,11 @@ fn server_binary_check(
         }
     };
     let found_at = format!("{} ({})", bin.path.display(), bin.source.label());
-    let skipped =
-        (!bin.skipped.is_empty()).then(|| format!("Passed over: {}.", bin.skipped.join("; ")));
+    let skipped = [("Not usable", &bin.unusable), ("Passed over", &bin.skipped)]
+        .into_iter()
+        .filter(|(_, notes)| !notes.is_empty())
+        .map(|(what, notes)| format!("{what}: {}.", notes.join("; ")))
+        .reduce(|all, next| format!("{all} {next}"));
     let rebuild = "Start runs this binary too. Rebuild it as docs/install.md describes, or set \
                    another binary in Settings.";
     match version {
@@ -2973,6 +2976,7 @@ mod tests {
                 ),
                 source: ServerSource::LlamaManager,
                 skipped,
+                unusable: Vec::new(),
             })
         }
 
@@ -3029,6 +3033,15 @@ mod tests {
             let c = server_binary_check(false, &found(skipped), Some(v));
             assert_eq!(c.status, CheckStatus::Pass);
             assert!(c.hint.unwrap().starts_with("Passed over: /tmp/"));
+
+            let mut both = found(vec!["/b: loose".into()]).unwrap();
+            both.unusable = vec!["/a: too deep".into()];
+            let v = VersionProbe::Version("version: 1".into());
+            let c = server_binary_check(false, &Ok(both), Some(v));
+            assert_eq!(
+                c.hint.as_deref(),
+                Some("Not usable: /a: too deep. Passed over: /b: loose.")
+            );
 
             let v =
                 VersionProbe::Failed("--version failed (exit status: 127): libvulkan.so.1".into());

@@ -54,10 +54,22 @@ const SERVER_EXE: &str = if cfg!(windows) {
     "llama-server"
 };
 
-/// Build used for Windows acceptance; Doctor checks the executable's version,
-/// not merely the folder name returned by discovery.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// The llama.cpp build ion is accepted with, and the first choice in its
+/// engines folder. On Windows, Doctor checks the executable's version, not
+/// merely the folder name returned by discovery.
 pub const PINNED_BUILD: u32 = 12110;
+
+/// ion's engines folder for llama.cpp, below its local data folder. It holds
+/// one folder per build.
+const ENGINES_DIR: &str = "engines/llama.cpp";
+
+/// The end of the names of llama.cpp's ready-made CUDA files for this system,
+/// and of the documented build folder they are unpacked into.
+const CUDA_FILES: &str = if cfg!(windows) {
+    "win-cuda-13.4-x64"
+} else {
+    "ubuntu-cuda-13.4-x64"
+};
 
 // ========================================================================
 // Locating llama-server
@@ -73,8 +85,7 @@ const LLAMA_MANAGER_BUILDS: [&str; 2] = ["Linux-AMD/build/bin", "Linux-AMD/llama
 pub enum ServerSource {
     /// The path set in Settings.
     Settings,
-    /// A versioned Windows installation under ion's local engines folder.
-    #[cfg(windows)]
+    /// A versioned installation under ion's local engines folder.
     Engines { build: u32 },
     /// A legacy build tree: Linux-AMD/build/bin or the older
     /// Linux-AMD/llama.cpp/build/bin.
@@ -94,7 +105,6 @@ impl ServerSource {
     pub fn label(self) -> &'static str {
         match self {
             ServerSource::Settings => "set in Settings",
-            #[cfg(windows)]
             ServerSource::Engines { .. } => "ion engines folder",
             ServerSource::LlamaManager => "legacy build tree",
             ServerSource::LocalBin => "~/.local/bin",
@@ -112,13 +122,16 @@ pub struct ServerBinary {
     /// Binaries passed over on the way, as "<binary>: <reason>", e.g. a
     /// build in a world-writable folder.
     pub skipped: Vec<String>,
+    /// What ion's engines folder holds that cannot be used as it is, as
+    /// "<path>: <reason>". Setting such a path in Settings is no way out.
+    pub unusable: Vec<String>,
 }
 
-/// "<path> (<source>)", then any skipped binaries.
+/// "<path> (<source>)", then what cannot be used and any skipped binaries.
 impl fmt::Display for ServerBinary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.path.display(), self.source.label())?;
-        for note in &self.skipped {
+        for note in self.unusable.iter().chain(&self.skipped) {
             write!(f, "; skipped {note}")?;
         }
         Ok(())
@@ -127,13 +140,14 @@ impl fmt::Display for ServerBinary {
 
 /// Resolve the llama-server binary, in this order:
 /// 1. the Settings path, which must be an executable file (an error if not);
-/// 2. On Windows, ion's local engines folder, pinned build first, otherwise
-///    the highest numbered build. Other platforms search the legacy build
-///    trees, Linux-AMD/build/bin then the older Linux-AMD/llama.cpp/build/bin,
-///    in the folders above the executable and the working directory;
-/// 3. On Linux, ~/.local/bin, unless PATH names it;
-/// 4. PATH;
-/// 5. ~/llama.cpp/build/bin.
+/// 2. engines/llama.cpp in ion's local data folder, pinned build first,
+///    otherwise the highest numbered build;
+/// 3. On Linux, the legacy build trees, Linux-AMD/build/bin then the
+///    older Linux-AMD/llama.cpp/build/bin, in the folders above the executable
+///    and the working directory;
+/// 4. On Linux, ~/.local/bin, unless PATH names it;
+/// 5. PATH;
+/// 6. ~/llama.cpp/build/bin.
 ///
 /// The builds come before PATH because Fedora 43/44 ship an old llama-server
 /// (b5904/b6153) in /usr/bin. ~/.local/bin comes before PATH because a login
@@ -155,7 +169,7 @@ pub fn find_llama_server(root: &DataRoot, configured: Option<&str>) -> Option<Pa
 /// What the search looks at, so tests can point it at temp folders.
 struct SearchEnv {
     home: Option<PathBuf>,
-    #[cfg(windows)]
+    /// ion's local data folder, whose engines folder is searched.
     local_data: Option<PathBuf>,
     #[cfg_attr(windows, allow(dead_code))]
     exe: Option<PathBuf>,
@@ -166,11 +180,8 @@ struct SearchEnv {
 
 impl SearchEnv {
     fn current(root: &DataRoot) -> Self {
-        #[cfg(not(windows))]
-        let _ = root;
         Self {
             home: dirs::home_dir(),
-            #[cfg(windows)]
             local_data: root.local_data_dir().ok(),
             exe: env::current_exe().ok(),
             cwd: env::current_dir().ok(),
@@ -228,26 +239,26 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
             path,
             source: ServerSource::Settings,
             skipped: Vec::new(),
+            unusable: Vec::new(),
         });
     }
 
-    let mut skipped = Vec::new();
-    #[cfg(windows)]
-    let mut inspection_error = None;
-    #[cfg(windows)]
-    {
-        let local = search.local_data.as_ref().ok_or_else(|| {
-            IonError::upstream("Cannot locate LocalAppData for ion's engine search. Set an explicit engine path in Settings.".into(), false)
-        })?;
-        if let Some((path, build)) =
-            installed_windows_engine(local, &mut skipped, &mut inspection_error)
-        {
-            return Ok(ServerBinary {
-                path,
-                source: ServerSource::Engines { build },
-                skipped,
-            });
+    let engines = match &search.local_data {
+        Some(local) => installed_engine(local),
+        None if cfg!(windows) => {
+            return Err(IonError::upstream("Cannot locate LocalAppData for ion's engine search. Set an explicit engine path in Settings.".into(), false));
         }
+        None => EnginesFolder::default(),
+    };
+    let unusable = engines.unusable;
+    let mut skipped = engines.passed_over;
+    if let Some((path, build)) = engines.found {
+        return Ok(ServerBinary {
+            path,
+            source: ServerSource::Engines { build },
+            skipped,
+            unusable,
+        });
     }
     #[cfg(not(windows))]
     for root in search.build_roots() {
@@ -257,6 +268,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                     path,
                     source: ServerSource::LlamaManager,
                     skipped,
+                    unusable,
                 });
             }
         }
@@ -274,6 +286,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                 path,
                 source: ServerSource::LocalBin,
                 skipped,
+                unusable,
             });
         }
     }
@@ -282,6 +295,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
             path,
             source: ServerSource::Path,
             skipped,
+            unusable,
         });
     }
     if let Some(home) = &search.home {
@@ -290,11 +304,14 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                 path,
                 source: ServerSource::HomeBuild,
                 skipped,
+                unusable,
             });
         }
     }
+    // Elsewhere an engines folder that cannot be read is only noted: most
+    // Linux engines are in one of the other places.
     #[cfg(windows)]
-    if let Some(error) = inspection_error {
+    if let Some(error) = engines.error {
         return Err(error);
     }
 
@@ -303,6 +320,8 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
         "llama-server not found. Build it as docs/install.md describes, or set its path in \
          Settings.",
     );
+    #[cfg(not(windows))]
+    msg.push_str(&ready_made_files(search.local_data.as_deref()));
     #[cfg(windows)]
     let mut msg = format!(
         "llama-server not found. Extract llama-b{PINNED_BUILD}-bin-win-cuda-13.4-x64.zip and \
@@ -310,6 +329,9 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
          %LOCALAPPDATA%\\com.ion-llm.app\\engines\\llama.cpp\\b{PINNED_BUILD}-win-cuda-13.4-x64, \
          or set the executable path in Settings."
     );
+    if !unusable.is_empty() {
+        msg.push_str(&format!(" Not usable: {}.", unusable.join("; ")));
+    }
     if !skipped.is_empty() {
         msg.push_str(&format!(
             " Passed over: {}. To use one of them anyway, set its path in Settings.",
@@ -319,23 +341,68 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
     Err(IonError::dependency(msg))
 }
 
-#[cfg(windows)]
-fn installed_windows_engine(
-    local: &Path,
-    skipped: &mut Vec<String>,
-    inspection_error: &mut Option<IonError>,
-) -> Option<(PathBuf, u32)> {
-    let root = local.join("engines/llama.cpp");
+/// Where the ready-made files for NVIDIA cards go, for the text that says no
+/// llama-server was found.
+#[cfg(not(windows))]
+fn ready_made_files(local: Option<&Path>) -> String {
+    let folder = local
+        .unwrap_or(Path::new("~/.local/share/com.ion-llm.app"))
+        .join(ENGINES_DIR)
+        .join(documented_folder());
+    format!(
+        " For NVIDIA cards, llama.cpp's release b{PINNED_BUILD} has ready-made files: unpack \
+         llama-b{PINNED_BUILD}-bin-{CUDA_FILES}.tar.gz and \
+         cudart-llama-b{PINNED_BUILD}-bin-{CUDA_FILES}.tar.gz, both with \
+         tar --strip-components=1, into the one folder {}.",
+        folder.display()
+    )
+}
+
+/// The documented folder name of the pinned build.
+fn documented_folder() -> String {
+    format!("b{PINNED_BUILD}-{CUDA_FILES}")
+}
+
+/// What ion's engines folder gave.
+#[derive(Default)]
+struct EnginesFolder {
+    /// The binary to use and the build its folder names.
+    found: Option<(PathBuf, u32)>,
+    /// Notes about what cannot be used as it is: a folder that cannot be
+    /// read, or files unpacked one folder too deep.
+    unusable: Vec<String>,
+    /// Notes about builds that `trusted_build` passed over.
+    passed_over: Vec<String>,
+    /// The first error while reading the folder.
+    #[cfg_attr(not(windows), allow(dead_code))] // Only Windows stops on it.
+    error: Option<IonError>,
+}
+
+/// A build in the engines folder.
+struct InstalledBuild {
+    build: u32,
+    folder: String,
+    /// Its llama-server, when that is one folder deeper than ion looks.
+    too_deep: Option<PathBuf>,
+}
+
+/// The build to use from the engines folder below `local`: the pinned one,
+/// else the highest number; among equal numbers the documented folder name,
+/// then the first by name. A build that cannot be used is noted, and the next
+/// one is tried.
+fn installed_engine(local: &Path) -> EnginesFolder {
+    let mut result = EnginesFolder::default();
+    let root = local.join(ENGINES_DIR);
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return result,
         Err(e) => {
-            skipped.push(format!(
+            result.unusable.push(format!(
                 "{}: cannot inspect engines folder: {e}",
                 root.display()
             ));
-            *inspection_error = Some(IonError::io(&root, e));
-            return None;
+            result.error = Some(IonError::io(&root, e));
+            return result;
         }
     };
     let mut builds = Vec::new();
@@ -343,40 +410,86 @@ fn installed_windows_engine(
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                skipped.push(format!(
+                result.unusable.push(format!(
                     "{}: cannot inspect build entry: {e}",
                     root.display()
                 ));
-                inspection_error.get_or_insert_with(|| IonError::io(&root, e));
+                result.error.get_or_insert_with(|| IonError::io(&root, e));
                 continue;
             }
         };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(build) = windows_build_folder(name) else {
-            continue;
+        let build = build_folder(name);
+        let too_deep = if build.is_some() && entry.path().join(SERVER_EXE).is_file() {
+            None
+        } else if cfg!(windows) {
+            continue; // The Windows archives have no top folder.
+        } else {
+            match unpacked_too_deep(&entry.path()) {
+                Some(path) => Some(path),
+                None => continue,
+            }
         };
-        let path = entry.path().join(SERVER_EXE);
-        if path.is_file() {
-            builds.push((build, name.to_string(), path));
+        if let Some(build) = build.or_else(|| archive_folder(name)) {
+            builds.push(InstalledBuild {
+                build,
+                folder: name.to_string(),
+                too_deep,
+            });
         }
     }
-    let official = format!("b{PINNED_BUILD}-win-cuda-13.4-x64");
+    let documented = documented_folder();
     builds.sort_by(|a, b| {
-        (b.0 == PINNED_BUILD)
-            .cmp(&(a.0 == PINNED_BUILD))
-            .then_with(|| b.0.cmp(&a.0))
-            .then_with(|| (b.1 == official).cmp(&(a.1 == official)))
-            .then_with(|| a.1.cmp(&b.1))
+        (b.build == PINNED_BUILD)
+            .cmp(&(a.build == PINNED_BUILD))
+            .then_with(|| b.build.cmp(&a.build))
+            .then_with(|| a.too_deep.is_some().cmp(&b.too_deep.is_some()))
+            .then_with(|| (b.folder == documented).cmp(&(a.folder == documented)))
+            .then_with(|| a.folder.cmp(&b.folder))
     });
-    builds
-        .into_iter()
-        .next()
-        .map(|(build, _, path)| (path, build))
+    for InstalledBuild {
+        build,
+        folder,
+        too_deep,
+    } in builds
+    {
+        if let Some(path) = too_deep {
+            // The archives for other graphics cards have the same top folder.
+            let cuda = path.with_file_name("libggml-cuda.so").is_file();
+            let why = if cuda {
+                " With the CUDA libraries in another folder it would run without the graphics \
+                 cards."
+            } else {
+                ""
+            };
+            let target = if build_folder(&folder).is_some() {
+                folder
+            } else if cuda && build == PINNED_BUILD {
+                documented.clone()
+            } else {
+                format!("b{build}")
+            };
+            result.unusable.push(format!(
+                "{}: it was unpacked one folder too deep.{why} Unpack its files again with \
+                 tar --strip-components=1 into {}",
+                path.display(),
+                root.join(target).display()
+            ));
+            continue;
+        }
+        let rel = Path::new(ENGINES_DIR).join(folder);
+        if let Some(path) = trusted_build(local, rel, &mut result.passed_over) {
+            result.found = Some((path, build));
+            break;
+        }
+    }
+    result
 }
 
-#[cfg(windows)]
-fn windows_build_folder(name: &str) -> Option<u32> {
+/// The build number of an engines folder named `b<number>` or
+/// `b<number>-<anything>`.
+fn build_folder(name: &str) -> Option<u32> {
     let tail = name.strip_prefix('b')?;
     let digits = tail.split_once('-').map_or(tail, |(digits, _)| digits);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -385,18 +498,43 @@ fn windows_build_folder(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// The build number of a folder named as llama.cpp's Linux archives name
+/// their top folder, `llama-b<number>`, or as the archive itself.
+fn archive_folder(name: &str) -> Option<u32> {
+    build_folder(name.strip_prefix("llama-")?)
+}
+
+/// The llama-server that unpacking an archive with its top folder left in or
+/// below `dir`, an entry of the engines folder: in `dir` when that is the top
+/// folder, else in a top folder inside `dir`.
+fn unpacked_too_deep(dir: &Path) -> Option<PathBuf> {
+    let is_top = |path: &Path| {
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| archive_folder(name).is_some())
+    };
+    let inside = fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path());
+    std::iter::once(dir.to_path_buf())
+        .chain(inside)
+        .filter(|path| is_top(path))
+        .map(|path| path.join(SERVER_EXE))
+        .filter(|path| path.is_file())
+        .min()
+}
+
 /// `root/rel/llama-server` when it is an executable file and neither `root`,
 /// nor a folder below it on the way, nor the binary is world-writable or
 /// owned by another user (root counts as trusted). A binary passed over is
 /// noted in `skipped`.
-fn trusted_build(root: &Path, rel: &str, skipped: &mut Vec<String>) -> Option<PathBuf> {
+fn trusted_build(root: &Path, rel: impl AsRef<Path>, skipped: &mut Vec<String>) -> Option<PathBuf> {
+    let rel = rel.as_ref();
     let candidate = root.join(rel).join(SERVER_EXE);
     if !candidate.is_file() {
         return None;
     }
     let mut dir = root.to_path_buf();
     let mut chain = vec![dir.clone()];
-    for part in Path::new(rel).components() {
+    for part in rel.components() {
         dir.push(part);
         chain.push(dir.clone());
     }
@@ -795,11 +933,21 @@ fn sourced<T: ToString>(
 /// a fallback to an older llama-server on PATH is not silent.
 fn launch_notes(binary: &ServerBinary) -> Vec<String> {
     let mut notes = vec![format!("llama-server: {binary}")];
-    #[cfg(windows)]
     if let ServerSource::Engines { build } = binary.source {
         if build != PINNED_BUILD {
-            notes.push(format!("warning: the pinned b{PINNED_BUILD} engine is unavailable; using the installed b{build} folder. Run Doctor to verify this build."));
+            // Only Doctor on Windows compares the build with the pinned one.
+            let verify = if cfg!(windows) {
+                " Run Doctor to verify this build."
+            } else {
+                ""
+            };
+            notes.push(format!("warning: the pinned b{PINNED_BUILD} engine is unavailable; using the installed b{build} folder.{verify}"));
         }
+    }
+    if !binary.unusable.is_empty() {
+        notes.push(
+            "warning: ion could not use what is noted above about its engines folder.".into(),
+        );
     }
     if !binary.skipped.is_empty() {
         notes.push(
@@ -2850,6 +2998,7 @@ mod tests {
             skipped: vec![
                 "/h/Llama-Manager/Linux-AMD/build/bin/llama-server: /h is world-writable".into(),
             ],
+            unusable: Vec::new(),
         };
         let notes = launch_notes(&picked);
         assert_eq!(notes.len(), 2);
@@ -2864,6 +3013,7 @@ mod tests {
         assert!(notes[1].starts_with("warning: "), "{}", notes[1]);
         let clean = ServerBinary {
             skipped: Vec::new(),
+            unusable: Vec::new(),
             ..picked
         };
         assert_eq!(launch_notes(&clean).len(), 1);
@@ -3027,8 +3177,11 @@ mod tests {
     fn search_from(home: &Path) -> SearchEnv {
         SearchEnv {
             home: Some(home.to_path_buf()),
-            #[cfg(windows)]
-            local_data: Some(home.join("AppData/Local/com.ion-llm.app")),
+            local_data: Some(home.join(if cfg!(windows) {
+                "AppData/Local/com.ion-llm.app"
+            } else {
+                ".local/share/com.ion-llm.app"
+            })),
             exe: None,
             cwd: None,
             path_var: None,
@@ -3043,6 +3196,129 @@ mod tests {
             cwd: Some(checkout.to_path_buf()),
             ..search_from(home)
         }
+    }
+
+    /// The engines folder of `search`.
+    fn engines_of(search: &SearchEnv) -> PathBuf {
+        search
+            .local_data
+            .as_ref()
+            .unwrap()
+            .join("engines/llama.cpp")
+    }
+
+    /// The documented folder name of the pinned build.
+    const PIN_FOLDER: &str = if cfg!(windows) {
+        "b12110-win-cuda-13.4-x64"
+    } else {
+        "b12110-ubuntu-cuda-13.4-x64"
+    };
+
+    #[test]
+    fn the_engines_folder_gives_the_pin_then_the_highest_build_then_the_first_name() {
+        let dir = TempDir::new("engines-choice");
+        let search = search_from(dir.path());
+        let engines = engines_of(&search);
+        for other in [
+            "b99999junk",
+            ".staging-b99999",
+            "latest",
+            "b99999-empty/bin",
+        ] {
+            plant(&engines.join(other).join(SERVER_EXE));
+        }
+        // Each folder wins over all those before it.
+        for (folder, build) in [
+            ("b8702", 8702),
+            ("b12128-z", 12128),
+            ("b12128-c", 12128),
+            ("b12128-a", 12128),
+            ("b12110-b", 12110),
+            ("b12110-a", 12110),
+            (PIN_FOLDER, 12110),
+        ] {
+            let binary = engines.join(folder).join(SERVER_EXE);
+            plant(&binary);
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(found.path, binary);
+            assert_eq!(found.source, ServerSource::Engines { build });
+            assert_eq!(
+                found.to_string(),
+                format!("{} (ion engines folder)", binary.display())
+            );
+            let notes = launch_notes(&found);
+            if build == 12110 {
+                assert_eq!(notes.len(), 1, "{notes:?}");
+            } else {
+                assert!(
+                    notes[1].starts_with("warning: the pinned b12110 engine is unavailable")
+                        && notes[1].contains(&format!("b{build} ")),
+                    "{notes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_search_uses_the_data_folder_in_use() {
+        let dir = TempDir::new("engines-data-root");
+        let local = dir.path().join("moved");
+        let root = DataRoot::Fixed {
+            config: dir.path().join("config"),
+            local_data: local.clone(),
+        };
+        let binary = local
+            .join("engines/llama.cpp")
+            .join(PIN_FOLDER)
+            .join(SERVER_EXE);
+        plant(&binary);
+        assert_eq!(resolve_llama_server(&root, None).unwrap().path, binary);
+    }
+
+    /// A file where the engines folder should be cannot be read as one.
+    #[test]
+    fn an_engines_folder_that_cannot_be_read_stops_only_windows_without_another_engine() {
+        let dir = TempDir::new("engines-not-a-folder");
+        let mut search = search_from(&dir.path().join("home"));
+        let engines = engines_of(&search);
+        write_file(&engines, 1);
+        let error = resolve_in(None, &search).unwrap_err();
+        let code = serde_json::to_value(&error).unwrap()["error"]["code"].clone();
+        if cfg!(windows) {
+            assert_ne!(code, "dependency.missing", "{error}");
+        } else {
+            assert_eq!(code, "dependency.missing", "{error}");
+            let text = error.to_string();
+            assert!(text.contains(&format!("Not usable: {}: ", engines.display())));
+            assert!(!text.contains("To use one of them anyway"), "{text}");
+        }
+
+        let bin = dir.path().join("bin");
+        plant(&bin.join(SERVER_EXE));
+        search.path_var = Some(env::join_paths([&bin]).unwrap());
+        let found = resolve_in(None, &search).unwrap();
+        assert_eq!(found.source, ServerSource::Path);
+        assert!(found.skipped.is_empty(), "{found}");
+        assert_eq!(found.unusable.len(), 1, "{found}");
+        assert!(found.unusable[0].starts_with(&format!("{}: ", engines.display())));
+    }
+
+    #[test]
+    fn a_binary_below_the_archives_top_folder_is_recognised() {
+        let dir = TempDir::new("too-deep");
+        let build = dir.path().join("b12110-custom");
+        plant(&build.join("bin").join(SERVER_EXE));
+        plant(&build.join("llama-build").join(SERVER_EXE));
+        assert_eq!(unpacked_too_deep(&build), None);
+        assert_eq!(unpacked_too_deep(&dir.path().join("missing")), None);
+
+        let nested = build.join("llama-b12110").join(SERVER_EXE);
+        plant(&nested);
+        assert_eq!(unpacked_too_deep(&build), Some(nested.clone()));
+        assert_eq!(
+            unpacked_too_deep(nested.parent().unwrap()),
+            Some(nested.clone())
+        );
     }
 
     #[cfg(windows)]
@@ -3138,11 +3414,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_build_names_and_missing_local_data_are_explicit() {
-        assert_eq!(
-            windows_build_folder("b12110-win-cuda-13.4-x64"),
-            Some(PINNED_BUILD)
-        );
-        assert_eq!(windows_build_folder("b8702"), Some(8702));
+        assert_eq!(build_folder("b12110-win-cuda-13.4-x64"), Some(PINNED_BUILD));
+        assert_eq!(build_folder("b8702"), Some(8702));
         for bad in [
             "latest",
             "b",
@@ -3151,7 +3424,7 @@ mod tests {
             ".staging-b12110",
             "b999999999999999",
         ] {
-            assert_eq!(windows_build_folder(bad), None, "{bad}");
+            assert_eq!(build_folder(bad), None, "{bad}");
         }
         let dir = TempDir::new("windows-engine-no-local-data");
         let mut search = search_from(dir.path());
@@ -3225,6 +3498,162 @@ mod tests {
             .to_string();
         assert!(err.contains("not found at"), "{err}");
         assert_eq!(resolve_in(Some("  "), &search).unwrap().path, current);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_engines_folder_comes_after_settings_and_before_every_other_place() {
+        let dir = TempDir::new("engines-order");
+        let home = dir.path().join("home");
+        let checkout = dir.path().join("checkout");
+        let usr_bin = dir.path().join("usr/bin");
+        let mut search = search_in(&home, &checkout);
+        search.path_var = Some(env::join_paths([&usr_bin]).unwrap());
+        let engine = engines_of(&search).join("b8702").join(SERVER_EXE);
+
+        for (folder, source) in [
+            (home.join("llama.cpp/build/bin"), ServerSource::HomeBuild),
+            (usr_bin, ServerSource::Path),
+            (home.join(".local/bin"), ServerSource::LocalBin),
+            (
+                checkout.join("Linux-AMD/build/bin"),
+                ServerSource::LlamaManager,
+            ),
+        ] {
+            let other = folder.join(SERVER_EXE);
+            plant(&other);
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!((found.source, found.path), (source, other));
+
+            plant(&engine);
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(found.source, ServerSource::Engines { build: 8702 });
+            assert_eq!(found.path, engine);
+            fs::remove_file(&engine).unwrap();
+        }
+
+        plant(&engine);
+        let custom = dir.path().join("custom").join(SERVER_EXE);
+        plant(&custom);
+        let found = resolve_in(Some(custom.to_str().unwrap()), &search).unwrap();
+        assert_eq!((found.source, found.path), (ServerSource::Settings, custom));
+    }
+
+    /// Without tar's --strip-components=1, each archive keeps its own top
+    /// folder, so llama-server and its CUDA libraries are apart.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_engine_unpacked_one_folder_too_deep_is_named_and_not_used() {
+        for (wrong, target, cuda) in [
+            (
+                "b12110-ubuntu-cuda-13.4-x64/llama-b12110",
+                "b12110-ubuntu-cuda-13.4-x64",
+                true,
+            ),
+            ("b12200-mine/llama-b12200", "b12200-mine", true),
+            ("llama-b12110", "b12110-ubuntu-cuda-13.4-x64", true),
+            (
+                "llama-b12110-bin-ubuntu-cuda-13.4-x64/llama-b12110",
+                "b12110-ubuntu-cuda-13.4-x64",
+                true,
+            ),
+            ("llama-b12200", "b12200", true),
+            // The Vulkan archive has the same top folder.
+            ("llama-b12110", "b12110", false),
+            (
+                "llama-b12110-bin-ubuntu-vulkan-x64/llama-b12110",
+                "b12110",
+                false,
+            ),
+        ] {
+            let dir = TempDir::new("engines-too-deep");
+            let mut search = search_from(&dir.path().join("home"));
+            let engines = engines_of(&search);
+            let nested = engines.join(wrong).join(SERVER_EXE);
+            plant(&nested);
+            if cuda {
+                write_file(&nested.with_file_name("libggml-cuda.so"), 1);
+            }
+            let advice = format!(
+                "Unpack its files again with tar --strip-components=1 into {}",
+                engines.join(target).display()
+            );
+
+            // Setting this path would be the wrong way out, so the text does
+            // not offer it.
+            let text = resolve_in(None, &search).unwrap_err().to_string();
+            assert!(
+                text.contains(&format!("Not usable: {}: ", nested.display())),
+                "{text}"
+            );
+            assert!(text.contains(&format!("{advice}.")), "{text}");
+            assert_eq!(text.contains("the CUDA libraries"), cuda, "{text}");
+            assert!(!text.contains("To use one of them anyway"), "{text}");
+
+            // Another engine is used, and the note stays.
+            let bin = dir.path().join("bin");
+            plant(&bin.join(SERVER_EXE));
+            search.path_var = Some(env::join_paths([&bin]).unwrap());
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(found.source, ServerSource::Path);
+            assert_eq!(found.unusable.len(), 1, "{found}");
+            assert!(found.unusable[0].ends_with(&advice), "{found}");
+            let notes = launch_notes(&found);
+            assert!(notes[0].contains(&advice), "{notes:?}");
+            assert!(notes[1].contains("could not use"), "{notes:?}");
+            assert!(
+                notes.iter().all(|note| !note.contains("set its path")),
+                "{notes:?}"
+            );
+
+            // So it does beside an older build in the engines folder.
+            plant(&engines.join("b8702").join(SERVER_EXE));
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(found.source, ServerSource::Engines { build: 8702 });
+            assert_eq!(found.unusable.len(), 1, "{found}");
+
+            // Once the files are in the right place, what is left of the
+            // first try is not mentioned.
+            let right = engines.join(target).join(SERVER_EXE);
+            plant(&right);
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(found.path, right);
+            assert!(found.unusable.is_empty(), "{found}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn not_found_names_the_ready_made_files_and_the_folder_in_use() {
+        let dir = TempDir::new("engines-not-found");
+        let mut search = search_from(&dir.path().join("home"));
+        for (local, folder) in [
+            (
+                Some(dir.path().join("moved data")),
+                format!(
+                    "{}/moved data/engines/llama.cpp/b12110-ubuntu-cuda-13.4-x64.",
+                    dir.path().display()
+                ),
+            ),
+            (
+                None,
+                "~/.local/share/com.ion-llm.app/engines/llama.cpp/b12110-ubuntu-cuda-13.4-x64."
+                    .to_string(),
+            ),
+        ] {
+            search.local_data = local;
+            let text = resolve_in(None, &search).unwrap_err().to_string();
+            for part in [
+                "Build it as docs/install.md describes",
+                " llama-b12110-bin-ubuntu-cuda-13.4-x64.tar.gz",
+                " cudart-llama-b12110-bin-ubuntu-cuda-13.4-x64.tar.gz",
+                "tar --strip-components=1",
+                &format!("into the one folder {folder}"),
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            assert!(!text.contains("Not usable"), "{text}");
+        }
     }
 
     #[cfg(not(windows))]
@@ -3788,6 +4217,77 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("it is not executable"), "{err}");
+        }
+
+        #[test]
+        fn an_engines_build_others_can_write_to_is_named_and_passed_over() {
+            let dir = TempDir::new("engines-loose");
+            let mut search = search_from(&dir.path().join("home"));
+            let bin = dir.path().join("bin");
+            plant(&bin.join(SERVER_EXE));
+            search.path_var = Some(env::join_paths([&bin]).unwrap());
+            let engines = engines_of(&search);
+            let pin = engines.join(PIN_FOLDER);
+            let newer = engines.join("b12128");
+            plant(&pin.join(SERVER_EXE));
+            plant(&newer.join(SERVER_EXE));
+
+            // The build folder or the binary: the next build is used.
+            for loose in [pin.clone(), pin.join(SERVER_EXE)] {
+                chmod(&loose, 0o777);
+                let found = resolve_in(None, &search).unwrap();
+                assert_eq!(found.source, ServerSource::Engines { build: 12128 });
+                assert_eq!(
+                    found.skipped,
+                    [format!(
+                        "{}: {} is world-writable",
+                        pin.join(SERVER_EXE).display(),
+                        loose.display()
+                    )]
+                );
+                chmod(&loose, 0o755);
+            }
+
+            // A folder above all builds, up to the data folder: the next place.
+            let data = search.local_data.clone().unwrap();
+            for loose in [engines.clone(), data.join("engines"), data] {
+                chmod(&loose, 0o777);
+                let found = resolve_in(None, &search).unwrap();
+                assert_eq!(found.source, ServerSource::Path, "{}", loose.display());
+                assert_eq!(found.skipped.len(), 2, "{found}");
+                let why = format!("{} is world-writable", loose.display());
+                assert!(found.skipped.iter().all(|n| n.ends_with(&why)), "{found}");
+                chmod(&loose, 0o755);
+            }
+            assert_eq!(
+                resolve_in(None, &search).unwrap().path,
+                pin.join(SERVER_EXE)
+            );
+        }
+
+        #[test]
+        fn an_engines_folder_without_read_permission_is_noted_and_the_search_goes_on() {
+            let dir = TempDir::new("engines-unreadable");
+            let home = dir.path().join("home");
+            let search = search_from(&home);
+            let engines = engines_of(&search);
+            plant(&engines.join(PIN_FOLDER).join(SERVER_EXE));
+            let local = home.join(".local/bin").join(SERVER_EXE);
+            plant(&local);
+            chmod(&engines, 0o000);
+            let found = resolve_in(None, &search);
+            chmod(&engines, 0o755);
+            let found = found.unwrap();
+            assert_eq!(
+                (found.source, &found.path),
+                (ServerSource::LocalBin, &local)
+            );
+            assert_eq!(found.unusable.len(), 1, "{found}");
+            assert!(
+                found.unusable[0].starts_with(&format!("{}: ", engines.display()))
+                    && found.unusable[0].contains("Permission denied"),
+                "{found}"
+            );
         }
 
         /// A desktop launcher's PATH lacks ~/.local/bin, which a login shell
