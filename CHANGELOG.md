@@ -6,6 +6,12 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On Linux, ion also finds a llama-server in its own engines folder,
+  `~/.local/share/com.ion-llm.app/engines/llama.cpp/b<number>…/`, before the
+  other places it searches.
+
 ## [0.4.0] - 2027-01-02
 
 This release lets clients send pictures to models that can look at them, brings
