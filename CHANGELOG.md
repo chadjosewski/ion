@@ -6,7 +6,7 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-31
+## [0.4.0] - 2027-01-02
 
 This release lets clients send pictures to models that can look at them, brings
 more of llama.cpp's options to Home, limits which web pages can read a server's
